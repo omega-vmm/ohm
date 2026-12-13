@@ -6,9 +6,11 @@ publish.workspace = true
 
 [dependencies]
 pcie-bridge = { workspace = true, features = ["testing"] }
+pcie-spec.workspace = true
 pcie-verilate.workspace = true
 
 [build-dependencies]
+pcie-spec.workspace = true
 pcie-verilate.workspace = true
 
 [lints]

@@ -1,5 +1,4 @@
 pub mod backend;
-pub mod cfg;
 pub mod chip;
 pub mod eth;
 pub mod mem;
@@ -21,6 +20,6 @@ pub struct Identity {
     pub bar0_size: u64,
     pub msix_vectors: u32,
     pub msix_offset: u64,
-    /// Config DWs from `cfg::CAPS` on: the chip's own capabilities.
+    /// The chip's own capabilities, as DWs of configuration space.
     pub caps: &'static [u32],
 }

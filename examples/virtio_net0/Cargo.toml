@@ -16,6 +16,7 @@ pcie-verilate.workspace = true
 [dev-dependencies]
 pcie-bridge = { workspace = true, features = ["testing"] }
 pcie-ep.workspace = true
+virtio-bindings.workspace = true
 virtio-pci.workspace = true
 
 [build-dependencies]

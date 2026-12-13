@@ -129,6 +129,11 @@ static int accel_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	return 0;
 }
 
+static void accel_remove(struct pci_dev *pdev)
+{
+	pci_disable_sriov(pdev);
+}
+
 static const struct pci_device_id accel_ids[] = {
 	{ PCI_DEVICE(ACCEL0_PCI_VENDOR_ID, ACCEL0_PCI_DEVICE_ID) },
 	{ }
@@ -139,6 +144,8 @@ static struct pci_driver accel_driver = {
 	.name		= DRV_NAME,
 	.id_table	= accel_ids,
 	.probe		= accel_probe,
+	.remove		= accel_remove,
+	.sriov_configure = pci_sriov_configure_simple,
 	.dev_groups	= accel_groups,
 };
 module_pci_driver(accel_driver);

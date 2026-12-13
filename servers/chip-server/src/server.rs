@@ -17,7 +17,7 @@ use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
     version = option_env!("PCIE_VERSION").unwrap_or("dev")
 )]
 struct Args {
-    /// Unix socket to listen on (pass to cloud-hypervisor --user-device socket=...)
+    /// Unix socket to listen on
     #[arg(long)]
     socket: PathBuf,
     /// Dump a VCD waveform of the device

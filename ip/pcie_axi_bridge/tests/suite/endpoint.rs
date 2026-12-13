@@ -1,9 +1,9 @@
-use pcie_bridge::cfg;
 use pcie_bridge::chip::Chip;
 use pcie_bridge::rc::{EP_BDF, MSI_WINDOW, RC_BDF, RootComplex};
 use pcie_bridge::testing::{BAR0, HOST, NOWHERE};
-use pcie_bridge::tlp::{Bdf, Completion, CplStatus, Request};
-use pcie_ep::{AppReq, Dma, Ep, IDENTITY};
+use pcie_bridge::tlp::{Completion, CplStatus, Request};
+use pcie_ep::{AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
+use pcie_spec::{self as spec, Bdf};
 
 pcie_ep::endpoint_conformance!(Ep);
 
@@ -24,7 +24,7 @@ fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
 fn read_id(bdf: Bdf) -> Request {
     Request::CfgRd {
         bdf,
-        dw: cfg::ID,
+        reg: spec::ID,
         be: 0xf,
     }
 }
@@ -96,7 +96,7 @@ fn completion_fields_follow_byte_enables() {
     let cpl = rc
         .request(Request::CfgRd {
             bdf: EP_BDF,
-            dw: cfg::ID,
+            reg: spec::ID,
             be: 0b0010,
         })
         .unwrap();
@@ -271,7 +271,7 @@ fn stream_stalls_lose_nothing() {
 fn bar0_moves_with_its_register() {
     let mut rc = rc();
     let moved = BAR0 + IDENTITY.bar0_size;
-    rc.cfg_write(cfg::BAR0, 0xf, moved as u32);
+    rc.cfg_write(spec::BAR0, 0xf, moved as u32);
     let mut at = |addr| rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
     assert_eq!(at(BAR0).status, CplStatus::UnsupportedRequest);
     assert_eq!(at(moved + 4).status, CplStatus::Success);
@@ -281,7 +281,7 @@ fn bar0_moves_with_its_register() {
 #[test]
 fn only_memory_space_enable_opens_bar0() {
     let mut rc = rc();
-    rc.cfg_write(cfg::COMMAND, 0xf, COMMAND_WRITABLE & !cfg::CMD_MEM_ENABLE);
+    rc.cfg_write(spec::COMMAND, 0xf, COMMAND_WRITABLE & !spec::CMD_MEM);
     assert_eq!(
         mem_rd(&mut rc, 0, 0xf).status,
         CplStatus::UnsupportedRequest
@@ -291,56 +291,58 @@ fn only_memory_space_enable_opens_bar0() {
 #[test]
 fn config_registers_keep_only_writable_bits() {
     let id = IDENTITY;
-    // (dword, value out of reset, writable bits)
+    // (register, value out of reset, writable bits)
     let registers = [
         (
-            cfg::ID,
+            spec::ID,
             u32::from(id.device_id) << 16 | u32::from(id.vendor_id),
             0,
         ),
-        (cfg::COMMAND, cfg::STATUS_CAP_LIST, COMMAND_WRITABLE),
-        (cfg::CLASS, id.class_code << 8 | u32::from(id.revision), 0),
-        (cfg::HEADER, 0, 0x0000_00ff),
-        (cfg::BAR0, 0, !(id.bar0_size as u32 - 1)),
+        (spec::COMMAND, spec::STATUS_CAP_LIST, COMMAND_WRITABLE),
+        (spec::CLASS, id.class_code << 8 | u32::from(id.revision), 0),
+        (spec::HEADER, 0, 0x0000_00ff),
+        (spec::BAR0, 0, !(id.bar0_size as u32 - 1)),
         (
-            cfg::SUBSYS,
+            spec::SUBSYSTEM,
             u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id),
             0,
         ),
-        (cfg::CAP_PTR, u32::from(cfg::PCIE_CAP) * 4, 0),
-        (cfg::INTERRUPT, 0, 0x0000_00ff),
-        (cfg::PCIE_CAP, 0x0002_8010, 0),
-        (cfg::DEVCAP, 0x0000_8000, 0),
-        (cfg::DEVCTL, 0x0000_2810, 0x0000_79ff),
-        (cfg::LINKCAP, 0x0000_0011, 0),
-        (cfg::LINKCTL, 0x0011_0000, 0x0000_00cb),
-        (cfg::LINKCAP2, 0x0000_0002, 0),
-        (cfg::LINKCTL2, 0x0000_0001, 0),
-        (cfg::MSIX_CAP, 0x0003_9011, 0xc000_0000),
-        (cfg::MSIX_TABLE, 0x0000_e000, 0),
-        (cfg::MSIX_PBA, 0x0000_e800, 0),
-        (cfg::CAPS, id.caps[0], 0),
-        (cfg::CAPS + 1, id.caps[1], 0),
-        (cfg::CAPS + 2, id.caps[2], 0),
-        (cfg::CAPS + 3, id.caps[3], 0),
+        (spec::CAP_PTR, u32::from(PCIE_CAP), 0),
+        (spec::INTERRUPT, 0, 0x0000_00ff),
+        (PCIE_CAP, 0x0002_8010, 0),
+        (PCIE_CAP + spec::pcie::DEVCAP, 0x0000_8000, 0),
+        (PCIE_CAP + spec::pcie::DEVCTL, 0x0000_2810, 0x0000_79ff),
+        (PCIE_CAP + spec::pcie::LINKCAP, 0x0000_0011, 0),
+        (PCIE_CAP + spec::pcie::LINKCTL, 0x0011_0000, 0x0000_00cb),
+        (PCIE_CAP + spec::pcie::LINKCAP2, 0x0000_0002, 0),
+        (PCIE_CAP + spec::pcie::LINKCTL2, 0x0000_0001, 0),
+        (MSIX_CAP, 0x0003_9011, 0xc000_0000),
+        (MSIX_CAP + spec::msix::TABLE, 0x0000_e000, 0),
+        (MSIX_CAP + spec::msix::PBA, 0x0000_e800, 0),
+        (CAPS, id.caps[0], 0),
+        (CAPS + 4, id.caps[1], 0),
+        (CAPS + 8, id.caps[2], 0),
+        (CAPS + 12, id.caps[3], 0),
     ];
     let mut rc = RootComplex::new(Ep::new(None));
-    for (dw, reset, writable) in registers {
-        let at = format!("{:#05x}", dw * 4);
+    for (reg, reset, writable) in registers {
+        let at = format!("{reg:#05x}");
         let fixed = reset & !writable;
-        assert_eq!(rc.cfg_read(dw), reset, "reset {at}");
+        assert_eq!(rc.cfg_read(reg), reset, "reset {at}");
         for lane in 0..4 {
-            rc.cfg_write(dw, 0xf, 0);
-            rc.cfg_write(dw, 1 << lane, !0);
+            rc.cfg_write(reg, 0xf, 0);
+            rc.cfg_write(reg, 1 << lane, !0);
             let lane_bits = writable & 0xff << (8 * lane);
-            assert_eq!(rc.cfg_read(dw), fixed | lane_bits, "byte {lane} of {at}");
+            assert_eq!(rc.cfg_read(reg), fixed | lane_bits, "byte {lane} of {at}");
         }
-        rc.cfg_write(dw, 0xf, !0);
-        assert_eq!(rc.cfg_read(dw), fixed | writable, "ones {at}");
+        rc.cfg_write(reg, 0xf, !0);
+        assert_eq!(rc.cfg_read(reg), fixed | writable, "ones {at}");
     }
-    for dw in (0..1024).filter(|&dw| registers.iter().all(|&(r, ..)| r != dw)) {
-        rc.cfg_write(dw, 0xf, !0);
-        assert_eq!(rc.cfg_read(dw), 0, "{:#05x}", dw * 4);
+    for reg in (0..0x1000).step_by(4) {
+        if registers.iter().all(|&(r, ..)| r != reg) {
+            rc.cfg_write(reg, 0xf, !0);
+            assert_eq!(rc.cfg_read(reg), 0, "{reg:#05x}");
+        }
     }
 }
 
@@ -474,7 +476,7 @@ fn a_failed_dma_read_ends_in_an_error() {
 #[test]
 fn without_bus_master_enable_dma_goes_nowhere() {
     let mut rc = master();
-    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE);
+    rc.cfg_write(spec::COMMAND, 0x3, spec::CMD_MEM);
     set_host_dws(&mut rc, HOST, &[7]);
     dma(
         &mut rc,
@@ -522,7 +524,7 @@ fn completions_and_dma_share_the_link() {
 }
 
 fn enable_msix(rc: &mut RootComplex<Ep>, ctl: u32) {
-    rc.cfg_write(cfg::MSIX_CAP, 0xc, ctl);
+    rc.cfg_write(MSIX_CAP, 0xc, ctl);
 }
 
 fn raise(rc: &mut RootComplex<Ep>, vectors: &[u8]) -> Vec<u32> {
@@ -532,7 +534,7 @@ fn raise(rc: &mut RootComplex<Ep>, vectors: &[u8]) -> Vec<u32> {
 }
 
 fn pba(rc: &mut RootComplex<Ep>) -> u32 {
-    rc.mem_read(TABLE + cfg::MSIX_PBA_OFFSET, 0xf)
+    rc.mem_read(TABLE + MSIX_PBA_OFFSET, 0xf)
 }
 
 #[test]
@@ -564,7 +566,7 @@ fn msix_table_holds_only_its_bits() {
 #[test]
 fn msix_messages_go_where_the_table_says() {
     let mut rc = master();
-    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    enable_msix(&mut rc, spec::msix::ENABLE);
     let msi = MSI_WINDOW.start;
     for v in 0..4 {
         rc.set_msix_entry(TABLE, v, msi, 0x40 + v, false);
@@ -580,7 +582,7 @@ fn msix_messages_go_where_the_table_says() {
 #[test]
 fn masked_vectors_wait_in_the_pba() {
     let mut rc = master();
-    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    enable_msix(&mut rc, spec::msix::ENABLE);
     let msi = MSI_WINDOW.start;
     for v in 0..4 {
         rc.set_msix_entry(TABLE, v, msi, v, true);
@@ -592,11 +594,11 @@ fn masked_vectors_wait_in_the_pba() {
     assert_eq!(pba(&mut rc), 0b0010);
 
     rc.mem_write(TABLE + 16 + 12, 0xf, 0);
-    enable_msix(&mut rc, cfg::MSIX_ENABLE | cfg::MSIX_FUNCTION_MASK);
+    enable_msix(&mut rc, spec::msix::ENABLE | spec::msix::FUNCTION_MASK);
     assert_eq!(rc.take_msis(), [1], "unmasked before the function was");
     assert_eq!(raise(&mut rc, &[0, 2]), NO_MSIS);
     assert_eq!(pba(&mut rc), 0b0101, "function mask");
-    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    enable_msix(&mut rc, spec::msix::ENABLE);
     rc.run();
     assert_eq!(rc.take_msis(), NO_MSIS, "vectors still masked");
     rc.mem_write(TABLE + 12, 0xf, 0);
@@ -611,9 +613,9 @@ fn msix_disabled_or_without_bus_master_sends_nothing() {
     rc.set_msix_entry(TABLE, 0, msi, 7, false);
     assert_eq!(raise(&mut rc, &[0]), NO_MSIS);
     assert_eq!(pba(&mut rc), 0, "not even pending");
-    enable_msix(&mut rc, cfg::MSIX_ENABLE);
-    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE);
+    enable_msix(&mut rc, spec::msix::ENABLE);
+    rc.cfg_write(spec::COMMAND, 0x3, spec::CMD_MEM);
     assert_eq!(raise(&mut rc, &[0]), NO_MSIS);
-    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE | cfg::CMD_BUS_MASTER);
+    rc.cfg_write(spec::COMMAND, 0x3, spec::CMD_MEM | spec::CMD_BUS_MASTER);
     assert_eq!(raise(&mut rc, &[0]), [7]);
 }

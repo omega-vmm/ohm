@@ -1,8 +1,8 @@
 use crate::Identity;
-use crate::cfg;
 use crate::chip::Chip;
 use crate::rc::{MSI_WINDOW, RootComplex};
 use log::{Level, debug, info, log_enabled, warn};
+use pcie_spec::BAR0;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
@@ -134,7 +134,7 @@ impl<C: Chip> Backend<C> {
 
     fn bar0_base(&mut self) -> u64 {
         *self.bar0.get_or_insert_with(|| {
-            let bar = u64::from(self.rc.cfg_read(cfg::BAR0)) & !0xf;
+            let bar = u64::from(self.rc.cfg_read(BAR0)) & !0xf;
             debug!("endpoint BAR0 = {bar:#x}");
             bar
         })
@@ -159,7 +159,7 @@ impl<C: Chip> ServerBackend for Backend<C> {
         let mut i = 0;
         for (dw_off, byte, n) in dword_pieces(offset, data.len()) {
             let value = match region {
-                Region::Config => self.rc.cfg_read((dw_off / 4) as u16),
+                Region::Config => self.rc.cfg_read(dw_off as u16),
                 Region::Bar0 => {
                     let addr = self.bar0_base() + dw_off;
                     self.rc.mem_read(addr, byte_enable(byte, n))
@@ -183,9 +183,9 @@ impl<C: Chip> ServerBackend for Backend<C> {
             let be = byte_enable(byte, n);
             match region {
                 Region::Config => {
-                    let dw = (dw_off / 4) as u16;
-                    self.rc.cfg_write(dw, be, value);
-                    if dw == cfg::BAR0 {
+                    let reg = dw_off as u16;
+                    self.rc.cfg_write(reg, be, value);
+                    if reg == BAR0 {
                         self.bar0 = None;
                     }
                 }

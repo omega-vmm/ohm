@@ -25,11 +25,7 @@ fetch() {
 }
 
 fetch_vm() {
-    local ch busybox kimage kmodules kheaders kheaders_common stamp
-    ch=$(fetch "$CH_URL" "$CH_SHA256" "cloud-hypervisor-$CH_VERSION")
-    chmod +x "$ch"
-    ln -sfn "$ch" "$bin/cloud-hypervisor"
-
+    local busybox kimage kmodules kheaders kheaders_common stamp
     busybox=$(fetch "$BUSYBOX_URL" "$BUSYBOX_SHA256")
     if [[ $(cat "$bin/.busybox" 2>/dev/null) != "$BUSYBOX_SHA256" ]]; then
         dpkg-deb --fsys-tarfile "$busybox" | tar -xO ./usr/bin/busybox > "$bin/busybox"
@@ -56,6 +52,7 @@ fetch_vm() {
         ln -sfn "root/usr/src/linux-headers-$KVER" "$kernel/build"
         echo "$stamp" > "$kernel/.unpacked"
     fi
+    ln -sfn "kernel/$KVER/vmlinuz" "$top/build/vmlinuz"
 }
 
 fetch_cad() {

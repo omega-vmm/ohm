@@ -1,8 +1,9 @@
 use crate::chip::{Chip, ChipIn};
 use crate::eth::Link;
 use crate::mem::Memory;
-use crate::tlp::{self, Bdf, Completion, CplStatus, DeviceRequest, Request};
+use crate::tlp::{self, Completion, CplStatus, DeviceRequest, Request};
 use log::{debug, warn};
+use pcie_spec::Bdf;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::Range;
@@ -15,16 +16,8 @@ const RCB: u64 = 64;
 /// Device writes to this window are MSI-X messages.
 pub const MSI_WINDOW: Range<u64> = 0xfee0_0000..0xfef0_0000;
 
-pub const EP_BDF: Bdf = Bdf {
-    bus: 1,
-    dev: 0,
-    func: 0,
-};
-pub const RC_BDF: Bdf = Bdf {
-    bus: 0,
-    dev: 0,
-    func: 0,
-};
+pub const EP_BDF: Bdf = Bdf::new(1, 0, 0);
+pub const RC_BDF: Bdf = Bdf::new(0, 0, 0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RcError {
@@ -299,18 +292,18 @@ impl<C: Chip> RootComplex<C> {
         }
     }
 
-    pub fn cfg_read(&mut self, dw: u16) -> u32 {
+    pub fn cfg_read(&mut self, reg: u16) -> u32 {
         self.read(Request::CfgRd {
             bdf: EP_BDF,
-            dw,
+            reg,
             be: 0xf,
         })
     }
 
-    pub fn cfg_write(&mut self, dw: u16, be: u8, data: u32) {
+    pub fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
         let req = Request::CfgWr {
             bdf: EP_BDF,
-            dw,
+            reg,
             be,
             data,
         };

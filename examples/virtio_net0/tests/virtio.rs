@@ -1,5 +1,8 @@
 use pcie_bridge::testing::pattern;
 use std::collections::HashMap;
+use virtio_bindings::virtio_config::VIRTIO_F_VERSION_1;
+use virtio_bindings::virtio_net::virtio_net_hdr_v1;
+use virtio_bindings::virtio_ring::VRING_AVAIL_F_NO_INTERRUPT;
 use virtio_net0::VirtioNet0Top;
 use virtio_pci::conformance::Virtio;
 use virtio_pci::*;
@@ -8,13 +11,14 @@ const QSIZE: u16 = 128;
 const RXQ: u16 = 0;
 const TXQ: u16 = 1;
 
-const HDR_LEN: usize = 12;
+const HDR_LEN: usize = size_of::<virtio_net_hdr_v1>();
+const FEATURES: u64 = 1 << VIRTIO_F_VERSION_1;
 /// A receive buffer as Linux posts them without mergeable buffers.
 const RX_BUF: usize = HDR_LEN + 1518;
 const FRAME_MAX: usize = 1514;
 
 const VIRTIO: Virtio<VirtioNet0Top> = Virtio {
-    features: VERSION_1,
+    features: FEATURES,
     queues: 2,
     qsize: QSIZE,
     nop_queue: TXQ,
@@ -38,7 +42,7 @@ struct Net {
 impl Net {
     fn new() -> Net {
         Net {
-            d: Driver::ready(VERSION_1),
+            d: Driver::ready(FEATURES),
             rx: HashMap::new(),
         }
     }
@@ -88,7 +92,7 @@ const SIZES: [usize; 8] = [14, 15, 16, 17, 60, 61, 1000, FRAME_MAX];
 
 #[test]
 fn device_configuration_is_zero() {
-    let mut d = Driver::<VirtioNet0Top>::new(VERSION_1);
+    let mut d = Driver::<VirtioNet0Top>::new(FEATURES);
     assert_eq!(d.device_cfg(0, 8), 0);
 }
 
@@ -199,7 +203,7 @@ fn a_short_receive_buffer_drops_the_frame() {
 fn receive_interrupts_follow_the_flags_at_completion() {
     let mut n = Net::new();
     let vector = u32::from(RXQ) + 1;
-    n.d.set_avail_flags(RXQ, AVAIL_F_NO_INTERRUPT);
+    n.d.set_avail_flags(RXQ, VRING_AVAIL_F_NO_INTERRUPT);
     n.post(2);
     n.arrive(&frame(8, 60));
     assert!(n.recv().is_some());

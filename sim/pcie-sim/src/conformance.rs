@@ -1,9 +1,10 @@
+use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
 use pcie_bridge::backend::{self, BAR0_REGION, CONFIG_REGION};
-use pcie_bridge::cfg;
 use pcie_bridge::chip::Chip;
 use pcie_bridge::rc::{EP_BDF, RC_BDF, RootComplex};
 use pcie_bridge::testing::*;
-use pcie_bridge::tlp::{Bdf, Completion, CplStatus, Request};
+use pcie_bridge::tlp::{Completion, CplStatus, Request};
+use pcie_spec::{self as spec, Bdf};
 
 fn rc<C: Chip>() -> RootComplex<C> {
     RootComplex::new(C::new(None))
@@ -13,47 +14,55 @@ pub fn enumeration<C: Chip>() {
     let rc = &mut rc::<C>();
     let id = &C::IDENTITY;
     let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-    assert_eq!(rc.cfg_read(cfg::ID), ids, "vendor/device id");
+    assert_eq!(rc.cfg_read(spec::ID), ids, "vendor/device id");
     let class = id.class_code << 8 | u32::from(id.revision);
-    assert_eq!(rc.cfg_read(cfg::CLASS), class, "class code / revision");
+    assert_eq!(rc.cfg_read(spec::CLASS), class, "class code / revision");
     let subsys = u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id);
-    assert_eq!(rc.cfg_read(cfg::SUBSYS), subsys, "subsystem vendor/id");
+    assert_eq!(rc.cfg_read(spec::SUBSYSTEM), subsys, "subsystem vendor/id");
     assert_eq!(
-        rc.cfg_read(cfg::HEADER) & cfg::HEADER_TYPE_MASK,
+        rc.cfg_read(spec::HEADER) & spec::HEADER_TYPE,
         0,
         "header type 0"
     );
     assert_ne!(
-        rc.cfg_read(cfg::COMMAND) & cfg::STATUS_CAP_LIST,
+        rc.cfg_read(spec::COMMAND) & spec::STATUS_CAP_LIST,
         0,
         "capabilities list"
     );
 
-    let ptr = rc.cfg_read(cfg::CAP_PTR) & 0xfc;
-    assert_eq!(ptr, u32::from(cfg::PCIE_CAP) * 4);
-    let cap = rc.cfg_read(ptr as u16 / 4);
-    assert_eq!(cap & 0xff, cfg::CAP_ID_PCIE, "PCI Express capability id");
+    let ptr = rc.cfg_read(spec::CAP_PTR) & 0xfc;
+    assert_eq!(ptr, u32::from(PCIE_CAP));
+    let cap = rc.cfg_read(ptr as u16);
+    assert_eq!(
+        cap & 0xff,
+        u32::from(spec::CAP_PCIE),
+        "PCI Express capability id"
+    );
     assert_eq!(cap >> 16 & 0xf, 2, "capability version");
     assert_eq!(cap >> 20 & 0xf, 0, "PCI Express Endpoint");
-    let caps = u32::from(cfg::CAPS) * 4;
+    let caps = u32::from(CAPS);
     let chip_caps = if id.caps.is_empty() { 0 } else { caps };
     let next = cap >> 8 & 0xff;
     if id.msix_vectors == 0 {
         assert_eq!(next, chip_caps, "next capability");
     } else {
-        assert_eq!(next, u32::from(cfg::MSIX_CAP) * 4);
-        let cap = rc.cfg_read(cfg::MSIX_CAP);
-        assert_eq!(cap & 0xff, cfg::CAP_ID_MSIX, "MSI-X capability id");
+        assert_eq!(next, u32::from(MSIX_CAP));
+        let cap = rc.cfg_read(MSIX_CAP);
+        assert_eq!(cap & 0xff, u32::from(spec::CAP_MSIX), "MSI-X capability id");
         assert_eq!(cap >> 8 & 0xff, chip_caps, "next capability");
         assert_eq!(cap >> 16 & 0x7ff, id.msix_vectors - 1, "MSI-X table size");
         let table = id.msix_offset as u32;
-        assert_eq!(rc.cfg_read(cfg::MSIX_TABLE), table, "MSI-X table in BAR0");
-        let pba = table + cfg::MSIX_PBA_OFFSET as u32;
-        assert_eq!(rc.cfg_read(cfg::MSIX_PBA), pba, "PBA in BAR0");
+        assert_eq!(
+            rc.cfg_read(MSIX_CAP + spec::msix::TABLE),
+            table,
+            "MSI-X table in BAR0"
+        );
+        let pba = table + MSIX_PBA_OFFSET as u32;
+        assert_eq!(rc.cfg_read(MSIX_CAP + spec::msix::PBA), pba, "PBA in BAR0");
     }
 
-    for (dw, &want) in (cfg::CAPS..).zip(id.caps) {
-        assert_eq!(rc.cfg_read(dw), want, "chip capability at {:#x}", dw * 4);
+    for (reg, &want) in (CAPS..).step_by(4).zip(id.caps) {
+        assert_eq!(rc.cfg_read(reg), want, "chip capability at {reg:#x}");
     }
     let end = caps + 4 * id.caps.len() as u32;
     let mut ptr = chip_caps;
@@ -62,56 +71,57 @@ pub fn enumeration<C: Chip>() {
             break;
         }
         assert!((caps..end).contains(&ptr), "capability at {ptr:#x}");
-        ptr = rc.cfg_read(ptr as u16 / 4) >> 8 & 0xfc;
+        ptr = rc.cfg_read(ptr as u16) >> 8 & 0xfc;
     }
     assert_eq!(ptr, 0, "the capability list ends");
 
-    assert_eq!(rc.cfg_read(cfg::EXT), 0);
+    assert_eq!(rc.cfg_read(spec::EXT_CAPS), 0);
 }
 
 pub fn bar_sizing<C: Chip>() {
     let rc = &mut rc::<C>();
     let id = &C::IDENTITY;
     assert_eq!(
-        rc.cfg_read(cfg::BAR0),
+        rc.cfg_read(spec::BAR0),
         0,
         "32-bit non-prefetchable memory BAR"
     );
-    rc.cfg_write(cfg::BAR0, 0xf, 0xffff_ffff);
+    rc.cfg_write(spec::BAR0, 0xf, 0xffff_ffff);
     assert_eq!(
-        rc.cfg_read(cfg::BAR0),
+        rc.cfg_read(spec::BAR0),
         !(id.bar0_size as u32 - 1),
         "BAR0 size"
     );
-    for bar in cfg::BAR0 + 1..=cfg::BAR5 {
+    for bar in (spec::BAR0 + 4..=spec::BAR5).step_by(4) {
         rc.cfg_write(bar, 0xf, 0xffff_ffff);
-        assert_eq!(rc.cfg_read(bar), 0, "BAR{} unimplemented", bar - cfg::BAR0);
+        let n = (bar - spec::BAR0) / 4;
+        assert_eq!(rc.cfg_read(bar), 0, "BAR{n} unimplemented");
     }
-    rc.cfg_write(cfg::BAR0, 0xf, BAR0 as u32 | 0x123);
-    assert_eq!(rc.cfg_read(cfg::BAR0), BAR0 as u32);
+    rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32 | 0x123);
+    assert_eq!(rc.cfg_read(spec::BAR0), BAR0 as u32);
 }
 
 pub fn completer_id_is_captured_from_config_write<C: Chip>() {
     let rc = &mut rc::<C>();
     let read_id = Request::CfgRd {
         bdf: EP_BDF,
-        dw: cfg::ID,
+        reg: spec::ID,
         be: 0xf,
     };
     let cpl = rc.request(read_id).unwrap();
     assert_eq!(cpl.completer, RC_BDF, "not captured yet: zero");
-    rc.cfg_write(cfg::COMMAND, 0x1, 0);
+    rc.cfg_write(spec::COMMAND, 0x1, 0);
     let cpl = rc.request(read_id).unwrap();
     assert_eq!(cpl.completer, EP_BDF);
 }
 
 pub fn other_functions_are_unsupported<C: Chip>() {
     let rc = &mut rc::<C>();
-    let bdf = Bdf { func: 1, ..EP_BDF };
+    let bdf = Bdf::new(1, 0, 1);
     let cpl = rc
         .request(Request::CfgRd {
             bdf,
-            dw: cfg::ID,
+            reg: spec::ID,
             be: 0xf,
         })
         .unwrap();
@@ -123,7 +133,7 @@ pub fn nonzero_last_be_is_unsupported<C: Chip>() {
     let rc = &mut rc::<C>();
     let read_id = Request::CfgRd {
         bdf: EP_BDF,
-        dw: cfg::ID,
+        reg: spec::ID,
         be: 0xf,
     };
     let mut tlp = read_id.encode(RC_BDF, 0);
@@ -144,7 +154,7 @@ pub fn unexpected_completions_are_dropped<C: Chip>() {
     assert_eq!(rc.send_tlp(&cpld), None, "no reply");
     let ids = rc.request(Request::CfgRd {
         bdf: EP_BDF,
-        dw: cfg::ID,
+        reg: spec::ID,
         be: 0xf,
     });
     assert_eq!(ids.unwrap().status, CplStatus::Success);
@@ -156,7 +166,7 @@ pub fn mmio_requires_memory_space_enable<C: Chip>() {
         addr: BAR0,
         be: 0xf,
     };
-    rc.cfg_write(cfg::BAR0, 0xf, BAR0 as u32);
+    rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32);
     let cpl = rc.request(read).unwrap();
     assert_eq!(cpl.status, CplStatus::UnsupportedRequest);
     enable_bar0(rc);
@@ -209,14 +219,14 @@ pub fn vfio_user<C: Chip>() {
         .unwrap();
     assert_eq!(u16::from_le_bytes(word), id.device_id, "16-bit config read");
 
-    let bar0 = u64::from(cfg::BAR0) * 4;
+    let bar0 = u64::from(spec::BAR0);
     s.write32(CONFIG_REGION, bar0, 0xffff_ffff);
     assert_eq!(s.read32(CONFIG_REGION, bar0), !(id.bar0_size as u32 - 1));
 
     assert_eq!(s.read32(BAR0_REGION, 0), 0xffff_ffff);
-    let command = u64::from(cfg::COMMAND) * 4;
+    let command = u64::from(spec::COMMAND);
     s.client
-        .region_write(CONFIG_REGION, command, &[cfg::CMD_MEM_ENABLE as u8])
+        .region_write(CONFIG_REGION, command, &[spec::CMD_MEM as u8])
         .unwrap();
 
     let lo = s.read32(BAR0_REGION, 0);
