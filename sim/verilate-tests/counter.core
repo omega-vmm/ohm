@@ -1,0 +1,19 @@
+CAPI=2:
+name: pcie:verilate_tests:counter
+
+filesets:
+  rtl:
+    files: [rtl/counter.sv]
+    file_type: systemVerilogSource
+
+targets:
+  default: &default
+    filesets: [rtl]
+    toplevel: counter
+
+  sim:
+    <<: *default
+    flow: sim
+    flow_options:
+      tool: verilator
+      mode: cc

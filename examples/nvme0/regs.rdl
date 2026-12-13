@@ -1,0 +1,101 @@
+`include "pcie_ep.rdl"
+
+addrmap nvme0_regs {
+    pci_vendor_id        = 0x1234;
+    pci_device_id        = 0x0e01;
+    pci_revision         = 0x01;
+    pci_class_code       = 0x010802;
+    pci_subsys_vendor_id = 0x1234;
+    pci_subsys_id        = 0x0e01;
+    pci_bar0_size        = 0x4000;
+    pci_msix_vectors     = 4;
+    pci_msix_offset      = 0x2000;
+
+    default regwidth = 32;
+    default accesswidth = 32;
+    default sw = r;
+    default hw = na;
+
+    reg {
+        name = "Controller Capabilities, low";
+        field { hw = r; desc = "Maximum Queue Entries Supported, 0-based."; } MQES[15:0] = 255;
+        field {} CQR[16:16] = 1;
+        field { desc = "Timeout for CSTS.RDY, in 500 ms units."; } TO[31:24] = 20;
+    } CAP_LO @ 0x00;
+
+    reg {
+        name = "Controller Capabilities, high";
+        field { desc = "Doorbell Stride: 4 bytes."; } DSTRD[3:0] = 0;
+        field { desc = "Command Sets Supported: NVM."; } CSS[12:5] = 1;
+        field { desc = "Memory Page Size Minimum: 4 KiB."; } MPSMIN[19:16] = 0;
+        field { desc = "Memory Page Size Maximum: 4 KiB."; } MPSMAX[23:20] = 0;
+    } CAP_HI @ 0x04;
+
+    reg {
+        name = "Version";
+        field {} MNR[15:8] = 2;
+        field {} MJR[31:16] = 1;
+    } VS @ 0x08;
+
+    reg {
+        name = "Controller Configuration";
+        default sw = rw;
+        default hw = r;
+        field {} EN[0:0] = 0;
+        field {} CSS[6:4] = 0;
+        field {} MPS[10:7] = 0;
+        field {} AMS[13:11] = 0;
+        field {} SHN[15:14] = 0;
+        field {} IOSQES[19:16] = 0;
+        field {} IOCQES[23:20] = 0;
+    } CC @ 0x14;
+
+    reg {
+        name = "Controller Status";
+        default hw = w;
+        field {} RDY[0:0];
+        field {} CFS[1:1];
+        field {} SHST[3:2];
+    } CSTS @ 0x1c;
+
+    reg {
+        name = "Admin Queue Attributes";
+        default sw = rw;
+        default hw = r;
+        field { desc = "Admin Submission Queue Size, 0-based."; } ASQS[11:0] = 0;
+        field { desc = "Admin Completion Queue Size, 0-based."; } ACQS[27:16] = 0;
+    } AQA @ 0x24;
+
+    reg {
+        name = "Admin Submission Queue Base Address, low";
+        field { sw = rw; hw = r; } ASQB[31:12] = 0;
+    } ASQ_LO @ 0x28;
+
+    reg {
+        name = "Admin Submission Queue Base Address, high";
+        field { sw = rw; hw = r; } ASQB[31:0] = 0;
+    } ASQ_HI @ 0x2c;
+
+    reg {
+        name = "Admin Completion Queue Base Address, low";
+        field { sw = rw; hw = r; } ACQB[31:12] = 0;
+    } ACQ_LO @ 0x30;
+
+    reg {
+        name = "Admin Completion Queue Base Address, high";
+        field { sw = rw; hw = r; } ACQB[31:0] = 0;
+    } ACQ_HI @ 0x34;
+
+    regfile {
+        desc = "Doorbells of one queue pair. Cleared while the controller is
+                disabled and when the queue is created.";
+        reg {
+            name = "Submission Queue Tail Doorbell";
+            field { sw = w; hw = r; hwclr; } SQT[15:0] = 0;
+        } SQTDBL @ 0x0;
+        reg {
+            name = "Completion Queue Head Doorbell";
+            field { sw = w; hw = r; hwclr; } CQH[15:0] = 0;
+        } CQHDBL @ 0x4;
+    } DB[4] @ 0x1000 += 8;
+};

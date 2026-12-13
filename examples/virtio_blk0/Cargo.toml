@@ -1,0 +1,25 @@
+[package]
+name = "virtio_blk0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vfio-user-virtio_blk0"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+pcie-bridge.workspace = true
+pcie-verilate.workspace = true
+
+[dev-dependencies]
+pcie-bridge = { workspace = true, features = ["testing"] }
+pcie-ep.workspace = true
+virtio-pci.workspace = true
+
+[build-dependencies]
+pcie-verilate.workspace = true
+
+[lints]
+workspace = true

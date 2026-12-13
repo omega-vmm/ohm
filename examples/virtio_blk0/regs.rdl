@@ -1,0 +1,33 @@
+`include "pcie_ep.rdl"
+`include "virtio_pci.rdl"
+
+// DEVICE values come from virtio_blk0_pkg.
+addrmap virtio_blk0_regs {
+    pci_vendor_id        = 0x1af4;
+    pci_device_id        = 0x1042;
+    pci_revision         = 0x01;
+    pci_class_code       = 0x018000;
+    pci_subsys_vendor_id = 0x1234;
+    pci_subsys_id        = 0x1042;
+    pci_bar0_size        = 0x2000;
+    pci_msix_vectors     = 2;
+    pci_msix_offset      = 0x1000;
+
+    default regwidth = 32;
+    default accesswidth = 32;
+    default sw = r;
+    default hw = na;
+
+    external virtio_common_cfg COMMON @ 0x00;
+    virtio_notify NOTIFY @ 0x40;
+    virtio_isr ISR @ 0x44;
+
+    regfile {
+        virtio_pci_cap = 4;
+        desc = "Device-specific configuration: struct virtio_blk_config.";
+        default hw = w;
+        reg { field { desc = "In 512-byte sectors."; } CAPACITY[31:0]; } CAPACITY_LO @ 0x0;
+        reg { field {} CAPACITY[31:0]; } CAPACITY_HI @ 0x4;
+        reg { field {} SEG_MAX[31:0]; } SEG_MAX @ 0xc;
+    } DEVICE @ 0x48;
+};

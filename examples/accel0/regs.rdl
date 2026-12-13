@@ -1,0 +1,47 @@
+`include "pcie_ep.rdl"
+
+addrmap accel0_regs {
+    pci_vendor_id        = 0x1234;
+    pci_device_id        = 0xbeef;
+    pci_revision         = 0x01;
+    pci_class_code       = 0x120000;
+    pci_subsys_vendor_id = 0x1234;
+    pci_subsys_id        = 0xbeef;
+    pci_bar0_size        = 0x1000;
+    pci_msix_vectors     = 0;
+    pci_msix_offset      = 0;
+
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    reg {
+        desc = "Identifies the device: ASCII \"PCIE\".";
+        field { sw = r; hw = na; } value[31:0] = 0x50434945;
+    } MAGIC @ 0x00;
+
+    reg {
+        field { sw = r; hw = na; } minor[15:0] = 0;
+        field { sw = r; hw = na; } major[31:16] = 1;
+    } VERSION @ 0x04;
+
+    reg {
+        field { sw = rw; hw = na; } value[31:0] = 0;
+    } SCRATCH @ 0x08;
+
+    reg {
+        desc = "Free-running clock counter. In simulation the clock only runs while a transaction is in flight.";
+        field { sw = r; hw = w; } value[31:0];
+    } CYCLES @ 0x0c;
+
+    reg {
+        field { sw = rw; hw = r; } value[31:0] = 0;
+    } OP_A @ 0x10;
+
+    reg {
+        field { sw = rw; hw = r; } value[31:0] = 0;
+    } OP_B @ 0x14;
+
+    reg {
+        field { sw = r; hw = w; } value[31:0];
+    } SUM @ 0x18;
+};

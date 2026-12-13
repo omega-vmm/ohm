@@ -1,0 +1,10 @@
+build-essential
+gcc-13
+libelf1t64
+perl
+python3
+curl
+ca-certificates
+git
+kmod
+zstd

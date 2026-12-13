@@ -1,0 +1,60 @@
+// Needs pcie_ep.rdl first.
+
+regfile virtio_common_cfg {
+    virtio_pci_cap = 1;
+    desc = "Queue registers act on QUEUE_SELECT's queue and read zero past
+            the last.";
+    default regwidth = 32;
+    default accesswidth = 32;
+    default sw = rw;
+    default hw = na;
+    reg { field {} SELECT[31:0]; } DEVICE_FEATURE_SELECT @ 0x00;
+    reg { field { sw = r; } FEATURE[31:0]; } DEVICE_FEATURE @ 0x04;
+    reg { field {} SELECT[31:0]; } DRIVER_FEATURE_SELECT @ 0x08;
+    reg { field {} FEATURE[31:0]; } DRIVER_FEATURE @ 0x0c;
+    reg {
+        field {} VECTOR[15:0];
+        field { sw = r; } NUM_QUEUES[31:16];
+    } CONFIG_MSIX_VECTOR @ 0x10;
+    reg {
+        field {} STATUS[7:0];
+        field { sw = r; } CONFIG_GENERATION[15:8];
+        field {} QUEUE_SELECT[31:16];
+    } DEVICE_STATUS @ 0x14;
+    reg {
+        field {} SIZE[15:0];
+        field {} MSIX_VECTOR[31:16];
+    } QUEUE_SIZE @ 0x18;
+    reg {
+        field {} ENABLE[15:0];
+        field { sw = r; } NOTIFY_OFF[31:16];
+    } QUEUE_ENABLE @ 0x1c;
+    reg { field {} ADDR[31:0]; } QUEUE_DESC_LO @ 0x20;
+    reg { field {} ADDR[31:0]; } QUEUE_DESC_HI @ 0x24;
+    reg { field {} ADDR[31:0]; } QUEUE_DRIVER_LO @ 0x28;
+    reg { field {} ADDR[31:0]; } QUEUE_DRIVER_HI @ 0x2c;
+    reg { field {} ADDR[31:0]; } QUEUE_DEVICE_LO @ 0x30;
+    reg { field {} ADDR[31:0]; } QUEUE_DEVICE_HI @ 0x34;
+};
+
+reg virtio_notify {
+    virtio_pci_cap = 2;
+    name = "Queue notification";
+    regwidth = 32;
+    accesswidth = 32;
+    field { sw = w; hw = r; swmod; } QUEUE[15:0] = 0;
+};
+
+reg virtio_isr {
+    virtio_pci_cap = 3;
+    name = "ISR status";
+    regwidth = 32;
+    accesswidth = 32;
+    default sw = r;
+    default hw = na;
+    default rclr;
+    default hwset;
+    default hwclr;
+    field {} QUEUE[0:0] = 0;
+    field { desc = "Device configuration change."; } CONFIG[1:1] = 0;
+};

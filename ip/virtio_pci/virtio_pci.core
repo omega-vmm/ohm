@@ -1,0 +1,18 @@
+CAPI=2:
+name: pcie:ip:virtio_pci
+
+filesets:
+  rtl:
+    depend:
+      - pcie:ip:pcie_ep
+      - pcie:ip:spram
+    files:
+      - rtl/virtio_pkg.sv
+      - rtl/virtio_common.sv
+      - rtl/virtio_vq.sv
+      - rtl/virtio_pci.sv
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets: [rtl]

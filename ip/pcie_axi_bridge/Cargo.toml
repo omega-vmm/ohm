@@ -1,0 +1,15 @@
+[package]
+name = "pcie-ep"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pcie-bridge = { workspace = true, features = ["testing"] }
+pcie-verilate.workspace = true
+
+[build-dependencies]
+pcie-verilate.workspace = true
+
+[lints]
+workspace = true

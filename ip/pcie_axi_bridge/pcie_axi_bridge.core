@@ -1,0 +1,40 @@
+CAPI=2:
+name: pcie:ip:pcie_ep
+
+filesets:
+  rtl:
+    files:
+      - rtl/pcie_ep_pkg.sv
+      - rtl/pcie_cfg_space.sv
+      - rtl/pcie_msix.sv
+      - rtl/pcie_rq.sv
+      - rtl/pcie_ep.sv
+    file_type: systemVerilogSource
+
+  waivers:
+    files: [regblock.vlt]
+    file_type: vlt
+
+  tb:
+    files: [tb/pcie_ep_tb.sv]
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets: [waivers, rtl]
+
+  lint:
+    filesets: [rtl, tb]
+    toplevel: pcie_ep_tb
+    flow: lint
+    flow_options:
+      tool: verilator
+      verilator_options: [-Wall]
+
+  sim:
+    filesets: [rtl, tb]
+    toplevel: pcie_ep_tb
+    flow: sim
+    flow_options:
+      tool: verilator
+      mode: cc

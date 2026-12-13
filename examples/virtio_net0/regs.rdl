@@ -1,0 +1,34 @@
+`include "pcie_ep.rdl"
+`include "virtio_pci.rdl"
+
+addrmap virtio_net0_regs {
+    pci_vendor_id        = 0x1af4;
+    pci_device_id        = 0x1041;
+    pci_revision         = 0x01;
+    pci_class_code       = 0x020000;
+    pci_subsys_vendor_id = 0x1234;
+    pci_subsys_id        = 0x1041;
+    pci_bar0_size        = 0x2000;
+    pci_msix_vectors     = 3;
+    pci_msix_offset      = 0x1000;
+
+    default regwidth = 32;
+    default accesswidth = 32;
+    default sw = r;
+    default hw = na;
+
+    external virtio_common_cfg COMMON @ 0x00;
+    virtio_notify NOTIFY @ 0x40;
+    virtio_isr ISR @ 0x44;
+
+    regfile {
+        virtio_pci_cap = 4;
+        desc = "struct virtio_net_config, unused: no feature that gives it
+                meaning is offered.";
+        reg { field {} MAC[31:0] = 0; } MAC_LO @ 0x0;
+        reg {
+            field {} MAC[15:0] = 0;
+            field {} STATUS[31:16] = 0;
+        } MAC_HI @ 0x4;
+    } DEVICE @ 0x48;
+};

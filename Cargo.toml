@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+pcie-bridge = { path = "crates/bridge" }
+pcie-ep = { path = "ip/pcie_ep" }
+pcie-verilate = { path = "crates/verilate" }
+virtio-pci = { path = "ip/virtio_pci" }
+anyhow = "1.0.105"
+cc = "1.14.0"
+clap = { version = "4.6.10", features = ["derive"] }
+env_logger = "0.11.13"
+libc = "0.2.191"
+log = "0.4.35"
+vfio-bindings = "0.7.0"
+vfio_user = "0.1.8"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

@@ -1,0 +1,619 @@
+use pcie_bridge::cfg;
+use pcie_bridge::chip::Chip;
+use pcie_bridge::rc::{EP_BDF, MSI_WINDOW, RC_BDF, RootComplex};
+use pcie_bridge::testing::{BAR0, HOST, NOWHERE};
+use pcie_bridge::tlp::{Bdf, Completion, CplStatus, Request};
+use pcie_ep::{AppReq, Dma, Ep, IDENTITY};
+
+pcie_ep::endpoint_conformance!(Ep);
+
+const COMMAND_WRITABLE: u32 = 0x0000_0546;
+
+fn rc() -> RootComplex<Ep> {
+    pcie_bridge::testing::endpoint()
+}
+
+fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
+    rc.request(Request::MemRd {
+        addr: BAR0 + offset,
+        be,
+    })
+    .unwrap()
+}
+
+fn read_id(bdf: Bdf) -> Request {
+    Request::CfgRd {
+        bdf,
+        dw: cfg::ID,
+        be: 0xf,
+    }
+}
+
+fn assert_alive(rc: &mut RootComplex<Ep>) {
+    let cpl = rc.request(read_id(EP_BDF)).unwrap();
+    assert_eq!(cpl.status, CplStatus::Success);
+}
+
+#[test]
+fn mwr_reaches_the_app_port() {
+    let mut rc = rc();
+    rc.mem_write(BAR0 + 0xfffc, 0b0110, 0x1234_5678);
+    mem_rd(&mut rc, 0, 0xf);
+    let app = &rc.chip().app;
+    assert_eq!(
+        app.requests[0],
+        AppReq {
+            write: true,
+            addr: 0xfffc,
+            data: 0x1234_5678,
+            biten: 0x00ff_ff00,
+        }
+    );
+    assert_eq!(app.mem[0xfffc / 4], 0x0034_5600);
+}
+
+#[test]
+fn mrd_completes_with_app_rdata() {
+    let mut rc = rc();
+    rc.chip().app.mem[0x10 / 4] = 0xdead_beef;
+    let cpl = mem_rd(&mut rc, 0x10, 0xf);
+    assert_eq!(cpl.status, CplStatus::Success);
+    assert_eq!(cpl.data, Some(0xdead_beef));
+    assert_eq!((cpl.byte_count, cpl.lower_addr), (4, 0x10));
+    assert_eq!(
+        rc.chip().app.requests,
+        [AppReq {
+            write: false,
+            addr: 0x10,
+            data: 0,
+            biten: 0,
+        }]
+    );
+}
+
+#[test]
+fn completion_fields_follow_byte_enables() {
+    let mut rc = rc();
+    // (be, Byte Count, Lower Address[1:0])
+    for (be, byte_count, first) in [
+        (0b0001, 1, 0),
+        (0b0010, 1, 1),
+        (0b0100, 1, 2),
+        (0b1000, 1, 3),
+        (0b0011, 2, 0),
+        (0b0110, 2, 1),
+        (0b1100, 2, 2),
+        (0b0111, 3, 0),
+        (0b1110, 3, 1),
+        (0b1001, 4, 0),
+        (0b1111, 4, 0),
+        (0b0000, 1, 0),
+    ] {
+        let cpl = mem_rd(&mut rc, 0x7c, be);
+        assert_eq!(cpl.byte_count, byte_count, "be {be:04b}");
+        assert_eq!(cpl.lower_addr, 0x7c | first, "be {be:04b}");
+    }
+    let cpl = rc
+        .request(Request::CfgRd {
+            bdf: EP_BDF,
+            dw: cfg::ID,
+            be: 0b0010,
+        })
+        .unwrap();
+    assert_eq!((cpl.byte_count, cpl.lower_addr), (4, 0));
+}
+
+#[test]
+fn slow_app_is_waited_for_and_asked_once() {
+    let mut rc = rc();
+    rc.chip().app.latency = 20;
+    rc.mem_write(BAR0 + 8, 0xf, 7);
+    assert_eq!(mem_rd(&mut rc, 8, 0xf).data, Some(7));
+    assert_eq!(rc.chip().app.requests.len(), 2);
+}
+
+#[test]
+fn app_err_completes_reads_with_completer_abort() {
+    let mut rc = rc();
+    rc.chip().app.err = true;
+    let cpl = mem_rd(&mut rc, 0, 0xf);
+    assert_eq!(cpl.status, CplStatus::CompleterAbort);
+    assert_eq!(cpl.data, None);
+
+    let write = Request::MemWr {
+        addr: BAR0,
+        be: 0xf,
+        data: 1,
+    };
+    assert_eq!(rc.send_tlp(&write.encode(RC_BDF, 0)), None);
+    assert_alive(&mut rc);
+}
+
+#[test]
+fn completions_copy_traffic_class_and_attributes() {
+    let mut rc = rc();
+    let mut tlp = Request::MemRd {
+        addr: BAR0,
+        be: 0xf,
+    }
+    .encode(RC_BDF, 0x5a);
+    tlp[0] |= 0b101 << 20 | 0b11 << 12; // TC 5, Attr: relaxed ordering, no snoop
+    let rx = rc.send_tlp(&tlp).unwrap();
+    assert_eq!(rx[0] >> 20 & 0x7, 0b101, "TC");
+    assert_eq!(rx[0] >> 12 & 0x3, 0b11, "Attr");
+    let cpl = Completion::decode(&rx).unwrap();
+    assert_eq!((cpl.requester, cpl.tag), (RC_BDF, 0x5a));
+}
+
+#[test]
+fn completer_id_comes_from_config_writes_only() {
+    let mut rc = rc();
+    let elsewhere = Bdf { bus: 5, ..EP_BDF };
+    for _ in 0..2 {
+        let cpl = rc.request(read_id(elsewhere)).unwrap();
+        assert_eq!(cpl.completer, EP_BDF);
+    }
+}
+
+#[test]
+fn malformed_requests_are_unsupported() {
+    let mut rc = rc();
+    let read = Request::MemRd {
+        addr: BAR0,
+        be: 0xf,
+    }
+    .encode(RC_BDF, 0);
+    let with = |f: fn(&mut Vec<u32>)| {
+        let mut tlp = read.clone();
+        f(&mut tlp);
+        tlp
+    };
+    let mut cfg_4dw = read_id(EP_BDF).encode(RC_BDF, 0);
+    cfg_4dw[0] |= 0b001 << 29;
+    cfg_4dw.push(0);
+    for (tlp, what) in [
+        (with(|t| t[0] = t[0] & !0x3ff | 2), "length 2"),
+        (with(|t| t[1] |= 0b0001 << 4), "Last DW BE"),
+        (with(|t| t.push(0)), "one DW too many"),
+        (with(|t| t.extend([0; 3])), "more DWs than fit"),
+        (with(|t| _ = t.pop()), "truncated header"),
+        (cfg_4dw, "4-DW config request"),
+    ] {
+        let rx = rc.send_tlp(&tlp).expect(what);
+        let cpl = Completion::decode(&rx).unwrap();
+        assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{what}");
+        assert_alive(&mut rc);
+    }
+    assert!(rc.chip().app.requests.is_empty());
+}
+
+#[test]
+fn malformed_writes_are_dropped() {
+    let mut rc = rc();
+    let write = Request::MemWr {
+        addr: BAR0,
+        be: 0xf,
+        data: 1,
+    }
+    .encode(RC_BDF, 0);
+    let mut two_dw = write.clone();
+    two_dw[0] = two_dw[0] & !0x3ff | 2;
+    two_dw.push(2);
+    let mut no_payload = write.clone();
+    no_payload.pop();
+    for tlp in [two_dw, no_payload] {
+        assert_eq!(rc.send_tlp(&tlp), None);
+        assert_alive(&mut rc);
+    }
+    assert!(rc.chip().app.requests.is_empty());
+}
+
+#[test]
+fn messages_completions_and_prefixed_tlps_are_dropped() {
+    let mut rc = rc();
+    let requester = u32::from(RC_BDF.id()) << 16;
+    let msg = |routing: u32| [0b001 << 29 | (0b10000 | routing) << 24, requester, 0, 0];
+    let cpl = [0b01010 << 24, requester | 4, u32::from(EP_BDF.id()) << 16];
+    let read = Request::MemRd {
+        addr: BAR0,
+        be: 0xf,
+    }
+    .encode(RC_BDF, 0);
+    let prefixed = [&[0b100 << 29][..], &read].concat();
+    // Messages routed to the root complex, broadcast and local.
+    for tlp in [&msg(0b000)[..], &msg(0b011), &msg(0b100), &cpl, &prefixed] {
+        assert_eq!(rc.send_tlp(tlp), None, "{tlp:08x?}");
+        assert_alive(&mut rc);
+    }
+    assert!(rc.chip().app.requests.is_empty());
+}
+
+#[test]
+fn back_to_back_requests_each_complete() {
+    let mut rc = rc();
+    let reads: Vec<_> = (0..3)
+        .map(|tag| read_id(EP_BDF).encode(RC_BDF, tag))
+        .collect();
+    let rx = rc.send_tlps(&reads, 3).expect("three completions");
+    let tags: Vec<_> = rx
+        .iter()
+        .map(|c| Completion::decode(c).unwrap().tag)
+        .collect();
+    assert_eq!(tags, [0, 1, 2]);
+}
+
+#[test]
+fn stream_stalls_lose_nothing() {
+    let write = Request::MemWr {
+        addr: BAR0 + 8,
+        be: 0xf,
+        data: 0x1234_5678,
+    }
+    .encode(RC_BDF, 0);
+    let read = Request::MemRd {
+        addr: BAR0 + 8,
+        be: 0xf,
+    }
+    .encode(RC_BDF, 1);
+    let run = |stalls: fn(u64) -> bool| {
+        let mut rc = rc();
+        rc.chip().app.latency = 5;
+        rc.set_stalls(stalls);
+        rc.send_tlps(&[&write, &read], 1).expect("a completion")
+    };
+    let steady = run(|_| false);
+    let cpl = Completion::decode(&steady[0]).unwrap();
+    assert_eq!(cpl.data, Some(0x1234_5678));
+    assert_eq!(run(|cycle| cycle % 3 != 0), steady);
+}
+
+#[test]
+fn bar0_moves_with_its_register() {
+    let mut rc = rc();
+    let moved = BAR0 + IDENTITY.bar0_size;
+    rc.cfg_write(cfg::BAR0, 0xf, moved as u32);
+    let mut at = |addr| rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
+    assert_eq!(at(BAR0).status, CplStatus::UnsupportedRequest);
+    assert_eq!(at(moved + 4).status, CplStatus::Success);
+    assert_eq!(rc.chip().app.requests[0].addr, 4);
+}
+
+#[test]
+fn only_memory_space_enable_opens_bar0() {
+    let mut rc = rc();
+    rc.cfg_write(cfg::COMMAND, 0xf, COMMAND_WRITABLE & !cfg::CMD_MEM_ENABLE);
+    assert_eq!(
+        mem_rd(&mut rc, 0, 0xf).status,
+        CplStatus::UnsupportedRequest
+    );
+}
+
+#[test]
+fn config_registers_keep_only_writable_bits() {
+    let id = IDENTITY;
+    // (dword, value out of reset, writable bits)
+    let registers = [
+        (
+            cfg::ID,
+            u32::from(id.device_id) << 16 | u32::from(id.vendor_id),
+            0,
+        ),
+        (cfg::COMMAND, cfg::STATUS_CAP_LIST, COMMAND_WRITABLE),
+        (cfg::CLASS, id.class_code << 8 | u32::from(id.revision), 0),
+        (cfg::HEADER, 0, 0x0000_00ff),
+        (cfg::BAR0, 0, !(id.bar0_size as u32 - 1)),
+        (
+            cfg::SUBSYS,
+            u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id),
+            0,
+        ),
+        (cfg::CAP_PTR, u32::from(cfg::PCIE_CAP) * 4, 0),
+        (cfg::INTERRUPT, 0, 0x0000_00ff),
+        (cfg::PCIE_CAP, 0x0002_8010, 0),
+        (cfg::DEVCAP, 0x0000_8000, 0),
+        (cfg::DEVCTL, 0x0000_2810, 0x0000_79ff),
+        (cfg::LINKCAP, 0x0000_0011, 0),
+        (cfg::LINKCTL, 0x0011_0000, 0x0000_00cb),
+        (cfg::LINKCAP2, 0x0000_0002, 0),
+        (cfg::LINKCTL2, 0x0000_0001, 0),
+        (cfg::MSIX_CAP, 0x0003_9011, 0xc000_0000),
+        (cfg::MSIX_TABLE, 0x0000_e000, 0),
+        (cfg::MSIX_PBA, 0x0000_e800, 0),
+        (cfg::CAPS, id.caps[0], 0),
+        (cfg::CAPS + 1, id.caps[1], 0),
+        (cfg::CAPS + 2, id.caps[2], 0),
+        (cfg::CAPS + 3, id.caps[3], 0),
+    ];
+    let mut rc = RootComplex::new(Ep::new(None));
+    for (dw, reset, writable) in registers {
+        let at = format!("{:#05x}", dw * 4);
+        let fixed = reset & !writable;
+        assert_eq!(rc.cfg_read(dw), reset, "reset {at}");
+        for lane in 0..4 {
+            rc.cfg_write(dw, 0xf, 0);
+            rc.cfg_write(dw, 1 << lane, !0);
+            let lane_bits = writable & 0xff << (8 * lane);
+            assert_eq!(rc.cfg_read(dw), fixed | lane_bits, "byte {lane} of {at}");
+        }
+        rc.cfg_write(dw, 0xf, !0);
+        assert_eq!(rc.cfg_read(dw), fixed | writable, "ones {at}");
+    }
+    for dw in (0..1024).filter(|&dw| registers.iter().all(|&(r, ..)| r != dw)) {
+        rc.cfg_write(dw, 0xf, !0);
+        assert_eq!(rc.cfg_read(dw), 0, "{:#05x}", dw * 4);
+    }
+}
+
+const HIGH: u64 = 0x1_0000_0000;
+const TABLE: u64 = BAR0 + IDENTITY.msix_offset;
+const NO_MSIS: [u32; 0] = [];
+
+/// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`.
+fn master() -> RootComplex<Ep> {
+    let mut rc = pcie_bridge::testing::master();
+    rc.memory.map_ram(HIGH, 0x1000);
+    rc
+}
+
+fn pattern(seed: u32, n: usize) -> Vec<u32> {
+    (0..n as u32)
+        .map(|i| seed.wrapping_mul(i + 1) ^ i << 24)
+        .collect()
+}
+
+fn host_dws(rc: &mut RootComplex<Ep>, addr: u64, n: usize) -> Vec<u32> {
+    let mut b = vec![0; 4 * n];
+    rc.memory.read(addr, &mut b).unwrap();
+    b.chunks(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect()
+}
+
+fn set_host_dws(rc: &mut RootComplex<Ep>, addr: u64, dws: &[u32]) {
+    let b: Vec<u8> = dws.iter().flat_map(|d| d.to_le_bytes()).collect();
+    rc.memory.write(addr, &b).unwrap();
+}
+
+fn dma(rc: &mut RootComplex<Ep>, requests: impl IntoIterator<Item = Dma>) {
+    rc.chip().app.dma.extend(requests);
+    rc.run();
+    assert!(rc.chip().app.dma.is_empty(), "every request taken");
+}
+
+#[test]
+fn dma_reads_return_host_memory_across_completion_boundaries() {
+    let mut rc = master();
+    let data = pattern(0x9e37_79b9, 32);
+    set_host_dws(&mut rc, HOST + 0x7c4, &data);
+    set_host_dws(&mut rc, HIGH + 0x10, &data[..1]);
+    dma(
+        &mut rc,
+        [
+            Dma::Read {
+                addr: HOST + 0x7c4,
+                len: 32,
+            },
+            Dma::Read {
+                addr: HIGH + 0x10,
+                len: 1,
+            },
+        ],
+    );
+    assert_eq!(
+        rc.chip().app.reads,
+        [Some(data.clone()), Some(data[..1].to_vec())]
+    );
+}
+
+#[test]
+fn dma_writes_land_in_host_memory() {
+    let mut rc = master();
+    let data = pattern(0x85eb_ca6b, 32);
+    dma(
+        &mut rc,
+        [
+            Dma::Write {
+                addr: HOST + 0x80,
+                data: data.clone(),
+                be: [0xf; 2],
+            },
+            Dma::Write {
+                addr: HIGH + 0xffc,
+                data: vec![0xfeed_f00d],
+                be: [0xf; 2],
+            },
+        ],
+    );
+    assert_eq!(host_dws(&mut rc, HOST + 0x80, 32), data);
+    assert_eq!(host_dws(&mut rc, HOST + 0x7c, 1), [0], "nothing before");
+    assert_eq!(host_dws(&mut rc, HOST + 0x100, 1), [0], "nothing after");
+    assert_eq!(host_dws(&mut rc, HIGH + 0xffc, 1), [0xfeed_f00d]);
+}
+
+#[test]
+fn dma_writes_change_only_enabled_bytes() {
+    let mut rc = master();
+    set_host_dws(&mut rc, HOST, &[!0; 6]);
+    dma(
+        &mut rc,
+        [
+            Dma::Write {
+                addr: HOST,
+                data: vec![0x1122_3344],
+                be: [0b0110, 0],
+            },
+            Dma::Write {
+                addr: HOST + 8,
+                data: vec![0x1122_3344, 0x5566_7788, 0x99aa_bbcc],
+                be: [0b1100, 0b0001],
+            },
+        ],
+    );
+    assert_eq!(
+        host_dws(&mut rc, HOST, 6),
+        [0xff22_33ff, !0, 0x1122_ffff, 0x5566_7788, 0xffff_ffcc, !0]
+    );
+}
+
+#[test]
+fn a_failed_dma_read_ends_in_an_error() {
+    let mut rc = master();
+    dma(
+        &mut rc,
+        [
+            Dma::Read {
+                addr: NOWHERE,
+                len: 4,
+            },
+            Dma::Read { addr: HOST, len: 1 },
+        ],
+    );
+    assert_eq!(rc.chip().app.reads, [None, Some(vec![0])]);
+}
+
+#[test]
+fn without_bus_master_enable_dma_goes_nowhere() {
+    let mut rc = master();
+    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE);
+    set_host_dws(&mut rc, HOST, &[7]);
+    dma(
+        &mut rc,
+        [
+            Dma::Write {
+                addr: HOST,
+                data: vec![1, 2],
+                be: [0xf; 2],
+            },
+            Dma::Read { addr: HOST, len: 1 },
+        ],
+    );
+    assert_eq!(rc.chip().app.reads, [None]);
+    assert_eq!(host_dws(&mut rc, HOST, 2), [7, 0]);
+}
+
+#[test]
+fn completions_and_dma_share_the_link() {
+    let run = |stalls: fn(u64) -> bool| {
+        let mut rc = master();
+        rc.set_stalls(stalls);
+        rc.chip().app.mem[2] = 0x1234_5678;
+        let writes = (0..8).map(|i| Dma::Write {
+            addr: HOST + 0x80 * i,
+            data: pattern(i as u32 + 1, 32),
+            be: [0xf; 2],
+        });
+        rc.chip().app.dma.extend(writes);
+        rc.chip().app.dma.push_back(Dma::Read {
+            addr: HOST,
+            len: 32,
+        });
+        for _ in 0..4 {
+            assert_eq!(mem_rd(&mut rc, 8, 0xf).data, Some(0x1234_5678));
+        }
+        rc.run();
+        let reads = std::mem::take(&mut rc.chip().app.reads);
+        (reads, host_dws(&mut rc, HOST, 8 * 32))
+    };
+    let (reads, host) = run(|_| false);
+    let want: Vec<u32> = (0..8).flat_map(|i| pattern(i + 1, 32)).collect();
+    assert_eq!(host, want);
+    assert_eq!(reads, [Some(want[..32].to_vec())]);
+    assert_eq!(run(|cycle| cycle % 3 != 0), (reads, host));
+}
+
+fn enable_msix(rc: &mut RootComplex<Ep>, ctl: u32) {
+    rc.cfg_write(cfg::MSIX_CAP, 0xc, ctl);
+}
+
+fn raise(rc: &mut RootComplex<Ep>, vectors: &[u8]) -> Vec<u32> {
+    rc.chip().app.msix.extend(vectors);
+    rc.run();
+    rc.take_msis()
+}
+
+fn pba(rc: &mut RootComplex<Ep>) -> u32 {
+    rc.mem_read(TABLE + cfg::MSIX_PBA_OFFSET, 0xf)
+}
+
+#[test]
+fn msix_table_holds_only_its_bits() {
+    let mut rc = rc();
+    for v in 0..4 {
+        assert_eq!(
+            rc.mem_read(TABLE + 16 * v + 12, 0xf),
+            1,
+            "vector {v} masked at reset"
+        );
+    }
+    rc.mem_write(TABLE + 16, 0xf, 0xffff_ffff);
+    rc.mem_write(TABLE + 16 + 4, 0b0010, 0xffff_ffff);
+    rc.mem_write(TABLE + 16 + 8, 0xf, 0xdead_beef);
+    rc.mem_write(TABLE + 16 + 12, 0xf, 0xffff_fffe);
+    let entry: Vec<u32> = (0..4)
+        .map(|w| rc.mem_read(TABLE + 16 + 4 * w, 0xf))
+        .collect();
+    assert_eq!(entry, [0xffff_fffc, 0x0000_ff00, 0xdead_beef, 0]);
+    rc.mem_write(TABLE + 64, 0xf, 0xffff_ffff);
+    assert_eq!(rc.mem_read(TABLE + 64, 0xf), 0, "past the table");
+    assert!(
+        rc.chip().app.requests.is_empty(),
+        "the app never sees the page"
+    );
+}
+
+#[test]
+fn msix_messages_go_where_the_table_says() {
+    let mut rc = master();
+    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    let msi = MSI_WINDOW.start;
+    for v in 0..4 {
+        rc.set_msix_entry(TABLE, v, msi, 0x40 + v, false);
+    }
+    assert_eq!(raise(&mut rc, &[2, 0, 3]), [0x42, 0x40, 0x43]);
+    assert_eq!(raise(&mut rc, &[9]), NO_MSIS, "no such vector");
+
+    rc.set_msix_entry(TABLE, 1, HIGH + 0x20, 0x1234_5678, false);
+    assert_eq!(raise(&mut rc, &[1]), NO_MSIS);
+    assert_eq!(host_dws(&mut rc, HIGH + 0x20, 1), [0x1234_5678]);
+}
+
+#[test]
+fn masked_vectors_wait_in_the_pba() {
+    let mut rc = master();
+    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    let msi = MSI_WINDOW.start;
+    for v in 0..4 {
+        rc.set_msix_entry(TABLE, v, msi, v, true);
+    }
+    assert_eq!(raise(&mut rc, &[1, 3, 3]), NO_MSIS);
+    assert_eq!(pba(&mut rc), 0b1010);
+    rc.mem_write(TABLE + 16 * 3 + 12, 0xf, 0);
+    assert_eq!(rc.take_msis(), [3], "sent once, when unmasked");
+    assert_eq!(pba(&mut rc), 0b0010);
+
+    rc.mem_write(TABLE + 16 + 12, 0xf, 0);
+    enable_msix(&mut rc, cfg::MSIX_ENABLE | cfg::MSIX_FUNCTION_MASK);
+    assert_eq!(rc.take_msis(), [1], "unmasked before the function was");
+    assert_eq!(raise(&mut rc, &[0, 2]), NO_MSIS);
+    assert_eq!(pba(&mut rc), 0b0101, "function mask");
+    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    rc.run();
+    assert_eq!(rc.take_msis(), NO_MSIS, "vectors still masked");
+    rc.mem_write(TABLE + 12, 0xf, 0);
+    rc.mem_write(TABLE + 32 + 12, 0xf, 0);
+    assert_eq!(rc.take_msis(), [0, 2]);
+}
+
+#[test]
+fn msix_disabled_or_without_bus_master_sends_nothing() {
+    let mut rc = master();
+    let msi = MSI_WINDOW.start;
+    rc.set_msix_entry(TABLE, 0, msi, 7, false);
+    assert_eq!(raise(&mut rc, &[0]), NO_MSIS);
+    assert_eq!(pba(&mut rc), 0, "not even pending");
+    enable_msix(&mut rc, cfg::MSIX_ENABLE);
+    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE);
+    assert_eq!(raise(&mut rc, &[0]), NO_MSIS);
+    rc.cfg_write(cfg::COMMAND, 0x3, cfg::CMD_MEM_ENABLE | cfg::CMD_BUS_MASTER);
+    assert_eq!(raise(&mut rc, &[0]), [7]);
+}

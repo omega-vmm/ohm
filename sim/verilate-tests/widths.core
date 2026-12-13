@@ -1,0 +1,19 @@
+CAPI=2:
+name: pcie:verilate_tests:widths
+
+filesets:
+  rtl:
+    files: [rtl/widths.sv]
+    file_type: systemVerilogSource
+
+targets:
+  default: &default
+    filesets: [rtl]
+    toplevel: widths
+
+  sim:
+    <<: *default
+    flow: sim
+    flow_options:
+      tool: verilator
+      mode: cc
