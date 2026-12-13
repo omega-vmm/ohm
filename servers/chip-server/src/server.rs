@@ -80,7 +80,7 @@ fn serve_with_tap<C: Chip>(server: Server, mut backend: Backend<C>, mut tap: Fil
     let vfio = tx.clone();
     std::thread::spawn(move || {
         let done = server.run(&mut Proxy(vfio.clone()));
-        let _ = vfio.send(Event::Closed(done));
+        drop(vfio.send(Event::Closed(done)));
     });
     let mut reader = tap.try_clone()?;
     std::thread::spawn(move || {
@@ -120,7 +120,7 @@ impl<C: Chip> Proxy<C> {
     fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Backend<C>) -> R + Send + 'static) -> R {
         let (tx, rx) = mpsc::sync_channel(1);
         let call: Call<C> = Box::new(move |b| {
-            let _ = tx.send(f(b));
+            drop(tx.send(f(b)));
         });
         self.0.send(Event::Call(call)).expect("device thread");
         rx.recv().expect("device thread")
@@ -159,7 +159,7 @@ impl<C: Chip> ServerBackend for Proxy<C> {
     }
 
     fn reset(&mut self) -> io::Result<()> {
-        self.call(|b| b.reset())
+        self.call(ServerBackend::reset)
     }
 
     fn set_irqs(

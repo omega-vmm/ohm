@@ -47,7 +47,7 @@ pub(crate) fn shim(top: &str, ports: &[Port]) -> String {
     }
     let tick = if has_clock(ports) {
         format!(
-            r#"
+            "
 void {top}_tick(Ports* p) {{
     State* s = p->raw;
     Verilated::threadContextp(s->ctx.get());
@@ -62,7 +62,7 @@ void {top}_tick(Ports* p) {{
     s->model->eval();
     sample(s->model.get(), p);
 }}
-"#
+"
         )
     } else {
         String::new()

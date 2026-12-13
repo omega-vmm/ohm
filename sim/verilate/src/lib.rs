@@ -18,6 +18,7 @@ macro_rules! include_model {
     };
 }
 
+#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
 pub fn build(cores: &[&str]) {
     if let Err(e) = try_build(cores) {
         eprintln!("\n\nerror: pcie_verilate: {e}\n\n");
@@ -44,7 +45,7 @@ fn try_build(cores: &[&str]) -> Result<(), Error> {
         for path in verilator::inputs(&obj_dir, &prefix)? {
             println!("cargo::rerun-if-changed={path}");
         }
-        for path in &core.core_files {
+        for path in &core.files {
             println!("cargo::rerun-if-changed={}", path.display());
         }
 
@@ -137,7 +138,7 @@ fn output(command: &mut Command) -> Result<String, Error> {
             status: out.status,
         });
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 fn describe(command: &Command) -> String {

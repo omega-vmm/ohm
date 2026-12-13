@@ -92,10 +92,10 @@ struct Host {
 }
 
 impl Host {
-    fn new() -> Host {
+    fn new() -> Self {
         let mut rc = testing::master();
         testing::enable_msix(&mut rc);
-        Host {
+        Self {
             rc,
             next: HOST,
             queues: [None; NQ as usize],
@@ -103,8 +103,8 @@ impl Host {
         }
     }
 
-    fn enabled() -> Host {
-        let mut host = Host::new();
+    fn enabled() -> Self {
+        let mut host = Self::new();
         host.enable(8);
         host
     }
@@ -256,10 +256,11 @@ impl Host {
     /// A PRP list, if needed, goes at `list` and chains when it fills a page.
     fn prps(&mut self, buf: &Buffer, list: u64) -> (u64, u64) {
         let pages: Vec<u64> = buf.pieces().map(|(addr, _)| addr).collect();
-        match pages[..] {
-            [first] => (first, 0),
-            [first, second] => (first, second),
-            [first, ref rest @ ..] => {
+        let (&first, rest) = pages.split_first().expect("a buffer has a page");
+        match *rest {
+            [] => (first, 0),
+            [second] => (first, second),
+            _ => {
                 let mut at = list;
                 for (i, &page) in rest.iter().enumerate() {
                     if at % PAGE == PAGE - 8 && i + 1 < rest.len() {
@@ -272,7 +273,6 @@ impl Host {
                 }
                 (first, list)
             }
-            [] => unreachable!(),
         }
     }
 
@@ -558,7 +558,7 @@ fn prp_lists_chain_across_pages() {
 
     let back = host.buffer(0, data.len());
     assert_eq!(host.rw(READ, 0, &back).status, SUCCESS);
-    assert!(host.contents(&back) == data);
+    assert_eq!(host.contents(&back), data);
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn completions_raise_their_queues_vector() {
     host.command(1, command(FLUSH));
     assert_eq!(host.rc.take_msis(), [2]);
     host.command(2, command(FLUSH));
-    assert_eq!(host.rc.take_msis(), [0u32; 0], "interrupts disabled");
+    assert_eq!(host.rc.take_msis(), [0_u32; 0], "interrupts disabled");
 }
 
 #[test]

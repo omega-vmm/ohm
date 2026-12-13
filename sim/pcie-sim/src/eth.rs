@@ -47,7 +47,7 @@ impl Link {
         }
     }
 
-    pub(crate) fn output(&mut self, input: &EthIn, out: &EthOut, clkreq: bool) {
+    pub(crate) fn output(&mut self, input: EthIn, out: EthOut, clkreq: bool) {
         if input.rx_valid && out.rx_ready {
             self.at += usize::from(input.rx_bytes);
             if input.rx_last {

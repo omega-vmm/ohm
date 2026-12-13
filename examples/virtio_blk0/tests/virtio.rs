@@ -49,7 +49,7 @@ impl BlkExt for Blk {
     fn header(&mut self, ty: u32, sector: u64) -> Buf {
         let mut h = Vec::with_capacity(16);
         h.extend(ty.to_le_bytes());
-        h.extend(0u32.to_le_bytes());
+        h.extend(0_u32.to_le_bytes());
         h.extend(sector.to_le_bytes());
         self.data(&h, 0)
     }
@@ -109,11 +109,11 @@ fn writes_read_back() {
     assert_eq!(d.write(10, &data), VIRTIO_BLK_S_OK);
     let (status, back) = d.read(10, data.len());
     assert_eq!(status, VIRTIO_BLK_S_OK);
-    assert!(back == data);
+    assert_eq!(back, data);
 
     let last = pattern(2, SECTOR);
     assert_eq!(d.write(SECTORS - 1, &last), VIRTIO_BLK_S_OK);
-    assert!(d.read(SECTORS - 1, SECTOR).1 == last);
+    assert_eq!(d.read(SECTORS - 1, SECTOR).1, last);
     assert!(d.read(10, SECTOR).1 == data[..SECTOR], "the rest untouched");
 }
 
@@ -140,7 +140,7 @@ fn data_may_span_descriptors_and_pages() {
         .iter()
         .flat_map(|b| d.mem(b.addr, b.len as usize))
         .collect();
-    assert!(back == data);
+    assert_eq!(back, data);
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn buffers_may_lie_at_any_byte() {
     let hdr = d.header(VIRTIO_BLK_T_IN, 20);
     let (status, len) = d.status_of(&[hdr, pieces[0], pieces[1]]);
     assert_eq!((status, len), (VIRTIO_BLK_S_OK, data.len() as u32 + 1));
-    assert!(d.mem(into, data.len()) == data);
+    assert_eq!(d.mem(into, data.len()), data);
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn the_disk_survives_a_reset() {
     let data = pattern(9, SECTOR);
     assert_eq!(d.write(1, &data), VIRTIO_BLK_S_OK);
     d.restart();
-    assert!(d.read(1, SECTOR).1 == data);
+    assert_eq!(d.read(1, SECTOR).1, data);
 }
 
 #[test]

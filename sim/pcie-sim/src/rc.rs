@@ -27,11 +27,11 @@ pub enum RcError {
 }
 
 impl fmt::Display for RcError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RcError::Timeout => write!(f, "completion timeout"),
-            RcError::Mismatch(cpl) => write!(f, "unexpected completion: {cpl}"),
-            RcError::Malformed(e) => write!(f, "{e}"),
+            Self::Timeout => write!(f, "completion timeout"),
+            Self::Mismatch(cpl) => write!(f, "unexpected completion: {cpl}"),
+            Self::Malformed(e) => write!(f, "{e}"),
         }
     }
 }
@@ -51,7 +51,7 @@ pub struct RootComplex<C> {
 
 impl<C: Chip> RootComplex<C> {
     pub fn new(chip: C) -> Self {
-        let mut rc = RootComplex {
+        let mut rc = Self {
             chip,
             next_tag: 0,
             cycle: 0,
@@ -64,7 +64,7 @@ impl<C: Chip> RootComplex<C> {
         rc
     }
 
-    pub fn chip(&mut self) -> &mut C {
+    pub const fn chip(&mut self) -> &mut C {
         &mut self.chip
     }
 
@@ -114,7 +114,7 @@ impl<C: Chip> RootComplex<C> {
         Ok(cpl)
     }
 
-    fn next_tag(&mut self) -> u8 {
+    const fn next_tag(&mut self) -> u8 {
         let tag = self.next_tag;
         self.next_tag = tag.wrapping_add(1);
         tag
@@ -124,9 +124,9 @@ impl<C: Chip> RootComplex<C> {
         self.send_tlps(&[tlp], 1)?.pop()
     }
 
-    pub fn send_tlps(
+    pub fn send_tlps<T: AsRef<[u32]>>(
         &mut self,
-        tlps: &[impl AsRef<[u32]>],
+        tlps: &[T],
         replies: usize,
     ) -> Option<Vec<Vec<u32>>> {
         let tlps: Vec<&[u32]> = tlps.iter().map(AsRef::as_ref).collect();
@@ -176,7 +176,7 @@ impl<C: Chip> RootComplex<C> {
             let out = self.chip.cycle(&input);
             self.cycle += 1;
             clkreq = out.clkreq;
-            self.link.output(&input.eth, &out.eth, clkreq);
+            self.link.output(input.eth, out.eth, clkreq);
             if sending && out.rx_ready {
                 sent += 1;
                 if sent == tlp.len() {

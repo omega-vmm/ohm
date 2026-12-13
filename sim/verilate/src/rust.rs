@@ -58,14 +58,14 @@ pub(crate) fn model(top: &str, ports: &[Port]) -> String {
     }
     let (tick_decl, tick) = if has_clock(ports) {
         (
-            format!("        pub fn {top}_tick(ports: *mut super::{ty});\n"),
+            format!("        pub(super) fn {top}_tick(ports: *mut super::{ty});\n"),
             format!(
-                r#"
+                "
     pub fn tick(&mut self) {{
         // SAFETY: `self` has the shim's `Ports` layout and owns a live model.
         unsafe {{ {top}_ffi::{top}_tick(self) }}
     }}
-"#
+"
             ),
         )
     } else {
@@ -82,16 +82,16 @@ pub struct {ty} {{
 
 mod {top}_ffi {{
     #[repr(C)]
-    pub struct State {{
+    pub(super) struct State {{
         _private: [u8; 0],
     }}
 
     unsafe extern "C" {{
-        pub fn {top}_new(trace_path: *const ::std::ffi::c_char) -> *mut State;
-        pub fn {top}_free(state: *mut State);
-        pub fn {top}_eval(ports: *mut super::{ty});
-{tick_decl}        pub fn {top}_flush(state: *mut State);
-        pub fn {top}_finished(state: *const State) -> bool;
+        pub(super) fn {top}_new(trace_path: *const ::std::ffi::c_char) -> *mut State;
+        pub(super) fn {top}_free(state: *mut State);
+        pub(super) fn {top}_eval(ports: *mut super::{ty});
+{tick_decl}        pub(super) fn {top}_flush(state: *mut State);
+        pub(super) fn {top}_finished(state: *const State) -> bool;
     }}
 }}
 

@@ -2,6 +2,7 @@ use crate::Identity;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "hardware signals")]
 pub struct ChipIn {
     pub rst_n: bool,
     pub rx_valid: bool,
@@ -12,9 +13,11 @@ pub struct ChipIn {
     pub eth: EthIn,
 }
 
-/// An Ethernet port: frames as streams of DWs, the first byte in bits 7:0,
-/// each DW carrying `bytes` (1 to 4) of them, the last DW with `last`. The
-/// receive side has a ready; the transmit side is always taken.
+/// An Ethernet port: frames as streams of DWs.
+///
+/// The first byte is in bits 7:0, each DW carries `bytes` (1 to 4) of them,
+/// and the last DW has `last`. The receive side has a ready; the transmit
+/// side is always taken.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EthIn {
     pub rx_valid: bool,
@@ -33,6 +36,7 @@ pub struct EthOut {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "hardware signals")]
 pub struct ChipOut {
     pub rx_ready: bool,
     pub tx_valid: bool,

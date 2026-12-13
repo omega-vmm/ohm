@@ -6,7 +6,7 @@ use crate::{Error, read, run};
 pub(crate) struct Core {
     pub top: String,
     pub verilator_args: Vec<String>,
-    pub core_files: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
 }
 
 pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, Error> {
@@ -37,20 +37,20 @@ pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, 
                 let name = tokens.next().ok_or_else(|| {
                     Error::Unsupported(format!("{}: --top-module without a value", vc.display()))
                 })?;
-                verilator_args.extend([tok.to_string(), name.to_string()]);
-                top = Some(name.to_string());
+                verilator_args.extend([tok.to_owned(), name.to_owned()]);
+                top = Some(name.to_owned());
             }
             l if l.starts_with("+incdir+") => {
-                let inc = dir.join(&l["+incdir+".len()..]);
+                let inc = dir.join(l.trim_start_matches("+incdir+"));
                 verilator_args.push(format!("+incdir+{}", inc.display()));
             }
-            l if l.starts_with('-') || l.starts_with('+') => verilator_args.push(l.to_string()),
+            l if l.starts_with('-') || l.starts_with('+') => verilator_args.push(l.to_owned()),
             src => verilator_args.push(dir.join(src).display().to_string()),
         }
     }
     let top = top.ok_or_else(|| Error::Unsupported(format!("{core} has no toplevel")))?;
 
-    let core_files = read(&vc.with_extension("eda.yml"))?
+    let files = read(&vc.with_extension("eda.yml"))?
         .lines()
         .filter_map(|l| l.trim().strip_prefix("core_file: "))
         .map(|f| dir.join(f))
@@ -59,7 +59,7 @@ pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, 
     Ok(Core {
         top,
         verilator_args,
-        core_files,
+        files,
     })
 }
 

@@ -6,11 +6,11 @@ pub(crate) struct Port {
 }
 
 impl Port {
-    pub fn width(&self) -> u32 {
+    pub(crate) const fn width(&self) -> u32 {
         self.msb - self.lsb + 1
     }
 
-    pub fn words(&self) -> Option<u32> {
+    pub(crate) fn words(&self) -> Option<u32> {
         (self.width() > 64).then(|| self.width().div_ceil(32))
     }
 }

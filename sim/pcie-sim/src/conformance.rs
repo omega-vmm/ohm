@@ -2,7 +2,7 @@ use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
 use pcie_bridge::backend::{self, BAR0_REGION, CONFIG_REGION};
 use pcie_bridge::chip::Chip;
 use pcie_bridge::rc::{EP_BDF, RC_BDF, RootComplex};
-use pcie_bridge::testing::*;
+use pcie_bridge::testing::{BAR0, TestServer, enable_bar0};
 use pcie_bridge::tlp::{Completion, CplStatus, Request};
 use pcie_spec::{self as spec, Bdf};
 
@@ -213,7 +213,7 @@ pub fn vfio_user<C: Chip>() {
 
     let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
     assert_eq!(s.read32(CONFIG_REGION, 0x00), ids);
-    let mut word = [0u8; 2];
+    let mut word = [0_u8; 2];
     s.client
         .region_read(CONFIG_REGION, 0x02, &mut word)
         .unwrap();
@@ -231,7 +231,7 @@ pub fn vfio_user<C: Chip>() {
 
     let lo = s.read32(BAR0_REGION, 0);
     let hi = s.read32(BAR0_REGION, 4);
-    let mut q = [0u8; 8];
+    let mut q = [0_u8; 8];
     s.client.region_read(BAR0_REGION, 0, &mut q).unwrap();
     assert_eq!(u64::from_le_bytes(q), u64::from(hi) << 32 | u64::from(lo));
 }

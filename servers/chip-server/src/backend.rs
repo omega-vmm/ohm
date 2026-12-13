@@ -54,8 +54,8 @@ fn dword_pieces(offset: u64, len: usize) -> impl Iterator<Item = (u64, usize, us
     })
 }
 
-fn byte_enable(byte: usize, n: usize) -> u8 {
-    ((1u8 << n) - 1) << byte
+const fn byte_enable(byte: usize, n: usize) -> u8 {
+    ((1_u8 << n) - 1) << byte
 }
 
 fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
@@ -63,7 +63,7 @@ fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
         return;
     }
     let n = data.len().min(8);
-    let mut v = [0u8; 8];
+    let mut v = [0_u8; 8];
     v[..n].copy_from_slice(&data[..n]);
     let v = u64::from_le_bytes(v);
     let name = match region {
@@ -75,7 +75,7 @@ fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
 
 impl<C: Chip> Backend<C> {
     pub fn new(chip: C) -> Self {
-        Backend {
+        Self {
             rc: RootComplex::new(chip),
             bar0: None,
             msix: Vec::new(),
@@ -97,7 +97,7 @@ impl<C: Chip> Backend<C> {
             match self.msix.get_mut(vector as usize) {
                 Some(Some(fd)) => {
                     debug!("MSI-X vector {vector}");
-                    if let Err(e) = fd.write_all(&1u64.to_ne_bytes()) {
+                    if let Err(e) = fd.write_all(&1_u64.to_ne_bytes()) {
                         warn!("signalling MSI-X vector {vector}: {e}");
                     }
                 }
@@ -140,7 +140,7 @@ impl<C: Chip> Backend<C> {
         })
     }
 
-    fn region(&self, index: u32, offset: u64, len: usize) -> io::Result<Region> {
+    fn region(index: u32, offset: u64, len: usize) -> io::Result<Region> {
         let (region, size) = match index {
             CONFIG_REGION => (Region::Config, CONFIG_SIZE),
             BAR0_REGION => (Region::Bar0, C::IDENTITY.bar0_size),
@@ -155,7 +155,7 @@ impl<C: Chip> Backend<C> {
 
 impl<C: Chip> ServerBackend for Backend<C> {
     fn region_read(&mut self, index: u32, offset: u64, data: &mut [u8]) -> io::Result<()> {
-        let region = self.region(index, offset, data.len())?;
+        let region = Self::region(index, offset, data.len())?;
         let mut i = 0;
         for (dw_off, byte, n) in dword_pieces(offset, data.len()) {
             let value = match region {
@@ -174,10 +174,10 @@ impl<C: Chip> ServerBackend for Backend<C> {
     }
 
     fn region_write(&mut self, index: u32, offset: u64, data: &[u8]) -> io::Result<()> {
-        let region = self.region(index, offset, data.len())?;
+        let region = Self::region(index, offset, data.len())?;
         let mut i = 0;
         for (dw_off, byte, n) in dword_pieces(offset, data.len()) {
-            let mut bytes = [0u8; 4];
+            let mut bytes = [0_u8; 4];
             bytes[byte..byte + n].copy_from_slice(&data[i..i + n]);
             let value = u32::from_le_bytes(bytes);
             let be = byte_enable(byte, n);

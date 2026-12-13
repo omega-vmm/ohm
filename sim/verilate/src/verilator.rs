@@ -10,7 +10,7 @@ pub(crate) struct Verilator {
 }
 
 impl Verilator {
-    pub fn pinned(root: &Path) -> Result<Self, Error> {
+    pub(crate) fn pinned(root: &Path) -> Result<Self, Error> {
         let bin = root.join("build/bin/verilator");
         if !bin.exists() {
             return Err(Error::Missing {
@@ -18,18 +18,18 @@ impl Verilator {
                 setup: "make fetch-cad",
             });
         }
-        Ok(Verilator { bin })
+        Ok(Self { bin })
     }
 
-    pub fn include_dir(&self) -> Result<PathBuf, Error> {
+    pub(crate) fn include_dir(&self) -> Result<PathBuf, Error> {
         let root = output(Command::new(&self.bin).args(["--getenv", "VERILATOR_ROOT"]))?;
         Ok(Path::new(&root).join("include"))
     }
 
-    pub fn build(&self, prefix: &str, obj_dir: &Path, args: &[String]) -> Result<(), Error> {
+    pub(crate) fn build(&self, prefix: &str, obj_dir: &Path, args: &[String]) -> Result<(), Error> {
         // From scratch: make's dependency files in a previous build would
         // point into whichever Verilator made it.
-        let _ = std::fs::remove_dir_all(obj_dir);
+        drop(std::fs::remove_dir_all(obj_dir));
         let mut command = Command::new(&self.bin);
         if let Ok(flags) = std::env::var("CARGO_MAKEFLAGS") {
             command.env("MAKEFLAGS", flags);
@@ -49,7 +49,7 @@ pub(crate) fn inputs(obj_dir: &Path, prefix: &str) -> Result<BTreeSet<String>, E
     let (_, inputs) = depfile
         .split_once(" : ")
         .ok_or_else(|| Error::Unsupported(format!("{}: no ` : ` separator", path.display())))?;
-    Ok(inputs.split_whitespace().map(str::to_string).collect())
+    Ok(inputs.split_whitespace().map(str::to_owned).collect())
 }
 
 pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
@@ -80,7 +80,7 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
             )));
         }
         ports.push(Port {
-            name: name.to_string(),
+            name: name.to_owned(),
             input,
             msb: msb.parse().map_err(|_| unexpected())?,
             lsb: lsb.parse().map_err(|_| unexpected())?,

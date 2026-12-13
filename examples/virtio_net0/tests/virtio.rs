@@ -40,8 +40,8 @@ struct Net {
 }
 
 impl Net {
-    fn new() -> Net {
-        Net {
+    fn new() -> Self {
+        Self {
             d: Driver::ready(FEATURES),
             rx: HashMap::new(),
         }
@@ -133,11 +133,7 @@ fn one_notification_sends_every_frame_in_order() {
 fn runts_and_giants_are_dropped() {
     let mut n = Net::new();
     for len in [0, 13, FRAME_MAX + 1] {
-        assert_eq!(
-            n.send(&frame(1, len)),
-            [] as [Vec<u8>; 0],
-            "{len} bytes out"
-        );
+        assert!(n.send(&frame(1, len)).is_empty(), "{len} bytes out");
     }
     n.post(1);
     for len in [13, FRAME_MAX + 1, 4000] {
@@ -207,7 +203,7 @@ fn receive_interrupts_follow_the_flags_at_completion() {
     n.post(2);
     n.arrive(&frame(8, 60));
     assert!(n.recv().is_some());
-    assert_eq!(n.d.rc.take_msis(), [0u32; 0]);
+    assert_eq!(n.d.rc.take_msis(), [0_u32; 0]);
 
     n.d.set_avail_flags(RXQ, 0);
     n.arrive(&frame(9, 60));

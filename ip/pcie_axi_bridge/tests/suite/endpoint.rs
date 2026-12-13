@@ -21,7 +21,7 @@ fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
     .unwrap()
 }
 
-fn read_id(bdf: Bdf) -> Request {
+const fn read_id(bdf: Bdf) -> Request {
     Request::CfgRd {
         bdf,
         reg: spec::ID,
@@ -199,7 +199,7 @@ fn malformed_writes_are_dropped() {
     let mut two_dw = write.clone();
     two_dw[0] = two_dw[0] & !0x3ff | 2;
     two_dw.push(2);
-    let mut no_payload = write.clone();
+    let mut no_payload = write;
     no_payload.pop();
     for tlp in [two_dw, no_payload] {
         assert_eq!(rc.send_tlp(&tlp), None);
