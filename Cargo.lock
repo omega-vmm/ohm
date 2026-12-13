@@ -124,6 +124,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfg-if"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
 name = "chunked_transfer"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -226,6 +232,17 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "io-uring"
+version = "0.7.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "is_terminal_polyfill"
@@ -348,6 +365,7 @@ dependencies = [
  "libc",
  "log",
  "pcie-spec",
+ "pcie-tap",
  "vfio-bindings",
  "vfio_user",
 ]
@@ -364,6 +382,13 @@ dependencies = [
 [[package]]
 name = "pcie-spec"
 version = "0.0.0"
+
+[[package]]
+name = "pcie-tap"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "pcie-verilate"
@@ -387,18 +412,21 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "io-uring",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
  "linux-loader",
  "log",
  "pcie-spec",
+ "pcie-tap",
  "serde",
  "serde_json",
  "tiny_http",
  "vfio-bindings",
  "vfio_user",
  "virtio-bindings",
+ "virtio-pci",
  "virtio-queue",
  "vm-memory",
  "vmm-sys-util",

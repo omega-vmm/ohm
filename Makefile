@@ -94,9 +94,10 @@ guest: fetch ## The guest image build/guest.cpio, with every chip's drivers and 
 e2e: vmm sim guest ## Boot a guest and run the chip's tests/e2e.sh; Ethernet on TAP=pcie-tap0
 	tools/e2e.sh $(CHIP) $(SIM_ARGS)
 
-vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches (vmm/tests/fabric.sh)
+vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and the VMM's virtio devices
 	cargo build --release -p accel0
 	vmm/tests/fabric.sh
+	vmm/tests/virtio.sh
 
 dist: fetch-cad venv ## Static release binary build/dist/vfio-user-<chip>-x86_64-linux (needs Docker)
 	tools/dist/build.sh $(CHIP)

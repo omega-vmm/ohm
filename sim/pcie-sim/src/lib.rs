@@ -4,7 +4,6 @@ pub mod eth;
 pub mod mem;
 pub mod rc;
 pub mod server;
-pub mod tap;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tlp;

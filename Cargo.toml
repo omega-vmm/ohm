@@ -11,6 +11,7 @@ publish = false
 pcie-spec = { path = "crates/spec" }
 pcie-bridge = { path = "crates/bridge" }
 pcie-ep = { path = "ip/pcie_ep" }
+pcie-tap = { path = "crates/tap" }
 pcie-verilate = { path = "crates/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
 anyhow = "1.0.105"
