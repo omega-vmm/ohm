@@ -3,22 +3,24 @@ use pcie_bridge::testing::TestServer;
 use std::os::unix::fs::FileExt;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_config::*;
+use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_bindings::virtio_ring::*;
 use virtio_blk0::VirtioBlk0Top;
 use virtio_blk0::regs::*;
 use virtio_pci::blk::{Blk, FEATURES, SECTOR};
-use virtio_pci::conformance::Virtio;
+use virtio_pci::transport::Virtio;
 use virtio_pci::*;
 
 const QUEUE_MSIX_VECTOR: u64 = COMMON_QUEUE_SIZE + COMMON_QUEUE_SIZE_MSIX_VECTOR_SHIFT as u64 / 8;
 
 const VIRTIO: Virtio<pcie_bridge::rc::RootComplex<VirtioBlk0Top>> = Virtio {
     new: chip,
+    id: VIRTIO_ID_BLOCK as u16,
     features: FEATURES,
-    queues: 1,
-    qsize: blk::QSIZE,
+    sizes: &[blk::QSIZE],
     nop_queue: 0,
     nop: blk::nop,
+    drain: |_| (),
 };
 
 virtio_pci::virtio_conformance!(VIRTIO);

@@ -1,18 +1,20 @@
 use pcie_bridge::rc::RootComplex;
+use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_net0::VirtioNet0Top;
-use virtio_pci::conformance::Virtio;
 use virtio_pci::net::{FEATURES, FRAME_MAX, HDR_LEN, Net, RXQ};
+use virtio_pci::transport::Virtio;
 use virtio_pci::*;
 
 type Chip = RootComplex<VirtioNet0Top>;
 
 const VIRTIO: Virtio<Chip> = Virtio {
     new: chip,
+    id: VIRTIO_ID_NET as u16,
     features: FEATURES,
-    queues: 2,
-    qsize: 128,
+    sizes: &[128; 2],
     nop_queue: net::TXQ,
     nop: net::nop,
+    drain: |rc| drop(rc.link.take()),
 };
 
 virtio_pci::virtio_conformance!(VIRTIO);
@@ -24,7 +26,7 @@ fn net() -> Net<Chip> {
 
 #[test]
 fn device_configuration_is_zero() {
-    let mut d = Driver::new(chip::<VirtioNet0Top>(), FEATURES);
+    let mut d = Driver::new(chip::<VirtioNet0Top>());
     assert_eq!(d.device_cfg(0, 8), 0);
 }
 
