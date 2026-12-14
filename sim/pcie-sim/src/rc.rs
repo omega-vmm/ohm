@@ -1,20 +1,18 @@
-use crate::chip::{Chip, ChipIn};
-use crate::eth::Link;
+use crate::chip::Chip;
+use crate::endpoint::Endpoint;
+use crate::eth;
 use crate::mem::Memory;
-use crate::tlp::{self, Completion, CplStatus, DeviceRequest, Request};
 use log::{debug, warn};
 use pci_host::{Function, MSI_WINDOW, Wire, iova};
 use pci_spec::Bdf;
-use std::collections::VecDeque;
+use pcie_link::tlp::{self, Completion, CplStatus, Request};
+use pcie_link::{Host, ROOT};
 use std::fmt;
 
 const CPL_TIMEOUT: u64 = 1000;
 const CLKREQ_LIMIT: u64 = 1 << 26;
-const TYPE_CPL: u32 = 0b01010;
-const RCB: u64 = 64;
 
 pub const EP_BDF: Bdf = Bdf::new(1, 0, 0);
-pub const RC_BDF: Bdf = Bdf::new(0, 0, 0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RcError {
@@ -37,32 +35,32 @@ impl std::error::Error for RcError {}
 
 #[derive(Debug)]
 pub struct RootComplex<C> {
-    chip: C,
+    ep: Endpoint<C>,
     next_tag: u8,
     cycle: u64,
     stall: fn(u64) -> bool,
     pub memory: Memory,
-    pub link: Link,
     msis: Vec<u32>,
 }
 
 impl<C: Chip> RootComplex<C> {
     pub fn new(chip: C) -> Self {
-        let mut rc = Self {
-            chip,
+        Self {
+            ep: Endpoint::new(chip),
             next_tag: 0,
-            cycle: 0,
+            cycle: 4,
             stall: |_| false,
             memory: Memory::default(),
-            link: Link::default(),
             msis: Vec::new(),
-        };
-        rc.reset();
-        rc
+        }
     }
 
     pub const fn chip(&mut self) -> &mut C {
-        &mut self.chip
+        self.ep.chip()
+    }
+
+    pub const fn eth(&mut self) -> &mut eth::Link {
+        &mut self.ep.eth
     }
 
     pub fn set_stalls(&mut self, stall: fn(u64) -> bool) {
@@ -70,23 +68,16 @@ impl<C: Chip> RootComplex<C> {
     }
 
     pub fn reset(&mut self) {
-        let input = ChipIn {
-            rst_n: false,
-            ..Default::default()
-        };
-        for _ in 0..4 {
-            self.chip.cycle(&input);
-            self.cycle += 1;
-        }
+        self.ep.reset();
+        self.cycle += 4;
         self.msis.clear();
-        self.link.reset();
         debug!("endpoint reset");
     }
 
     pub fn post(&mut self, req: Request) {
         assert!(req.is_posted(), "{req} expects a completion");
         let tag = self.next_tag();
-        let tx = req.encode(RC_BDF, tag);
+        let tx = req.encode(ROOT, tag);
         debug!("-> {req}  tag {tag}  {tx:08x?}");
         self.exchange(&[&tx], 0);
     }
@@ -94,7 +85,7 @@ impl<C: Chip> RootComplex<C> {
     pub fn request(&mut self, req: Request) -> Result<Completion, RcError> {
         assert!(!req.is_posted(), "{req} gets no completion");
         let tag = self.next_tag();
-        let tx = req.encode(RC_BDF, tag);
+        let tx = req.encode(ROOT, tag);
         debug!("-> {req}  tag {tag}  {tx:08x?}");
         let start = self.cycle;
         let rx = self.exchange(&[&tx], 1).and_then(|mut rx| rx.pop());
@@ -104,7 +95,7 @@ impl<C: Chip> RootComplex<C> {
         })?;
         let cycles = self.cycle - start;
         let cpl = Completion::decode(&rx).map_err(RcError::Malformed)?;
-        if cpl.tag != tag || cpl.requester != RC_BDF {
+        if cpl.tag != tag || cpl.requester != ROOT {
             return Err(RcError::Mismatch(cpl));
         }
         debug!("<- {cpl}  ({cycles} cycles)");
@@ -133,25 +124,19 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&tlps, replies)
     }
 
-    /// Sends `tx` and runs until `replies` completions are back, the device
-    /// no longer asks for its clock and the link is quiet, serving the
+    /// Sends `tx` and runs, at least a cycle, until `replies` completions
+    /// are back and the device no longer needs its clock, serving the
     /// device's own requests meanwhile. None if the completions do not come.
     fn exchange(&mut self, tx: &[&[u32]], replies: usize) -> Option<Vec<Vec<u32>>> {
-        let mut queue: VecDeque<Vec<u32>> = tx.iter().map(|t| t.to_vec()).collect();
-        let mut sent = 0;
+        for tlp in tx {
+            self.ep.send(tlp.to_vec());
+        }
         let mut rx: Vec<Vec<u32>> = Vec::new();
-        let mut partial: Vec<u32> = Vec::new();
-        let mut clkreq = true; // until the first cycle says otherwise
         let start = self.cycle;
-        while !queue.is_empty()
-            || rx.len() < replies
-            || clkreq
-            || !partial.is_empty()
-            || self.link.busy()
-        {
+        while self.cycle == start || rx.len() < replies || self.ep.busy() {
             let elapsed = self.cycle - start;
             if rx.len() < replies && elapsed > CPL_TIMEOUT {
-                self.chip.flush_trace();
+                self.ep.flush_trace();
                 return None;
             }
             if elapsed > CLKREQ_LIMIT {
@@ -159,107 +144,24 @@ impl<C: Chip> RootComplex<C> {
                 break;
             }
             let stall = (self.stall)(self.cycle);
-            let sending = !queue.is_empty() && !stall;
-            let tlp = queue.front().map_or(&[][..], Vec::as_slice);
-            let input = ChipIn {
-                rst_n: true,
-                rx_valid: sending,
-                rx_sop: sending && sent == 0,
-                rx_eop: sending && sent == tlp.len() - 1,
-                rx_data: if sending { tlp[sent] } else { 0 },
-                tx_ready: !stall,
-                eth: self.link.input(),
-            };
-            let out = self.chip.cycle(&input);
+            let out = self.ep.cycle(stall);
             self.cycle += 1;
-            clkreq = out.clkreq;
-            self.link.output(input.eth, out.eth, clkreq);
-            if sending && out.rx_ready {
-                sent += 1;
-                if sent == tlp.len() {
-                    queue.pop_front();
-                    sent = 0;
-                }
-            }
-            if out.tx_valid && !stall {
-                if out.tx_sop {
-                    partial.clear();
-                }
-                partial.push(out.tx_data);
-                if out.tx_eop {
-                    let tlp = std::mem::take(&mut partial);
-                    if tlp[0] >> 24 & 0x1f == TYPE_CPL {
-                        rx.push(tlp);
-                    } else {
-                        self.serve(&tlp, &mut queue);
+            match out {
+                Some(tlp) if tlp::is_completion(&tlp) => rx.push(tlp),
+                Some(tlp) => {
+                    let mut host = Upstream {
+                        memory: &mut self.memory,
+                        msis: &mut self.msis,
+                    };
+                    for cpl in pcie_link::serve(&mut host, &tlp) {
+                        self.ep.send(cpl);
                     }
                 }
+                None => {}
             }
         }
-        self.chip.flush_trace();
+        self.ep.flush_trace();
         Some(rx)
-    }
-
-    fn serve(&mut self, tlp: &[u32], queue: &mut VecDeque<Vec<u32>>) {
-        let req = match DeviceRequest::decode(tlp) {
-            Ok(req) => req,
-            Err(e) => {
-                warn!("dropped: {e}");
-                return;
-            }
-        };
-        debug!("<- {req}");
-        match req {
-            DeviceRequest::Write { addr, data } if MSI_WINDOW.contains(&addr) => {
-                match <[u8; 4]>::try_from(data.as_slice()) {
-                    Ok(b) => self.msis.push(u32::from_le_bytes(b)),
-                    Err(_) => warn!("MSI with {} bytes of data", data.len()),
-                }
-            }
-            DeviceRequest::Write { addr, data } => {
-                if let Err(e) = self.memory.write(addr, &data) {
-                    warn!("device write: {e}");
-                }
-            }
-            DeviceRequest::Read {
-                requester,
-                tag,
-                addr,
-                len,
-            } => {
-                let mut data = vec![0; len];
-                if let Err(e) = self.memory.read(addr, &mut data) {
-                    warn!("device read: {e}");
-                    let status = CplStatus::UnsupportedRequest;
-                    queue.push_back(tlp::completion(
-                        RC_BDF,
-                        requester,
-                        tag,
-                        status,
-                        len,
-                        addr as u8,
-                        &[],
-                    ));
-                    return;
-                }
-                // One completion up to each Read Completion Boundary.
-                let mut at = 0;
-                while at < len {
-                    let a = addr + at as u64;
-                    let n = ((RCB - a % RCB) as usize).min(len - at);
-                    queue.push_back(tlp::completion(
-                        RC_BDF,
-                        requester,
-                        tag,
-                        CplStatus::Success,
-                        len - at,
-                        a as u8,
-                        &data[at..at + n],
-                    ));
-                    at += n;
-                }
-            }
-        }
     }
 
     pub fn run(&mut self) {
@@ -282,6 +184,35 @@ impl<C: Chip> RootComplex<C> {
                 !0
             }
         }
+    }
+}
+
+struct Upstream<'a> {
+    memory: &'a mut Memory,
+    msis: &'a mut Vec<u32>,
+}
+
+impl Host for Upstream<'_> {
+    fn read(&mut self, _: Bdf, addr: u64, data: &mut [u8]) -> bool {
+        let read = self.memory.read(addr, data);
+        if let Err(e) = &read {
+            warn!("device read: {e}");
+        }
+        read.is_ok()
+    }
+
+    fn write(&mut self, _: Bdf, addr: u64, data: &[u8]) {
+        if let Err(e) = self.memory.write(addr, data) {
+            warn!("device write: {e}");
+        }
+    }
+
+    fn is_msi(&self, addr: u64) -> bool {
+        MSI_WINDOW.contains(&addr)
+    }
+
+    fn msi(&mut self, _: u64, data: u32) {
+        self.msis.push(data);
     }
 }
 
@@ -335,11 +266,11 @@ impl<C: Chip> Function for RootComplex<C> {
 
 impl<C: Chip> Wire for RootComplex<C> {
     fn arrive(&mut self, frame: &[u8]) {
-        self.link.push(frame.to_vec());
+        self.ep.eth.push(frame.to_vec());
         self.run();
     }
 
     fn sent(&mut self) -> Vec<Vec<u8>> {
-        self.link.take()
+        self.ep.eth.take()
     }
 }

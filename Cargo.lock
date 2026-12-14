@@ -7,11 +7,12 @@ name = "accel0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chip-server",
  "pci-host",
  "pcie-ep",
+ "pcie-link",
  "pcie-sim",
  "verilate",
- "vfio-user-chip",
 ]
 
 [[package]]
@@ -130,6 +131,24 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "chip-server"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "env_logger",
+ "libc",
+ "log",
+ "pci-host",
+ "pci-spec",
+ "pcie-link",
+ "pcie-sim",
+ "tap",
+ "vfio-bindings",
+ "vfio_user",
+]
 
 [[package]]
 name = "chunked_transfer"
@@ -396,11 +415,11 @@ name = "nvme0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chip-server",
  "pci-host",
  "pcie-ep",
  "pcie-sim",
  "verilate",
- "vfio-user-chip",
 ]
 
 [[package]]
@@ -423,6 +442,7 @@ dependencies = [
  "vm-memory",
  "vmm-api",
  "vmm-pci",
+ "vmm-tlp",
  "vmm-vfio-user",
  "vmm-virtio",
 ]
@@ -450,8 +470,18 @@ version = "0.0.0"
 dependencies = [
  "pci-host",
  "pci-spec",
+ "pcie-link",
  "pcie-sim",
  "verilate",
+]
+
+[[package]]
+name = "pcie-link"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "pci-spec",
+ "serde",
 ]
 
 [[package]]
@@ -461,6 +491,7 @@ dependencies = [
  "log",
  "pci-host",
  "pci-spec",
+ "pcie-link",
 ]
 
 [[package]]
@@ -689,23 +720,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vfio-user-chip"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "env_logger",
- "libc",
- "log",
- "pci-host",
- "pci-spec",
- "pcie-sim",
- "tap",
- "vfio-bindings",
- "vfio_user",
-]
-
-[[package]]
 name = "vfio_user"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -766,11 +780,11 @@ name = "virtio_blk0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chip-server",
  "pci-host",
  "pcie-ep",
  "pcie-sim",
  "verilate",
- "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
 ]
@@ -780,11 +794,11 @@ name = "virtio_net0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chip-server",
  "pci-host",
  "pcie-ep",
  "pcie-sim",
  "verilate",
- "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
 ]
@@ -808,6 +822,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "pcie-link",
  "serde",
  "serde_json",
 ]
@@ -833,6 +848,19 @@ checksum = "506c62fdf617a5176827c2f9afbcf1be155b03a9b4bf9617a60dbc07e3a1642f"
 dependencies = [
  "bitflags 1.3.2",
  "libc",
+]
+
+[[package]]
+name = "vmm-tlp"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "pci-spec",
+ "pcie-link",
+ "vm-memory",
+ "vmm-api",
+ "vmm-pci",
 ]
 
 [[package]]

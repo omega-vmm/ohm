@@ -1,6 +1,6 @@
+use chip_server::testing::TestServer;
 use pci_host::NOWHERE;
 use pcie_sim::testing::function;
-use vfio_user_chip::testing::TestServer;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_blk0::VirtioBlk0Top;

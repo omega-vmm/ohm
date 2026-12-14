@@ -1,19 +1,36 @@
-//! A chip's server, and a client of it, for tests: `TestServer`, which is
-//! also a `Function`, and the tests every chip's server passes.
+//! A chip's server, and a client of it, for tests: `TestServer` over
+//! vfio-user and `Tlp` on a TLP link, both also `Function`s, and the tests
+//! every chip's server passes.
 
 use crate::backend::{self, BAR0_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ};
-use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA};
-use pci_spec::{CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
+use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW, enable_bar0};
+use pci_spec::{BAR0 as BAR0_REG, Bdf, CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
+use pcie_link::tlp::{CplStatus, Request};
+use pcie_link::{Addr, DownstreamPort, Host};
 use pcie_sim::chip::Chip;
+use pcie_sim::rc::EP_BDF;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use vfio_bindings::bindings::vfio::{VFIO_IRQ_SET_ACTION_TRIGGER, VFIO_IRQ_SET_DATA_EVENTFD};
 use vfio_user::Client;
+
+fn temp_socket(kind: &str) -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let sock = std::env::temp_dir().join(format!(
+        "chip-server-{kind}-{}-{n}.sock",
+        std::process::id()
+    ));
+    drop(std::fs::remove_file(&sock));
+    sock
+}
 
 /// A chip's server on a thread of its own, and a client of it.
 pub struct TestServer {
@@ -37,13 +54,7 @@ impl std::fmt::Debug for TestServer {
 
 impl TestServer {
     pub fn new<C: Chip>() -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let sock = std::env::temp_dir().join(format!(
-            "vfio-user-chip-{}-{}.sock",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        drop(std::fs::remove_file(&sock));
+        let sock = temp_socket("vfio-user");
         let server = backend::listen(&sock, &C::IDENTITY).unwrap();
         let thread = std::thread::spawn(move || {
             let mut backend = Backend::new(C::new(None));
@@ -262,17 +273,213 @@ pub fn regions<C: Chip>() {
     assert_eq!(u64::from_le_bytes(q), u64::from(hi) << 32 | u64::from(lo));
 }
 
+/// Chip `C` on a TLP link, served on a thread of its own, and the port
+/// above it.
+///
+/// RAM is at `HOST`, which the chip reaches at `IOVA`, beside the MSI
+/// window. A posted write returns before the chip has acted on it, so a
+/// test polls for what the write starts.
+#[derive(Debug)]
+pub struct Tlp {
+    port: Option<DownstreamPort>,
+    host: Arc<Ram>,
+    thread: Option<JoinHandle<()>>,
+    sock: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Ram {
+    bytes: Mutex<Vec<u8>>,
+    msis: Mutex<Vec<u32>>,
+}
+
+impl Ram {
+    fn range(addr: u64, len: usize) -> Option<std::ops::Range<usize>> {
+        let at = addr.checked_sub(IOVA)?;
+        let end = at.checked_add(len as u64).filter(|&e| e <= HOST_SIZE)?;
+        Some(at as usize..end as usize)
+    }
+}
+
+struct Upstream(Arc<Ram>);
+
+impl Host for Upstream {
+    fn read(&mut self, _: Bdf, addr: u64, data: &mut [u8]) -> bool {
+        let Some(r) = Ram::range(addr, data.len()) else {
+            return false;
+        };
+        data.copy_from_slice(&self.0.bytes.lock().unwrap()[r]);
+        true
+    }
+
+    fn write(&mut self, _: Bdf, addr: u64, data: &[u8]) {
+        if let Some(r) = Ram::range(addr, data.len()) {
+            self.0.bytes.lock().unwrap()[r].copy_from_slice(data);
+        }
+    }
+
+    fn is_msi(&self, addr: u64) -> bool {
+        MSI_WINDOW.contains(&addr)
+    }
+
+    fn msi(&mut self, _: u64, data: u32) {
+        self.0.msis.lock().unwrap().push(data);
+    }
+}
+
+impl Tlp {
+    pub fn unix<C: Chip>() -> Self {
+        let sock = temp_socket("tlp");
+        let mut t = Self::on::<C>(&Addr::Unix(sock.clone()));
+        t.sock = Some(sock);
+        t
+    }
+
+    /// On an ephemeral loopback port.
+    pub fn tcp<C: Chip>() -> Self {
+        Self::on::<C>(&Addr::Tcp("127.0.0.1:0".into()))
+    }
+
+    fn on<C: Chip>(addr: &Addr) -> Self {
+        let listener = addr.listen().unwrap();
+        let addr = listener.addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            let stream = listener.accept().unwrap();
+            crate::link::serve(stream, C::new(None), None).unwrap();
+        });
+        let host = Arc::new(Ram {
+            bytes: Mutex::new(vec![0; HOST_SIZE as usize]),
+            msis: Mutex::default(),
+        });
+        let port =
+            DownstreamPort::connect(&addr, Duration::ZERO, Upstream(Arc::clone(&host))).unwrap();
+        Self {
+            port: Some(port),
+            host,
+            thread: Some(thread),
+            sock: None,
+        }
+    }
+
+    const fn port(&self) -> &DownstreamPort {
+        self.port.as_ref().unwrap()
+    }
+
+    pub fn reset(&mut self) {
+        self.port().reset().unwrap();
+    }
+
+    /// All ones unless the request completes successfully.
+    fn read(&self, req: Request) -> u32 {
+        let cpl = self.port().request(req).unwrap();
+        match (cpl.status, cpl.data) {
+            (CplStatus::Success, Some(d)) => d,
+            _ => !0,
+        }
+    }
+
+    /// Waits up to 10 s for `done`.
+    pub fn poll<F: FnMut(&mut Self) -> bool>(&mut self, mut done: F) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(self) {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Function for Tlp {
+    fn cfg_read(&mut self, reg: u16) -> u32 {
+        self.read(Request::CfgRd {
+            bdf: EP_BDF,
+            reg,
+            be: 0xf,
+        })
+    }
+
+    fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
+        let req = Request::CfgWr {
+            bdf: EP_BDF,
+            reg,
+            be,
+            data,
+        };
+        let cpl = self.port().request(req).unwrap();
+        assert_eq!(cpl.status, CplStatus::Success, "{req}");
+    }
+
+    fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
+        self.read(Request::MemRd { addr, be })
+    }
+
+    fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
+        self.port().post(Request::MemWr { addr, be, data }).unwrap();
+    }
+
+    fn ram_read(&mut self, addr: u64, data: &mut [u8]) {
+        let at = (addr - HOST) as usize;
+        data.copy_from_slice(&self.host.bytes.lock().unwrap()[at..at + data.len()]);
+    }
+
+    fn ram_write(&mut self, addr: u64, data: &[u8]) {
+        let at = (addr - HOST) as usize;
+        self.host.bytes.lock().unwrap()[at..at + data.len()].copy_from_slice(data);
+    }
+
+    fn take_msis(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.host.msis.lock().unwrap())
+    }
+}
+
+impl Drop for Tlp {
+    fn drop(&mut self) {
+        drop(self.port.take());
+        let joined = self.thread.take().map(JoinHandle::join);
+        if let Some(sock) = &self.sock {
+            drop(std::fs::remove_file(sock));
+        }
+        if !std::thread::panicking() {
+            assert!(joined.unwrap().is_ok(), "server thread panicked");
+        }
+    }
+}
+
+/// Across a TLP link, on a Unix socket and on TCP, the chip completes
+/// configuration requests as the bus it is on, decodes BAR0 once memory is
+/// enabled, and comes out of reset as it went in.
+pub fn tlp_link<C: Chip>() {
+    let id = &C::IDENTITY;
+    for mut t in [Tlp::unix::<C>(), Tlp::tcp::<C>()] {
+        let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
+        assert_eq!(t.cfg_read(0), ids);
+        t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);
+        assert_eq!(t.cfg_read(BAR0_REG), !(id.bar0_size as u32 - 1));
+        assert_eq!(t.mem_read(BAR0, 0xf), !0, "memory disabled");
+        enable_bar0(&mut t);
+        assert_eq!(t.cfg_read(BAR0_REG), BAR0 as u32);
+        assert_eq!(t.cfg_read(COMMAND) & CMD_MEM, CMD_MEM);
+        t.reset();
+        assert_eq!(t.cfg_read(BAR0_REG), 0, "reset");
+        assert_eq!(t.cfg_read(0), ids);
+    }
+}
+
 /// The tests every chip's server passes.
 #[macro_export]
-macro_rules! vfio_user_conformance {
+macro_rules! conformance {
     ($chip:ty) => {
-        mod vfio_user_conformance {
+        mod server_conformance {
             #[allow(unused_imports)]
             use super::*;
 
             #[test]
-            fn regions() {
+            fn vfio_user_regions() {
                 $crate::testing::regions::<$chip>();
+            }
+
+            #[test]
+            fn tlp_link() {
+                $crate::testing::tlp_link::<$chip>();
             }
         }
     };

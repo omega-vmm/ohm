@@ -1,9 +1,10 @@
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
 use pci_spec::{self as spec, Bdf};
 use pcie_ep::{AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
+use pcie_link::ROOT;
+use pcie_link::tlp::{Completion, CplStatus, Request};
 use pcie_sim::chip::Chip;
-use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
-use pcie_sim::tlp::{Completion, CplStatus, Request};
+use pcie_sim::rc::{EP_BDF, RootComplex};
 
 pcie_ep::endpoint_conformance!(Ep);
 
@@ -125,7 +126,7 @@ fn app_err_completes_reads_with_completer_abort() {
         be: 0xf,
         data: 1,
     };
-    assert_eq!(rc.send_tlp(&write.encode(RC_BDF, 0)), None);
+    assert_eq!(rc.send_tlp(&write.encode(ROOT, 0)), None);
     assert_alive(&mut rc);
 }
 
@@ -136,13 +137,13 @@ fn completions_copy_traffic_class_and_attributes() {
         addr: BAR0,
         be: 0xf,
     }
-    .encode(RC_BDF, 0x5a);
+    .encode(ROOT, 0x5a);
     tlp[0] |= 0b101 << 20 | 0b11 << 12; // TC 5, Attr: relaxed ordering, no snoop
     let rx = rc.send_tlp(&tlp).unwrap();
     assert_eq!(rx[0] >> 20 & 0x7, 0b101, "TC");
     assert_eq!(rx[0] >> 12 & 0x3, 0b11, "Attr");
     let cpl = Completion::decode(&rx).unwrap();
-    assert_eq!((cpl.requester, cpl.tag), (RC_BDF, 0x5a));
+    assert_eq!((cpl.requester, cpl.tag), (ROOT, 0x5a));
 }
 
 #[test]
@@ -162,13 +163,13 @@ fn malformed_requests_are_unsupported() {
         addr: BAR0,
         be: 0xf,
     }
-    .encode(RC_BDF, 0);
+    .encode(ROOT, 0);
     let with = |f: fn(&mut Vec<u32>)| {
         let mut tlp = read.clone();
         f(&mut tlp);
         tlp
     };
-    let mut cfg_4dw = read_id(EP_BDF).encode(RC_BDF, 0);
+    let mut cfg_4dw = read_id(EP_BDF).encode(ROOT, 0);
     cfg_4dw[0] |= 0b001 << 29;
     cfg_4dw.push(0);
     for (tlp, what) in [
@@ -195,7 +196,7 @@ fn malformed_writes_are_dropped() {
         be: 0xf,
         data: 1,
     }
-    .encode(RC_BDF, 0);
+    .encode(ROOT, 0);
     let mut two_dw = write.clone();
     two_dw[0] = two_dw[0] & !0x3ff | 2;
     two_dw.push(2);
@@ -211,14 +212,14 @@ fn malformed_writes_are_dropped() {
 #[test]
 fn messages_completions_and_prefixed_tlps_are_dropped() {
     let mut rc = rc();
-    let requester = u32::from(RC_BDF.id()) << 16;
+    let requester = u32::from(ROOT.id()) << 16;
     let msg = |routing: u32| [0b001 << 29 | (0b10000 | routing) << 24, requester, 0, 0];
     let cpl = [0b01010 << 24, requester | 4, u32::from(EP_BDF.id()) << 16];
     let read = Request::MemRd {
         addr: BAR0,
         be: 0xf,
     }
-    .encode(RC_BDF, 0);
+    .encode(ROOT, 0);
     let prefixed = [&[0b100 << 29][..], &read].concat();
     // Messages routed to the root complex, broadcast and local.
     for tlp in [&msg(0b000)[..], &msg(0b011), &msg(0b100), &cpl, &prefixed] {
@@ -232,7 +233,7 @@ fn messages_completions_and_prefixed_tlps_are_dropped() {
 fn back_to_back_requests_each_complete() {
     let mut rc = rc();
     let reads: Vec<_> = (0..3)
-        .map(|tag| read_id(EP_BDF).encode(RC_BDF, tag))
+        .map(|tag| read_id(EP_BDF).encode(ROOT, tag))
         .collect();
     let rx = rc.send_tlps(&reads, 3).expect("three completions");
     let tags: Vec<_> = rx
@@ -249,12 +250,12 @@ fn stream_stalls_lose_nothing() {
         be: 0xf,
         data: 0x1234_5678,
     }
-    .encode(RC_BDF, 0);
+    .encode(ROOT, 0);
     let read = Request::MemRd {
         addr: BAR0 + 8,
         be: 0xf,
     }
-    .encode(RC_BDF, 1);
+    .encode(ROOT, 1);
     let run = |stalls: fn(u64) -> bool| {
         let mut rc = rc();
         rc.chip().app.latency = 5;

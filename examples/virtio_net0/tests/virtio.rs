@@ -16,7 +16,7 @@ const VIRTIO: Virtio<Chip> = Virtio {
     sizes: &[128; 2],
     nop_queue: TXQ,
     nop: net::nop,
-    drain: |rc| drop(rc.link.take()),
+    drain: |rc| drop(rc.eth().take()),
 };
 
 virtio_pci::virtio_conformance!(VIRTIO);

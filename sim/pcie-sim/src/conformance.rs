@@ -1,9 +1,10 @@
 use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
 use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, Bdf};
+use pcie_link::ROOT;
+use pcie_link::tlp::{Completion, CplStatus, Request};
 use pcie_sim::chip::Chip;
-use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
-use pcie_sim::tlp::{Completion, CplStatus, Request};
+use pcie_sim::rc::{EP_BDF, RootComplex};
 
 fn rc<C: Chip>() -> RootComplex<C> {
     RootComplex::new(C::new(None))
@@ -108,7 +109,7 @@ pub fn completer_id_is_captured_from_config_write<C: Chip>() {
         be: 0xf,
     };
     let cpl = rc.request(read_id).unwrap();
-    assert_eq!(cpl.completer, RC_BDF, "not captured yet: zero");
+    assert_eq!(cpl.completer, ROOT, "not captured yet: zero");
     rc.cfg_write(spec::COMMAND, 0x1, 0);
     let cpl = rc.request(read_id).unwrap();
     assert_eq!(cpl.completer, EP_BDF);
@@ -135,7 +136,7 @@ pub fn nonzero_last_be_is_unsupported<C: Chip>() {
         reg: spec::ID,
         be: 0xf,
     };
-    let mut tlp = read_id.encode(RC_BDF, 0);
+    let mut tlp = read_id.encode(ROOT, 0);
     tlp[1] |= 0xf << 4; // Last DW BE
     let rx = rc.send_tlp(&tlp).expect("a completion");
     let cpl = Completion::decode(&rx).unwrap();
@@ -144,13 +145,16 @@ pub fn nonzero_last_be_is_unsupported<C: Chip>() {
 
 pub fn unexpected_completions_are_dropped<C: Chip>() {
     let rc = &mut rc::<C>();
-    let cpld = [
-        0b010 << 29 | 0b01010 << 24 | 1, // Fmt 3DW with data, Type Cpl, Length 1
-        u32::from(RC_BDF.id()) << 16 | 4, // Completer ID, Byte Count 4
-        u32::from(EP_BDF.id()) << 16,    // Requester ID, Tag 0
-        0,
-    ];
-    assert_eq!(rc.send_tlp(&cpld), None, "no reply");
+    let cpld = Completion {
+        completer: ROOT,
+        status: CplStatus::Success,
+        byte_count: 4,
+        requester: EP_BDF,
+        tag: 0,
+        lower_addr: 0,
+        data: Some(0),
+    };
+    assert_eq!(rc.send_tlp(&cpld.encode()), None, "no reply");
     let ids = rc.request(Request::CfgRd {
         bdf: EP_BDF,
         reg: spec::ID,

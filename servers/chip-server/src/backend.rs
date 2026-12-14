@@ -1,6 +1,7 @@
 use log::{Level, debug, info, log_enabled, warn};
 use pci_host::{Function, MSI_WINDOW, set_msix_entry};
 use pci_spec::BAR0;
+use pcie_link::tlp::{byte_enables, dws};
 use pcie_sim::Identity;
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::RootComplex;
@@ -39,26 +40,6 @@ pub struct Backend<C> {
     msix: Vec<Option<File>>,
 }
 
-/// Split [offset, offset + len) into (dword, first byte in dword, byte count).
-fn dword_pieces(offset: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize)> {
-    let end = offset + len as u64;
-    let mut pos = offset;
-    std::iter::from_fn(move || {
-        if pos >= end {
-            return None;
-        }
-        let byte = (pos & 3) as usize;
-        let n = (4 - byte).min((end - pos) as usize);
-        let piece = (pos & !3, byte, n);
-        pos += n as u64;
-        Some(piece)
-    })
-}
-
-const fn byte_enable(byte: usize, n: usize) -> u8 {
-    ((1_u8 << n) - 1) << byte
-}
-
 fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
     if !log_enabled!(Level::Info) {
         return;
@@ -84,13 +65,13 @@ impl<C: Chip> Backend<C> {
     }
 
     pub fn receive(&mut self, frame: Vec<u8>) {
-        self.rc.link.push(frame);
+        self.rc.eth().push(frame);
         self.rc.run();
         self.deliver_msis();
     }
 
     pub fn sent(&mut self) -> Vec<Vec<u8>> {
-        self.rc.link.take()
+        self.rc.eth().take()
     }
 
     fn deliver_msis(&mut self) {
@@ -158,12 +139,12 @@ impl<C: Chip> ServerBackend for Backend<C> {
     fn region_read(&mut self, index: u32, offset: u64, data: &mut [u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
         let mut i = 0;
-        for (dw_off, byte, n) in dword_pieces(offset, data.len()) {
+        for (dw_off, byte, n) in dws(offset, data.len()) {
             let value = match region {
                 Region::Config => self.rc.cfg_read(dw_off as u16),
                 Region::Bar0 => {
                     let addr = self.bar0_base() + dw_off;
-                    self.rc.mem_read(addr, byte_enable(byte, n))
+                    self.rc.mem_read(addr, byte_enables(byte, n))
                 }
             };
             data[i..i + n].copy_from_slice(&value.to_le_bytes()[byte..byte + n]);
@@ -177,11 +158,11 @@ impl<C: Chip> ServerBackend for Backend<C> {
     fn region_write(&mut self, index: u32, offset: u64, data: &[u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
         let mut i = 0;
-        for (dw_off, byte, n) in dword_pieces(offset, data.len()) {
+        for (dw_off, byte, n) in dws(offset, data.len()) {
             let mut bytes = [0_u8; 4];
             bytes[byte..byte + n].copy_from_slice(&data[i..i + n]);
             let value = u32::from_le_bytes(bytes);
-            let be = byte_enable(byte, n);
+            let be = byte_enables(byte, n);
             match region {
                 Region::Config => {
                     let reg = dw_off as u16;
@@ -288,19 +269,4 @@ pub fn listen(socket: &Path, id: &Identity) -> Result<Server, vfio_user::Error> 
         .collect();
     let resettable = true;
     Server::new(socket, resettable, irqs, regions)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splits_unaligned_accesses() {
-        let p: Vec<_> = dword_pieces(0x2, 4).collect();
-        assert_eq!(p, vec![(0x0, 2, 2), (0x4, 0, 2)]);
-        assert_eq!(byte_enable(2, 2), 0b1100);
-        assert_eq!(byte_enable(0, 4), 0b1111);
-        let p: Vec<_> = dword_pieces(0x8, 8).collect();
-        assert_eq!(p, vec![(0x8, 0, 4), (0xc, 0, 4)]);
-    }
 }

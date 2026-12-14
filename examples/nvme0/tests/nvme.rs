@@ -1,13 +1,13 @@
 #[path = "nvme/driver.rs"]
 mod driver;
 
+use chip_server::backend::BAR0_REGION;
+use chip_server::testing::{TestServer, Tlp};
 use driver::*;
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pci_host::{Function, HOST, PAGE, pattern};
+use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
 use std::os::unix::fs::FileExt;
-use vfio_user_chip::backend::BAR0_REGION;
-use vfio_user_chip::testing::TestServer;
 
 const NS_BLOCKS: u64 = 2048;
 
@@ -422,4 +422,40 @@ fn over_vfio_user() {
     assert_eq!(u16::from_le_bytes(vid), IDENTITY.vendor_id);
 
     assert_eq!(s.finish(), [1, 0, 0, 0], "vector 0, once");
+}
+
+#[test]
+fn over_tlp_link() {
+    let mut t = Tlp::unix::<Nvme0Top>();
+    enable_master(&mut t);
+    enable_msix(&mut t);
+    let reg = |t: &mut Tlp, r| t.mem_read(BAR0 + r, 0xf);
+    t.mem_write(BAR0 + AQA, 0xf, 0x0003_0003);
+    t.mem_write(BAR0 + ASQ_LO, 0xf, iova(HOST) as u32);
+    t.mem_write(BAR0 + ASQ_HI, 0xf, (iova(HOST) >> 32) as u32);
+    t.mem_write(BAR0 + ACQ_LO, 0xf, iova(HOST + PAGE) as u32);
+    t.mem_write(BAR0 + ACQ_HI, 0xf, (iova(HOST + PAGE) >> 32) as u32);
+    t.mem_write(BAR0 + CC, 0xf, CC_EN_MASK);
+    t.poll(|t| reg(t, CSTS) == CSTS_RDY_MASK);
+    let mut identify = command(IDENTIFY);
+    identify[0] |= 0x42 << 16;
+    identify[6] = iova(HOST + 2 * PAGE) as u32;
+    identify[7] = (iova(HOST + 2 * PAGE) >> 32) as u32;
+    identify[10] = 1;
+    let sqe: Vec<u8> = identify.iter().flat_map(|d| d.to_le_bytes()).collect();
+    t.ram_write(HOST, &sqe);
+    t.mem_write(BAR0 + DB_SQTDBL, 0xf, 1);
+
+    let mut msis = Vec::new();
+    t.poll(|t| {
+        msis.extend(t.take_msis());
+        !msis.is_empty()
+    });
+    assert_eq!(msis, [0], "vector 0, once");
+    let mut cqe = [0; 16];
+    t.ram_read(HOST + PAGE, &mut cqe);
+    assert_eq!(le32(&cqe, 12), 1 << 16 | 0x42, "success, phase 1, CID");
+    let mut vid = [0; 2];
+    t.ram_read(HOST + 2 * PAGE, &mut vid);
+    assert_eq!(u16::from_le_bytes(vid), IDENTITY.vendor_id);
 }

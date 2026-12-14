@@ -1,25 +1,28 @@
 use crate::backend::{self, Backend};
-use anyhow::{Context, Result, anyhow, bail};
-use clap::{CommandFactory, FromArgMatches, Parser};
-use log::{info, warn};
+use anyhow::{Context, Result, anyhow};
+use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser};
+use log::info;
+use pcie_link::Addr;
 use pcie_sim::chip::Chip;
 use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::FileTypeExt;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use tap;
 use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
 
 #[derive(Parser)]
 #[command(
-    about = "Serve an RTL PCIe device over vfio-user",
-    version = option_env!("OMEGA_VERSION").unwrap_or("dev")
+    about = "Serve an RTL PCIe device on a TLP link or over vfio-user",
+    version = option_env!("OMEGA_VERSION").unwrap_or("dev"),
+    group(ArgGroup::new("listen").required(true).args(["tlp", "vfio_user"]))
 )]
 struct Args {
-    /// Unix socket to listen on
-    #[arg(long)]
-    socket: PathBuf,
+    /// Serve a TLP link on unix:PATH or tcp:HOST:PORT
+    #[arg(long, value_name = "ADDR")]
+    tlp: Option<Addr>,
+    /// Serve vfio-user on this Unix socket
+    #[arg(long, value_name = "PATH")]
+    vfio_user: Option<PathBuf>,
     /// Dump a VCD waveform of the device
     #[arg(long)]
     trace: Option<PathBuf>,
@@ -32,17 +35,6 @@ pub fn run<C: Chip>(name: &'static str) -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args = Args::from_arg_matches(&Args::command().name(name).get_matches())
         .unwrap_or_else(|e| e.exit());
-
-    if let Ok(meta) = std::fs::symlink_metadata(&args.socket) {
-        if !meta.file_type().is_socket() {
-            bail!("{} exists and is not a socket", args.socket.display());
-        }
-        std::fs::remove_file(&args.socket).context("removing stale socket")?;
-    }
-
-    let mut backend = Backend::new(C::new(args.trace.as_deref()));
-    let server = backend::listen(&args.socket, &C::IDENTITY)
-        .map_err(|e| anyhow!("creating vfio-user server: {e:?}"))?;
     let tap = match args.tap {
         Some(name) if C::ETH => {
             info!("Ethernet port on tap {name}");
@@ -54,15 +46,31 @@ pub fn run<C: Chip>(name: &'static str) -> Result<()> {
         }
         None => None,
     };
-    info!("listening on {}", args.socket.display());
-    match tap {
-        Some(tap) => serve_with_tap(server, backend, tap)?,
-        None => server
-            .run(&mut backend)
-            .map_err(|e| anyhow!("vfio-user server: {e:?}"))?,
+    let chip = C::new(args.trace.as_deref());
+    if let Some(addr) = args.tlp {
+        let listener = addr.listen().with_context(|| addr.to_string())?;
+        info!("listening on {addr}");
+        let stream = listener.accept().context("accept")?;
+        crate::link::serve(stream, chip, tap)?;
+    } else if let Some(socket) = args.vfio_user {
+        serve_vfio_user(&socket, chip, tap)?;
     }
     info!("client disconnected");
     Ok(())
+}
+
+fn serve_vfio_user<C: Chip>(socket: &Path, chip: C, tap: Option<File>) -> Result<()> {
+    pcie_link::remove_stale_socket(socket)?;
+    let mut backend = Backend::new(chip);
+    let server = backend::listen(socket, &C::IDENTITY)
+        .map_err(|e| anyhow!("creating vfio-user server: {e:?}"))?;
+    info!("listening on {}", socket.display());
+    match tap {
+        Some(tap) => serve_with_tap(server, backend, tap),
+        None => server
+            .run(&mut backend)
+            .map_err(|e| anyhow!("vfio-user server: {e:?}")),
+    }
 }
 
 type Call<C> = Box<dyn FnOnce(&mut Backend<C>) + Send>;
@@ -82,34 +90,14 @@ fn serve_with_tap<C: Chip>(server: Server, mut backend: Backend<C>, mut tap: Fil
         let done = server.run(&mut Proxy(vfio.clone()));
         drop(vfio.send(Event::Closed(done)));
     });
-    let mut reader = tap.try_clone()?;
-    std::thread::spawn(move || {
-        let mut buf = vec![0; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(n) => {
-                    if tx.send(Event::Frame(buf[..n].to_vec())).is_err() {
-                        return;
-                    }
-                }
-                Err(e) => {
-                    warn!("reading tap: {e}");
-                    return;
-                }
-            }
-        }
-    });
+    crate::frames::read(tap.try_clone()?, tx, Event::Frame);
     for event in events {
         match event {
             Event::Call(call) => call(&mut backend),
             Event::Frame(frame) => backend.receive(frame),
             Event::Closed(done) => return done.map_err(|e| anyhow!("vfio-user server: {e:?}")),
         }
-        for frame in backend.sent() {
-            if let Err(e) = tap.write_all(&frame) {
-                warn!("writing tap: {e}");
-            }
-        }
+        crate::frames::write(&mut tap, backend.sent());
     }
     Ok(())
 }

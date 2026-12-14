@@ -5,19 +5,20 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "vfio-user-accel0"
+name = "omega-accel0"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chip-server.workspace = true
 pcie-sim.workspace = true
 verilate.workspace = true
-vfio-user-chip.workspace = true
 
 [dev-dependencies]
+chip-server = { workspace = true, features = ["testing"] }
 pcie-ep.workspace = true
+pcie-link.workspace = true
 pci-host.workspace = true
-vfio-user-chip = { workspace = true, features = ["testing"] }
 
 [build-dependencies]
 verilate.workspace = true

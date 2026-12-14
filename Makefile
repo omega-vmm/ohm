@@ -60,7 +60,7 @@ test: fetch-cad venv ## RTL, simulator, conformance and VMM tests (no VM)
 all: fetch-cad venv guest ## Build omega-vmm, omega-remote, the e2e runner, every chip's server and the guest image
 	cargo build --release
 
-sim: fetch-cad venv ## Build the chip's vfio-user device server
+sim: fetch-cad venv ## Build the chip's device server, omega-<chip>
 	cargo build --release -p $(CHIP)
 
 vmm: ## Build omega-vmm, omega-remote and the e2e runner
@@ -99,11 +99,11 @@ vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and t
 	target/release/e2e fabric
 	target/release/e2e virtio
 
-dist: fetch-cad venv ## Static release binary build/dist/vfio-user-<chip>-x86_64-linux (needs Docker)
+dist: fetch-cad venv ## Static release binary build/dist/omega-<chip>-x86_64-linux (needs Docker)
 	tools/dist/build.sh $(CHIP)
 
 dist-e2e: dist vmm guest ## `e2e` with the release binary
-	SIM=build/dist/vfio-user-$(CHIP)-x86_64-linux target/release/e2e chip $(CHIP) $(SIM_ARGS)
+	SIM=build/dist/omega-$(CHIP)-x86_64-linux target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
 check: lint check-regs synth test e2e ## Lint, generated-file check, synthesis, tests, e2e
 

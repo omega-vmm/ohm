@@ -1,13 +1,14 @@
 //! A chip's RTL model in a simulated root complex: `Chip`, what a
-//! Verilated model implements; `RootComplex`, which drives it with TLPs and
-//! serves its DMA from `Memory`; and the frames on its Ethernet `Link`.
+//! Verilated model implements; `Endpoint`, which clocks it on its link;
+//! `RootComplex`, which drives it with TLPs and serves its DMA from
+//! `Memory`; and the frames on its Ethernet `Link`.
 
 pub mod chip;
+pub mod endpoint;
 pub mod eth;
 pub mod mem;
 pub mod rc;
 pub mod testing;
-pub mod tlp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {

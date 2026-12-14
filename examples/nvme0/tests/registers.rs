@@ -4,7 +4,7 @@ use pci_host::{BAR0, Function};
 use pcie_sim::rc::RootComplex;
 
 pcie_ep::endpoint_conformance!(Nvme0Top);
-vfio_user_chip::vfio_user_conformance!(Nvme0Top);
+chip_server::conformance!(Nvme0Top);
 
 #[test]
 fn registers() {

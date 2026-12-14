@@ -16,6 +16,6 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$top:/src" -w /src \
     -e UV_PYTHON_DOWNLOADS=never \
     -e OMEGA_VERSION="$version" \
     omega-dist sh -c 'uv sync --locked --quiet && cargo build --release --locked -p "$1" \
-        && strip -o "build/dist/vfio-user-$1-x86_64-linux" "build/dist/target/release/vfio-user-$1"' \
+        && strip -o "build/dist/omega-$1-x86_64-linux" "build/dist/target/release/omega-$1"' \
     sh "$chip"
-echo "build/dist/vfio-user-$chip-x86_64-linux ($version)"
+echo "build/dist/omega-$chip-x86_64-linux ($version)"
