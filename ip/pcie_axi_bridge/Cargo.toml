@@ -5,7 +5,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-pcie-bridge = { workspace = true, features = ["testing"] }
+pcie-sim.workspace = true
+pcie-host.workspace = true
 pcie-spec.workspace = true
 pcie-verilate.workspace = true
 

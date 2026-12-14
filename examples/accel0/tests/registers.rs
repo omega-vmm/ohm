@@ -1,13 +1,14 @@
 use accel0::Accel0Top;
 use accel0::regs::*;
-use pcie_bridge::rc::RootComplex;
-use pcie_bridge::testing::BAR0;
-use pcie_bridge::tlp::{CplStatus, Request};
+use pcie_host::{BAR0, Function};
+use pcie_sim::rc::RootComplex;
+use pcie_sim::tlp::{CplStatus, Request};
 
 pcie_ep::endpoint_conformance!(Accel0Top);
+vfio_user_chip::vfio_user_conformance!(Accel0Top);
 
 fn rc() -> RootComplex<Accel0Top> {
-    pcie_bridge::testing::endpoint()
+    pcie_sim::testing::endpoint()
 }
 
 #[test]

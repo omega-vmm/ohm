@@ -1,8 +1,8 @@
-use pcie_bridge::chip::Chip;
-use pcie_bridge::rc::{EP_BDF, MSI_WINDOW, RC_BDF, RootComplex};
-use pcie_bridge::testing::{BAR0, HOST, NOWHERE};
-use pcie_bridge::tlp::{Completion, CplStatus, Request};
 use pcie_ep::{AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
+use pcie_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
+use pcie_sim::chip::Chip;
+use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
+use pcie_sim::tlp::{Completion, CplStatus, Request};
 use pcie_spec::{self as spec, Bdf};
 
 pcie_ep::endpoint_conformance!(Ep);
@@ -10,7 +10,7 @@ pcie_ep::endpoint_conformance!(Ep);
 const COMMAND_WRITABLE: u32 = 0x0000_0546;
 
 fn rc() -> RootComplex<Ep> {
-    pcie_bridge::testing::endpoint()
+    pcie_sim::testing::endpoint()
 }
 
 fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
@@ -352,7 +352,7 @@ const NO_MSIS: [u32; 0] = [];
 
 /// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`.
 fn master() -> RootComplex<Ep> {
-    let mut rc = pcie_bridge::testing::master();
+    let mut rc = pcie_sim::testing::master();
     rc.memory.map_ram(HIGH, 0x1000);
     rc
 }
@@ -569,12 +569,12 @@ fn msix_messages_go_where_the_table_says() {
     enable_msix(&mut rc, spec::msix::ENABLE);
     let msi = MSI_WINDOW.start;
     for v in 0..4 {
-        rc.set_msix_entry(TABLE, v, msi, 0x40 + v, false);
+        set_msix_entry(&mut rc, TABLE, v, msi, 0x40 + v, false);
     }
     assert_eq!(raise(&mut rc, &[2, 0, 3]), [0x42, 0x40, 0x43]);
     assert_eq!(raise(&mut rc, &[9]), NO_MSIS, "no such vector");
 
-    rc.set_msix_entry(TABLE, 1, HIGH + 0x20, 0x1234_5678, false);
+    set_msix_entry(&mut rc, TABLE, 1, HIGH + 0x20, 0x1234_5678, false);
     assert_eq!(raise(&mut rc, &[1]), NO_MSIS);
     assert_eq!(host_dws(&mut rc, HIGH + 0x20, 1), [0x1234_5678]);
 }
@@ -585,7 +585,7 @@ fn masked_vectors_wait_in_the_pba() {
     enable_msix(&mut rc, spec::msix::ENABLE);
     let msi = MSI_WINDOW.start;
     for v in 0..4 {
-        rc.set_msix_entry(TABLE, v, msi, v, true);
+        set_msix_entry(&mut rc, TABLE, v, msi, v, true);
     }
     assert_eq!(raise(&mut rc, &[1, 3, 3]), NO_MSIS);
     assert_eq!(pba(&mut rc), 0b1010);
@@ -610,7 +610,7 @@ fn masked_vectors_wait_in_the_pba() {
 fn msix_disabled_or_without_bus_master_sends_nothing() {
     let mut rc = master();
     let msi = MSI_WINDOW.start;
-    rc.set_msix_entry(TABLE, 0, msi, 7, false);
+    set_msix_entry(&mut rc, TABLE, 0, msi, 7, false);
     assert_eq!(raise(&mut rc, &[0]), NO_MSIS);
     assert_eq!(pba(&mut rc), 0, "not even pending");
     enable_msix(&mut rc, spec::msix::ENABLE);

@@ -1,7 +1,8 @@
-use crate::Identity;
-use crate::chip::Chip;
-use crate::rc::{MSI_WINDOW, RootComplex};
 use log::{Level, debug, info, log_enabled, warn};
+use pcie_host::{Function, MSI_WINDOW, set_msix_entry};
+use pcie_sim::Identity;
+use pcie_sim::chip::Chip;
+use pcie_sim::rc::RootComplex;
 use pcie_spec::BAR0;
 use std::fs::File;
 use std::io::{self, Write};
@@ -127,7 +128,7 @@ impl<C: Chip> Backend<C> {
         for (i, fd) in (start..).zip(fds) {
             self.msix[i] = Some(fd);
             let v = i as u32;
-            self.rc.set_msix_entry(table, v, MSI_WINDOW.start, v, false);
+            set_msix_entry(&mut self.rc, table, v, MSI_WINDOW.start, v, false);
         }
         Ok(())
     }
@@ -211,8 +212,8 @@ impl<C: Chip> ServerBackend for Backend<C> {
     ) -> io::Result<()> {
         debug!("dma_map {flags:?} iova {address:#x} size {size:#x} offset {offset:#x}");
         let fd = fd.ok_or_else(|| io::Error::other("DMA without a file descriptor"))?;
-        self.rc.memory.map_file(address, size, fd, offset);
-        Ok(())
+        let writable = flags.contains(DmaMapFlags::WRITE);
+        self.rc.memory.map_file(address, size, fd, offset, writable)
     }
 
     fn dma_unmap(&mut self, flags: DmaUnmapFlags, address: u64, size: u64) -> io::Result<()> {

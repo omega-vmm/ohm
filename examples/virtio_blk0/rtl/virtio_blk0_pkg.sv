@@ -7,7 +7,7 @@ package virtio_blk0_pkg;
   localparam int DISK_DWS = SECTORS * 128;
   localparam int RAM_W    = $clog2(DISK_DWS);
 
-  localparam logic [63:0] FEATURES = virtio_pkg::F_VERSION_1
+  localparam logic [63:0] FEATURES = virtio_pkg::F_PLATFORM
                                    | 64'h1 << 9   // VIRTIO_BLK_F_FLUSH
                                    | 64'h1 << 2;  // VIRTIO_BLK_F_SEG_MAX
 

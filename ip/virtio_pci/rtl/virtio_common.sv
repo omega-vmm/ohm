@@ -1,7 +1,7 @@
 // The RDL's external COMMON block, addressed by DW.
 //
 // FEATURES_OK sticks only if the driver took nothing more than FEATURES and
-// took VIRTIO_F_VERSION_1. An MSI-X vector the device does not have reads
+// took F_REQUIRED. An MSI-X vector the device does not have reads
 // back as NO_VECTOR. Writing 0 to device_status resets the device once the
 // virtqueues are idle; until then device_status reads as before.
 module virtio_common
@@ -103,7 +103,7 @@ module virtio_common
   assign rd_data = cur;
   assign wr_ack  = we;
 
-  assign features_ok   = (gf_q & ~FEATURES) == '0 && (gf_q & F_VERSION_1) != '0;
+  assign features_ok   = (gf_q & ~FEATURES) == '0 && (gf_q & F_REQUIRED) == F_REQUIRED;
   assign driver_status = wv[7:0] & ~NEEDS_RESET & ~(features_ok ? 8'h0 : FEATURES_OK) |
                          status_q & NEEDS_RESET;
   assign dev_reset     = resetting_q && vq_idle;

@@ -1,32 +1,34 @@
-use pcie_bridge::rc::RootComplex;
+use pcie_host::pattern;
+use pcie_sim::rc::RootComplex;
+use pcie_sim::testing::function;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_net0::VirtioNet0Top;
-use virtio_pci::net::{FEATURES, FRAME_MAX, HDR_LEN, Net, RXQ};
-use virtio_pci::transport::Virtio;
-use virtio_pci::*;
+use virtio_pci::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
+use virtio_pci::suite::net::{self, FEATURES};
+use virtio_pci::{Driver, Virtio};
 
 type Chip = RootComplex<VirtioNet0Top>;
 
 const VIRTIO: Virtio<Chip> = Virtio {
-    new: chip,
+    new: function,
     id: VIRTIO_ID_NET as u16,
     features: FEATURES,
     sizes: &[128; 2],
-    nop_queue: net::TXQ,
+    nop_queue: TXQ,
     nop: net::nop,
     drain: |rc| drop(rc.link.take()),
 };
 
 virtio_pci::virtio_conformance!(VIRTIO);
-virtio_pci::virtio_net_tests!(chip::<VirtioNet0Top>);
+virtio_pci::virtio_net_tests!(function::<VirtioNet0Top>);
 
 fn net() -> Net<Chip> {
-    Net::new(chip())
+    Net::new(function())
 }
 
 #[test]
 fn device_configuration_is_zero() {
-    let mut d = Driver::new(chip::<VirtioNet0Top>());
+    let mut d = Driver::new(function::<VirtioNet0Top>());
     assert_eq!(d.device_cfg(0, 8), 0);
 }
 

@@ -10,12 +10,14 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-pcie-bridge.workspace = true
+pcie-sim.workspace = true
 pcie-verilate.workspace = true
+vfio-user-chip.workspace = true
 
 [dev-dependencies]
-pcie-bridge = { workspace = true, features = ["testing"] }
 pcie-ep.workspace = true
+pcie-host.workspace = true
+vfio-user-chip = { workspace = true, features = ["testing"] }
 virtio-bindings.workspace = true
 virtio-pci.workspace = true
 

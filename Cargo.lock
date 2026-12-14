@@ -7,9 +7,11 @@ name = "accel0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "pcie-bridge",
  "pcie-ep",
+ "pcie-host",
+ "pcie-sim",
  "pcie-verilate",
+ "vfio-user-chip",
 ]
 
 [[package]]
@@ -245,6 +247,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "iommufd-bindings"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ccb1839dadf7e92244d8ae02a6b60f8d120c5674341dc18d401b715809641667"
+
+[[package]]
+name = "iommufd-ioctls"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe100490a9ee57e6d2e0240585f60b196da478179a5b8325992877e9900e7083"
+dependencies = [
+ "iommufd-bindings",
+ "libc",
+ "log",
+ "thiserror",
+ "vmm-sys-util",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -344,9 +365,11 @@ name = "nvme0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "pcie-bridge",
  "pcie-ep",
+ "pcie-host",
+ "pcie-sim",
  "pcie-verilate",
+ "vfio-user-chip",
 ]
 
 [[package]]
@@ -356,27 +379,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "pcie-bridge"
+name = "pcie-e2e"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "env_logger",
- "libc",
- "log",
- "pcie-spec",
- "pcie-tap",
- "vfio-bindings",
- "vfio_user",
+ "pcie-e2e-protocol",
 ]
+
+[[package]]
+name = "pcie-e2e-guest"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "iommufd-bindings",
+ "iommufd-ioctls",
+ "libc",
+ "pcie-e2e-protocol",
+ "pcie-host",
+ "pcie-spec",
+ "vfio-bindings",
+ "virtio-bindings",
+ "virtio-spec",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "pcie-e2e-protocol"
+version = "0.0.0"
 
 [[package]]
 name = "pcie-ep"
 version = "0.0.0"
 dependencies = [
- "pcie-bridge",
+ "pcie-host",
+ "pcie-sim",
  "pcie-spec",
  "pcie-verilate",
+]
+
+[[package]]
+name = "pcie-host"
+version = "0.0.0"
+dependencies = [
+ "pcie-spec",
+]
+
+[[package]]
+name = "pcie-sim"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "pcie-host",
+ "pcie-spec",
 ]
 
 [[package]]
@@ -412,24 +468,30 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
- "io-uring",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
  "linux-loader",
  "log",
  "pcie-spec",
- "pcie-tap",
+ "pcie-vmm-api",
  "serde",
  "serde_json",
  "tiny_http",
- "vfio-bindings",
- "vfio_user",
- "virtio-bindings",
- "virtio-pci",
- "virtio-queue",
  "vm-memory",
- "vmm-sys-util",
+ "vmm-pci",
+ "vmm-vfio-user",
+ "vmm-virtio",
+]
+
+[[package]]
+name = "pcie-vmm-api"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -464,6 +526,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rangemap"
+version = "1.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "regex"
@@ -631,6 +699,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vfio-user-chip"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "env_logger",
+ "libc",
+ "log",
+ "pcie-host",
+ "pcie-sim",
+ "pcie-spec",
+ "pcie-tap",
+ "vfio-bindings",
+ "vfio_user",
+]
+
+[[package]]
 name = "vfio_user"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -659,9 +744,10 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 name = "virtio-pci"
 version = "0.0.0"
 dependencies = [
- "pcie-bridge",
+ "pcie-host",
  "pcie-spec",
  "virtio-bindings",
+ "virtio-spec",
 ]
 
 [[package]]
@@ -678,13 +764,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtio-spec"
+version = "0.0.0"
+dependencies = [
+ "pcie-spec",
+ "virtio-bindings",
+]
+
+[[package]]
 name = "virtio_blk0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "pcie-bridge",
  "pcie-ep",
+ "pcie-host",
+ "pcie-sim",
  "pcie-verilate",
+ "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
 ]
@@ -694,9 +790,11 @@ name = "virtio_net0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "pcie-bridge",
  "pcie-ep",
+ "pcie-host",
+ "pcie-sim",
  "pcie-verilate",
+ "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
 ]
@@ -709,8 +807,22 @@ checksum = "9b55e753c7725603745cb32b2287ef7ef3da05c03c7702cda3fa8abe25ae0465"
 dependencies = [
  "arc-swap",
  "libc",
+ "rangemap",
  "thiserror",
  "winapi",
+]
+
+[[package]]
+name = "vmm-pci"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "log",
+ "pcie-spec",
+ "pcie-vmm-api",
+ "vm-memory",
+ "vmm-sys-util",
 ]
 
 [[package]]
@@ -721,6 +833,41 @@ checksum = "506c62fdf617a5176827c2f9afbcf1be155b03a9b4bf9617a60dbc07e3a1642f"
 dependencies = [
  "bitflags 1.3.2",
  "libc",
+]
+
+[[package]]
+name = "vmm-vfio-user"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "pcie-spec",
+ "pcie-vmm-api",
+ "vfio-bindings",
+ "vfio_user",
+ "vm-memory",
+ "vmm-pci",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "vmm-virtio"
+version = "0.0.0"
+dependencies = [
+ "io-uring",
+ "libc",
+ "log",
+ "pcie-host",
+ "pcie-spec",
+ "pcie-tap",
+ "pcie-vmm-api",
+ "virtio-bindings",
+ "virtio-pci",
+ "virtio-queue",
+ "virtio-spec",
+ "vm-memory",
+ "vmm-pci",
+ "vmm-sys-util",
 ]
 
 [[package]]

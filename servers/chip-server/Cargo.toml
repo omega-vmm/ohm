@@ -1,5 +1,5 @@
 [package]
-name = "pcie-bridge"
+name = "vfio-user-chip"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -10,6 +10,8 @@ clap.workspace = true
 env_logger.workspace = true
 libc.workspace = true
 log.workspace = true
+pcie-host.workspace = true
+pcie-sim.workspace = true
 pcie-spec.workspace = true
 pcie-tap.workspace = true
 vfio-bindings.workspace = true

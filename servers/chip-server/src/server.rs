@@ -1,8 +1,8 @@
 use crate::backend::{self, Backend};
-use crate::chip::Chip;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use log::{info, warn};
+use pcie_sim::chip::Chip;
 use pcie_tap as tap;
 use std::fs::File;
 use std::io::{self, Read, Write};

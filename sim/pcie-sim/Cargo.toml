@@ -1,0 +1,13 @@
+[package]
+name = "pcie-sim"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+pcie-host.workspace = true
+pcie-spec.workspace = true
+
+[lints]
+workspace = true

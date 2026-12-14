@@ -4,7 +4,7 @@ package virtio_net0_pkg;
   localparam int RXQ   = 0;
   localparam int TXQ   = 1;
 
-  localparam logic [63:0] FEATURES = virtio_pkg::F_VERSION_1;
+  localparam logic [63:0] FEATURES = virtio_pkg::F_PLATFORM;
 
   localparam int HDR_LEN   = 12;  // struct virtio_net_hdr_mrg_rxbuf
   localparam int FRAME_MAX = 1514;

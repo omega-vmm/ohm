@@ -54,17 +54,17 @@ synth: fetch-cad ## Synthesize to generic gates; fail on latches or unsynthesiza
 	uv run --quiet tools/synth.py pcie:chip:$(CHIP) --yosys $(YOSYS) \
 		--build-root build/fusesoc/synth-$(CHIP) --out $(OUT)
 
-test: fetch-cad venv ## RTL and bridge tests (no VM)
+test: fetch-cad venv ## RTL, simulator, conformance and VMM tests (no VM)
 	cargo test
 
-all: fetch-cad venv guest ## Build vmm, vmm-remote, every chip's server and the guest image
+all: fetch-cad venv guest ## Build vmm, vmm-remote, the e2e runner, every chip's server and the guest image
 	cargo build --release
 
 sim: fetch-cad venv ## Build the chip's vfio-user device server
 	cargo build --release -p $(CHIP)
 
-vmm: ## Build vmm and vmm-remote
-	cargo build --release -p pcie-vmm
+vmm: ## Build vmm, vmm-remote and the e2e runner
+	cargo build --release -p pcie-vmm -p pcie-vmm-api -p pcie-e2e
 
 run: vmm sim guest ## Boot a guest with the chip and give its shell (examples/boot.sh)
 	examples/boot.sh $(CHIP) $(SIM_ARGS)
@@ -91,19 +91,19 @@ guest: fetch ## The guest image build/guest.cpio, with every chip's drivers and 
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) &&) true
 	tools/mkinitramfs.sh build/guest.cpio
 
-e2e: vmm sim guest ## Boot a guest and run the chip's tests/e2e.sh; Ethernet on TAP=pcie-tap0
-	tools/e2e.sh $(CHIP) $(SIM_ARGS)
+e2e: vmm sim guest ## Boot a guest and run the chip's guest test; Ethernet on TAP=pcie-tap0
+	target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
 vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and the VMM's virtio devices
 	cargo build --release -p accel0
-	vmm/tests/fabric.sh
-	vmm/tests/virtio.sh
+	target/release/e2e fabric
+	target/release/e2e virtio
 
 dist: fetch-cad venv ## Static release binary build/dist/vfio-user-<chip>-x86_64-linux (needs Docker)
 	tools/dist/build.sh $(CHIP)
 
 dist-e2e: dist vmm guest ## `e2e` with the release binary
-	SIM=build/dist/vfio-user-$(CHIP)-x86_64-linux tools/e2e.sh $(CHIP) $(SIM_ARGS)
+	SIM=build/dist/vfio-user-$(CHIP)-x86_64-linux target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
 check: lint check-regs synth test e2e ## Lint, generated-file check, synthesis, tests, e2e
 

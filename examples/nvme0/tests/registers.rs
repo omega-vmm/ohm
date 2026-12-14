@@ -1,13 +1,14 @@
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pcie_bridge::rc::RootComplex;
-use pcie_bridge::testing::BAR0;
+use pcie_host::{BAR0, Function};
+use pcie_sim::rc::RootComplex;
 
 pcie_ep::endpoint_conformance!(Nvme0Top);
+vfio_user_chip::vfio_user_conformance!(Nvme0Top);
 
 #[test]
 fn registers() {
-    let mut rc = pcie_bridge::testing::endpoint::<Nvme0Top>();
+    let mut rc = pcie_sim::testing::endpoint::<Nvme0Top>();
     let read = |rc: &mut RootComplex<Nvme0Top>, reg| rc.mem_read(BAR0 + reg, 0xf);
     for (reg, value) in [
         (CAP_LO, CAP_LO_RESET),

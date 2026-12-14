@@ -1,9 +1,8 @@
 use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
-use pcie_bridge::backend::{self, BAR0_REGION, CONFIG_REGION};
-use pcie_bridge::chip::Chip;
-use pcie_bridge::rc::{EP_BDF, RC_BDF, RootComplex};
-use pcie_bridge::testing::{BAR0, TestServer, enable_bar0};
-use pcie_bridge::tlp::{Completion, CplStatus, Request};
+use pcie_host::{BAR0, Function, enable_bar0};
+use pcie_sim::chip::Chip;
+use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
+use pcie_sim::tlp::{Completion, CplStatus, Request};
 use pcie_spec::{self as spec, Bdf};
 
 fn rc<C: Chip>() -> RootComplex<C> {
@@ -201,41 +200,6 @@ pub fn partial_read_completion_fields<C: Chip>() {
     assert_eq!(cpl.lower_addr, 0x02);
 }
 
-pub fn vfio_user<C: Chip>() {
-    let id = &C::IDENTITY;
-    let mut s = TestServer::new::<C>();
-    assert_eq!(
-        s.client.region(CONFIG_REGION).unwrap().size,
-        backend::CONFIG_SIZE
-    );
-    assert_eq!(s.client.region(BAR0_REGION).unwrap().size, id.bar0_size);
-    s.client.reset().unwrap();
-
-    let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-    assert_eq!(s.read32(CONFIG_REGION, 0x00), ids);
-    let mut word = [0_u8; 2];
-    s.client
-        .region_read(CONFIG_REGION, 0x02, &mut word)
-        .unwrap();
-    assert_eq!(u16::from_le_bytes(word), id.device_id, "16-bit config read");
-
-    let bar0 = u64::from(spec::BAR0);
-    s.write32(CONFIG_REGION, bar0, 0xffff_ffff);
-    assert_eq!(s.read32(CONFIG_REGION, bar0), !(id.bar0_size as u32 - 1));
-
-    assert_eq!(s.read32(BAR0_REGION, 0), 0xffff_ffff);
-    let command = u64::from(spec::COMMAND);
-    s.client
-        .region_write(CONFIG_REGION, command, &[spec::CMD_MEM as u8])
-        .unwrap();
-
-    let lo = s.read32(BAR0_REGION, 0);
-    let hi = s.read32(BAR0_REGION, 4);
-    let mut q = [0_u8; 8];
-    s.client.region_read(BAR0_REGION, 0, &mut q).unwrap();
-    assert_eq!(u64::from_le_bytes(q), u64::from(hi) << 32 | u64::from(lo));
-}
-
 #[macro_export]
 macro_rules! endpoint_conformance {
     ($chip:ty) => {
@@ -253,7 +217,6 @@ macro_rules! endpoint_conformance {
                 mmio_requires_memory_space_enable,
                 mmio_outside_bar_is_unsupported,
                 partial_read_completion_fields,
-                vfio_user,
             );
         }
     };

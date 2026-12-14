@@ -1,10 +1,11 @@
-pub mod backend;
+//! A chip's RTL model in a simulated root complex: `Chip`, what a
+//! Verilated model implements; `RootComplex`, which drives it with TLPs and
+//! serves its DMA from `Memory`; and the frames on its Ethernet `Link`.
+
 pub mod chip;
 pub mod eth;
 pub mod mem;
 pub mod rc;
-pub mod server;
-#[cfg(feature = "testing")]
 pub mod testing;
 pub mod tlp;
 

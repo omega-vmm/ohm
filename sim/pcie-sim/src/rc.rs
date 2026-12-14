@@ -3,18 +3,15 @@ use crate::eth::Link;
 use crate::mem::Memory;
 use crate::tlp::{self, Completion, CplStatus, DeviceRequest, Request};
 use log::{debug, warn};
+use pcie_host::{Function, MSI_WINDOW, Wire, iova};
 use pcie_spec::Bdf;
 use std::collections::VecDeque;
 use std::fmt;
-use std::ops::Range;
 
 const CPL_TIMEOUT: u64 = 1000;
 const CLKREQ_LIMIT: u64 = 1 << 26;
 const TYPE_CPL: u32 = 0b01010;
 const RCB: u64 = 64;
-
-/// Device writes to this window are MSI-X messages.
-pub const MSI_WINDOW: Range<u64> = 0xfee0_0000..0xfef0_0000;
 
 pub const EP_BDF: Bdf = Bdf::new(1, 0, 0);
 pub const RC_BDF: Bdf = Bdf::new(0, 0, 0);
@@ -269,11 +266,6 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&[], 0);
     }
 
-    /// The data of each MSI-X message the device has sent.
-    pub fn take_msis(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.msis)
-    }
-
     fn read(&mut self, req: Request) -> u32 {
         match self.request(req) {
             Ok(Completion {
@@ -291,8 +283,12 @@ impl<C: Chip> RootComplex<C> {
             }
         }
     }
+}
 
-    pub fn cfg_read(&mut self, reg: u16) -> u32 {
+/// The endpoint, which reaches the RAM at `HOST` that `memory` maps at
+/// `IOVA`.
+impl<C: Chip> Function for RootComplex<C> {
+    fn cfg_read(&mut self, reg: u16) -> u32 {
         self.read(Request::CfgRd {
             bdf: EP_BDF,
             reg,
@@ -300,7 +296,7 @@ impl<C: Chip> RootComplex<C> {
         })
     }
 
-    pub fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
+    fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
         let req = Request::CfgWr {
             bdf: EP_BDF,
             reg,
@@ -316,19 +312,34 @@ impl<C: Chip> RootComplex<C> {
         }
     }
 
-    pub fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
+    fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
         self.read(Request::MemRd { addr, be })
     }
 
-    pub fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
+    fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
         self.post(Request::MemWr { addr, be, data });
     }
 
-    pub fn set_msix_entry(&mut self, table: u64, vector: u32, addr: u64, data: u32, masked: bool) {
-        let entry = table + 16 * u64::from(vector);
-        self.mem_write(entry, 0xf, addr as u32);
-        self.mem_write(entry + 4, 0xf, (addr >> 32) as u32);
-        self.mem_write(entry + 8, 0xf, data);
-        self.mem_write(entry + 12, 0xf, u32::from(masked));
+    fn ram_read(&mut self, addr: u64, data: &mut [u8]) {
+        self.memory.read(iova(addr), data).unwrap();
+    }
+
+    fn ram_write(&mut self, addr: u64, data: &[u8]) {
+        self.memory.write(iova(addr), data).unwrap();
+    }
+
+    fn take_msis(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.msis)
+    }
+}
+
+impl<C: Chip> Wire for RootComplex<C> {
+    fn arrive(&mut self, frame: &[u8]) {
+        self.link.push(frame.to_vec());
+        self.run();
+    }
+
+    fn sent(&mut self) -> Vec<Vec<u8>> {
+        self.link.take()
     }
 }

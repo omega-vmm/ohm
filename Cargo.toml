@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*", "vmm"]
+members = ["crates/*", "sim/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*", "vmm/*", "e2e/*"]
 
 [workspace.package]
 edition = "2024"
@@ -9,20 +9,32 @@ publish = false
 
 [workspace.dependencies]
 pcie-spec = { path = "crates/spec" }
-pcie-bridge = { path = "crates/bridge" }
+pcie-e2e-protocol = { path = "e2e/protocol" }
 pcie-ep = { path = "ip/pcie_ep" }
+pcie-host = { path = "crates/host" }
+pcie-sim = { path = "sim/pcie-sim" }
 pcie-tap = { path = "crates/tap" }
-pcie-verilate = { path = "crates/verilate" }
+pcie-verilate = { path = "sim/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
+virtio-spec = { path = "crates/virtio-spec" }
+vfio-user-chip = { path = "sim/vfio-user-chip" }
+pcie-vmm-api = { path = "vmm/api" }
+vmm-pci = { path = "vmm/pci" }
+vmm-vfio-user = { path = "vmm/vfio-user" }
+vmm-virtio = { path = "vmm/virtio" }
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
 libc = "0.2.191"
 log = "0.4.35"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
+vm-memory = { version = "0.18.0", features = ["backend-mmap", "iommu"] }
+vmm-sys-util = "0.15.0"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
