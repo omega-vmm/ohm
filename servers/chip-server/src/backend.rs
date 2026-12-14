@@ -20,6 +20,9 @@ pub const CONFIG_REGION: u32 = VFIO_PCI_CONFIG_REGION_INDEX;
 pub const BAR0_REGION: u32 = VFIO_PCI_BAR0_REGION_INDEX;
 
 pub const CONFIG_SIZE: u64 = 4096;
+/// A chip over vfio-user is its PF alone: the extended capabilities, ARI
+/// and SR-IOV, read as none.
+const EXT_CAPS: u64 = pci_spec::EXT_CAPS as u64;
 pub const MSIX_IRQ: u32 = VFIO_PCI_MSIX_IRQ_INDEX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +144,7 @@ impl<C: Chip> ServerBackend for Backend<C> {
         let mut i = 0;
         for (dw_off, byte, n) in dws(offset, data.len()) {
             let value = match region {
+                Region::Config if dw_off >= EXT_CAPS => 0,
                 Region::Config => self.rc.cfg_read(dw_off as u16),
                 Region::Bar0 => {
                     let addr = self.bar0_base() + dw_off;
@@ -164,6 +168,7 @@ impl<C: Chip> ServerBackend for Backend<C> {
             let value = u32::from_le_bytes(bytes);
             let be = byte_enables(byte, n);
             match region {
+                Region::Config if dw_off >= EXT_CAPS => {}
                 Region::Config => {
                     let reg = dw_off as u16;
                     self.rc.cfg_write(reg, be, value);

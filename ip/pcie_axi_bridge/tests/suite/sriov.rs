@@ -224,3 +224,16 @@ fn flr_resets_only_that_vf() {
     );
     assert_eq!(rc.chip().app.active, 0b111, "back from reset");
 }
+
+#[test]
+fn the_app_sets_each_functions_msix_table_size() {
+    let mut rc = vfs(2);
+    rc.chip().app.vectors[2] = 1;
+    rc.run();
+    let size = |rc: &mut RootComplex<Ep>, f| (read(rc, f, MSIX_CAP) >> 16 & 0x7ff) + 1;
+    assert_eq!(
+        size(&mut rc, EP_BDF),
+        u32::from(IDENTITY.msix_vectors as u8)
+    );
+    assert_eq!(size(&mut rc, vf(2)), 1);
+}

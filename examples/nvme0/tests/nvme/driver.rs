@@ -1,40 +1,20 @@
-//! The host's side of the controller, just enough to test it with: admin
-//! and I/O queues in the root complex's RAM, commands and PRPs.
+//! The host's side of the controllers, just enough to test them with:
+//! admin and I/O queues in the root complex's RAM, commands and PRPs.
+//! Controller n is function n: the PF's, then a VF's each.
 
+pub(crate) use nvme_spec::{admin::*, io::*, status::*, virt::*};
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pci_host::{BAR0, Function, HOST, HOST_SIZE, PAGE, enable_msix};
+use pci_host::{
+    BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_msix, enable_vfs,
+    set_msix_entry,
+};
+use pci_spec as spec;
 use pcie_sim::rc::RootComplex;
 use pcie_sim::testing;
 
 pub(crate) const BLOCK: usize = 512;
 pub(crate) const NQ: u16 = DB_COUNT as u16;
-
-pub(crate) const DELETE_SQ: u8 = 0x00;
-pub(crate) const CREATE_SQ: u8 = 0x01;
-pub(crate) const GET_LOG_PAGE: u8 = 0x02;
-pub(crate) const DELETE_CQ: u8 = 0x04;
-pub(crate) const CREATE_CQ: u8 = 0x05;
-pub(crate) const IDENTIFY: u8 = 0x06;
-pub(crate) const SET_FEATURES: u8 = 0x09;
-pub(crate) const GET_FEATURES: u8 = 0x0a;
-pub(crate) const ASYNC_EVENT: u8 = 0x0c;
-pub(crate) const FLUSH: u8 = 0x00;
-pub(crate) const WRITE: u8 = 0x01;
-pub(crate) const READ: u8 = 0x02;
-
-pub(crate) const SUCCESS: u16 = 0x000;
-pub(crate) const INVALID_OPCODE: u16 = 0x001;
-pub(crate) const INVALID_FIELD: u16 = 0x002;
-pub(crate) const DATA_TRANSFER: u16 = 0x004;
-pub(crate) const INVALID_NS: u16 = 0x00b;
-pub(crate) const LBA_RANGE: u16 = 0x080;
-pub(crate) const INVALID_CQ: u16 = 0x100;
-pub(crate) const INVALID_QID: u16 = 0x101;
-pub(crate) const INVALID_QSIZE: u16 = 0x102;
-pub(crate) const INVALID_VECTOR: u16 = 0x108;
-pub(crate) const INVALID_LOG_PAGE: u16 = 0x109;
-pub(crate) const QUEUE_DELETION: u16 = 0x10c;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cqe {
@@ -85,11 +65,29 @@ pub(crate) fn command(opcode: u8) -> [u32; 16] {
     c
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Controller {
+    pub(crate) bar: u64,
+    pub(crate) queues: [Option<Queue>; NQ as usize],
+    pub(crate) cid: u16,
+}
+
+impl Controller {
+    const fn at(bar: u64) -> Self {
+        Self {
+            bar,
+            queues: [None; NQ as usize],
+            cid: 0,
+        }
+    }
+}
+
+/// The methods drive controller `at`.
 pub(crate) struct Host {
     pub(crate) rc: RootComplex<Nvme0Top>,
     pub(crate) next: u64,
-    pub(crate) queues: [Option<Queue>; NQ as usize],
-    pub(crate) cid: u16,
+    pub(crate) ctrls: Vec<Controller>,
+    pub(crate) at: usize,
 }
 
 impl Host {
@@ -99,9 +97,56 @@ impl Host {
         Self {
             rc,
             next: HOST,
-            queues: [None; NQ as usize],
-            cid: 0,
+            ctrls: vec![Controller::at(BAR0)],
+            at: 0,
         }
+    }
+
+    /// Enables `n` VFs, each a bus master with MSI-X on, vector v sending
+    /// data `f << 8 | v` for VF f.
+    pub(crate) fn vfs(&mut self, n: u16) {
+        let msix = Msix::of(&mut self.rc).cap;
+        enable_vfs(&mut self.rc, n);
+        for f in 1..=n as u8 {
+            self.rc
+                .cfg_write_of(f, spec::COMMAND, 0x3, spec::CMD_BUS_MASTER);
+            let bar = VF_BAR0 + u64::from(f - 1) * IDENTITY.bar0_size;
+            let table = bar + IDENTITY.msix_offset;
+            for v in 0..IDENTITY.msix_vectors {
+                let data = u32::from(f) << 8 | v;
+                set_msix_entry(&mut self.rc, table, v, MSI_WINDOW.start, data, false);
+            }
+            self.rc.cfg_write_of(f, msix, 0x8, spec::msix::ENABLE);
+            self.ctrls.push(Controller::at(bar));
+        }
+    }
+
+    pub(crate) const fn select(&mut self, cntlid: usize) {
+        self.at = cntlid;
+    }
+
+    pub(crate) fn ctrl(&mut self) -> &mut Controller {
+        &mut self.ctrls[self.at]
+    }
+
+    /// Virtualization Management from the primary.
+    pub(crate) fn virt(&mut self, act: u32, rt: u32, cntlid: u16, nr: u16) -> Cqe {
+        let at = self.at;
+        self.select(0);
+        let mut cmd = command(VIRT_MGMT);
+        cmd[10] = u32::from(cntlid) << 16 | rt << 8 | act;
+        cmd[11] = nr.into();
+        let cqe = self.admin(cmd);
+        self.select(at);
+        cqe
+    }
+
+    /// Gives secondary `cntlid` `vq` queue pairs and `vi` vectors, and
+    /// brings it online.
+    pub(crate) fn online(&mut self, cntlid: u16, vq: u16, vi: u16) {
+        assert_eq!(self.virt(ASSIGN, VQ, cntlid, vq).status, SUCCESS);
+        assert_eq!(self.virt(ASSIGN, VI, cntlid, vi).status, SUCCESS);
+        assert_eq!(self.virt(ONLINE, VQ, cntlid, 0).status, SUCCESS);
     }
 
     pub(crate) fn enabled() -> Self {
@@ -118,11 +163,13 @@ impl Host {
     }
 
     pub(crate) fn reg(&mut self, offset: u64) -> u32 {
-        self.rc.mem_read(BAR0 + offset, 0xf)
+        let bar = self.ctrl().bar;
+        self.rc.mem_read(bar + offset, 0xf)
     }
 
     pub(crate) fn set_reg(&mut self, offset: u64, value: u32) {
-        self.rc.mem_write(BAR0 + offset, 0xf, value);
+        let bar = self.ctrl().bar;
+        self.rc.mem_write(bar + offset, 0xf, value);
     }
 
     pub(crate) fn set_reg64(&mut self, offset: u64, value: u64) {
@@ -163,30 +210,32 @@ impl Host {
         self.set_reg64(ACQ_LO, q.cq);
         self.set_reg(CC, 4 << CC_IOCQES_SHIFT | 6 << CC_IOSQES_SHIFT | CC_EN_MASK);
         assert_eq!(self.reg(CSTS), CSTS_RDY_MASK, "ready");
-        self.queues[0] = Some(q);
+        self.ctrl().queues[0] = Some(q);
         self.rc.take_msis();
     }
 
     pub(crate) fn disable(&mut self) {
         self.set_reg(CC, 0);
         assert_eq!(self.reg(CSTS), 0, "not ready");
-        self.queues = [None; NQ as usize];
+        self.ctrl().queues = [None; NQ as usize];
     }
 
     pub(crate) fn queue_command(&mut self, qid: u16, mut cmd: [u32; 16]) -> u16 {
-        self.cid = self.cid.wrapping_add(1);
-        cmd[0] |= u32::from(self.cid) << 16;
-        let q = self.queues[qid as usize].as_mut().unwrap();
+        let c = self.ctrl();
+        c.cid = c.cid.wrapping_add(1);
+        let cid = c.cid;
+        cmd[0] |= u32::from(cid) << 16;
+        let q = c.queues[qid as usize].as_mut().unwrap();
         let sqe = q.sq + 64 * u64::from(q.tail);
         q.tail = (q.tail + 1) % q.entries;
         for (i, dw) in cmd.into_iter().enumerate() {
             self.set_dw(sqe + 4 * i as u64, dw);
         }
-        self.cid
+        cid
     }
 
     pub(crate) fn ring(&mut self, qid: u16) {
-        let tail = self.queues[qid as usize].unwrap().tail;
+        let tail = self.ctrl().queues[qid as usize].unwrap().tail;
         self.set_reg(DB_SQTDBL + DB_STRIDE * u64::from(qid), u32::from(tail));
     }
 
@@ -197,13 +246,13 @@ impl Host {
     }
 
     pub(crate) fn take_completion(&mut self, qid: u16) -> Option<Cqe> {
-        let q = self.queues[qid as usize].unwrap();
+        let q = self.ctrl().queues[qid as usize].unwrap();
         let at = q.cq + 16 * u64::from(q.head);
         let dw: Vec<u32> = (0..4).map(|i| self.dw(at + 4 * i)).collect();
         if (dw[3] >> 16 & 1 != 0) != q.phase {
             return None;
         }
-        let q = self.queues[qid as usize].as_mut().unwrap();
+        let q = self.ctrl().queues[qid as usize].as_mut().unwrap();
         q.head = (q.head + 1) % q.entries;
         q.phase ^= q.head == 0;
         Some(Cqe {
@@ -216,7 +265,7 @@ impl Host {
     }
 
     pub(crate) fn ring_head(&mut self, qid: u16) {
-        let head = self.queues[qid as usize].unwrap().head;
+        let head = self.ctrl().queues[qid as usize].unwrap().head;
         self.set_reg(DB_CQHDBL + DB_STRIDE * u64::from(qid), u32::from(head));
     }
 
@@ -251,7 +300,7 @@ impl Host {
         sq[10] = u32::from(entries - 1) << 16 | u32::from(qid);
         sq[11] = u32::from(qid) << 16 | 1;
         assert_eq!(self.admin(sq).status, SUCCESS, "create SQ {qid}");
-        self.queues[qid as usize] = Some(q);
+        self.ctrl().queues[qid as usize] = Some(q);
     }
 
     /// A PRP list, if needed, goes at `list` and chains when it fills a page.
@@ -328,11 +377,15 @@ impl Host {
 
     pub(crate) fn rw(&mut self, opcode: u8, slba: u64, buf: &Buffer) -> Cqe {
         let mut cmd = command(opcode);
-        cmd[1] = 1;
+        cmd[1] = self.nsid();
         cmd[10] = slba as u32;
         cmd[11] = (slba >> 32) as u32;
         cmd[12] = (buf.len / BLOCK - 1) as u32;
         let cmd = self.with_buffer(cmd, buf);
         self.command(1, cmd)
+    }
+
+    pub(crate) const fn nsid(&self) -> u32 {
+        self.at as u32 + 1
     }
 }

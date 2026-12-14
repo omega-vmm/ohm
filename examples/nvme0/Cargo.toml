@@ -16,8 +16,10 @@ verilate.workspace = true
 
 [dev-dependencies]
 chip-server = { workspace = true, features = ["testing"] }
+nvme-spec.workspace = true
 pcie-ep.workspace = true
 pci-host.workspace = true
+pci-spec.workspace = true
 
 [build-dependencies]
 verilate.workspace = true

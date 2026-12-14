@@ -132,6 +132,7 @@ module virtio_pci #(
       /* verilator lint_off PINCONNECTEMPTY */
       .fn_active    (),
       /* verilator lint_on PINCONNECTEMPTY */
+      .msix_vectors ({pcie_ep_pkg::MAX_FNS{CFG.msix_vectors}}),
       .app_clkreq   (vq_busy || resetting || fn_busy),
       .clkreq       (clkreq)
   );

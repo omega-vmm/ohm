@@ -168,6 +168,24 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&[], 0);
     }
 
+    /// All ones if the read fails.
+    pub fn cfg_read_of(&mut self, f: u8, reg: u16) -> u32 {
+        let bdf = Bdf { devfn: f, ..EP_BDF };
+        self.read(Request::CfgRd { bdf, reg, be: 0xf })
+    }
+
+    pub fn cfg_write_of(&mut self, f: u8, reg: u16, be: u8, data: u32) {
+        let bdf = Bdf { devfn: f, ..EP_BDF };
+        let req = Request::CfgWr { bdf, reg, be, data };
+        match self.request(req) {
+            Ok(cpl) if cpl.status != CplStatus::Success => {
+                debug!("{req} failed: {:?}", cpl.status);
+            }
+            Ok(_) => {}
+            Err(e) => warn!("{req}: {e}"),
+        }
+    }
+
     fn read(&mut self, req: Request) -> u32 {
         match self.request(req) {
             Ok(Completion {
@@ -220,27 +238,11 @@ impl Host for Upstream<'_> {
 /// `IOVA`.
 impl<C: Chip> Function for RootComplex<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
-        self.read(Request::CfgRd {
-            bdf: EP_BDF,
-            reg,
-            be: 0xf,
-        })
+        self.cfg_read_of(0, reg)
     }
 
     fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
-        let req = Request::CfgWr {
-            bdf: EP_BDF,
-            reg,
-            be,
-            data,
-        };
-        match self.request(req) {
-            Ok(cpl) if cpl.status != CplStatus::Success => {
-                debug!("{req} failed: {:?}", cpl.status);
-            }
-            Ok(_) => {}
-            Err(e) => warn!("{req}: {e}"),
-        }
+        self.cfg_write_of(0, reg, be, data);
     }
 
     fn mem_read(&mut self, addr: u64, be: u8) -> u32 {

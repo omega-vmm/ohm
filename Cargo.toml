@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 pci-spec = { path = "crates/pci-spec" }
+nvme-spec = { path = "crates/nvme-spec" }
 e2e-protocol = { path = "e2e/protocol" }
 pcie-ep = { path = "ip/pcie_ep" }
 pcie-link = { path = "crates/pcie-link" }

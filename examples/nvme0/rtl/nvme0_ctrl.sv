@@ -1,37 +1,52 @@
-// Takes commands one at a time, round robin across the submission queues,
-// and posts each completion followed by its queue's MSI-X vector.
+// NC controllers, one per function, served by one engine: it takes commands
+// one at a time, round robin across every controller's submission queues,
+// and posts each completion followed by its queue's MSI-X vector. Queue g
+// of the flat arrays is queue g % NQ of controller g / NQ.
 //
-// Admin: Identify (controller, namespace 1, active namespace list), Create
-// and Delete I/O SQ and CQ, Set and Get Features (Number of Queues), Get Log
-// Page (the mandatory logs, all zero), and Asynchronous Event Request, which
-// is never completed. I/O: Read, Write and Flush, through PRP1, PRP2 and PRP
-// lists.
+// Admin: Identify (controller, the controller's namespace, active namespace
+// list, and to the primary its capabilities and secondary controller list),
+// Create and Delete I/O SQ and CQ, Set and Get Features (Number of Queues),
+// Get Log Page (the mandatory logs, all zero), Asynchronous Event Request,
+// which is never completed, and to the primary Virtualization Management.
+// I/O: Read, Write and Flush, through PRP1, PRP2 and PRP lists.
 //
-// Clearing CC.EN stops at the next DMA request and clears every queue. A
-// failed SQE fetch sets CSTS.CFS until then.
+// Controller 0 is the primary, with NQ queue pairs and VECTORS vectors of
+// its own. The rest are secondaries, offline, with no resources, until the
+// primary assigns them some and brings them online; ctl_rst resets one as
+// it goes online or offline. An offline secondary reports CSTS.CFS and
+// never becomes ready.
+//
+// Clearing a controller's CC.EN stops its command at the next DMA request
+// and clears its queues. A failed SQE fetch sets its CSTS.CFS until then.
 module nvme0_ctrl
   import nvme0_pkg::*;
 #(
     parameter logic [15:0] VID,
     parameter logic [15:0] SSVID,
-    parameter int          VECTORS
+    parameter int          VECTORS,
+    parameter int          NC,
+    parameter int          RAM_W = $clog2(NC * NS_WORDS)
 ) (
-    input  logic          clk,
-    input  logic          rst_n,
+    input  logic             clk,
+    input  logic             rst_n,
 
-    input  logic          cc_en,
-    input  logic [15:0]   mqes,
-    input  logic [11:0]   asqs,
-    input  logic [11:0]   acqs,
-    input  logic [63:12]  asq,
-    input  logic [63:12]  acq,
-    input  logic [15:0]   sq_tail[NQ],
-    input  logic [15:0]   cq_head[NQ],
-    output logic [NQ-1:0] sq_db_clr,
-    output logic [NQ-1:0] cq_db_clr,
-    output logic          rdy,
-    output logic          cfs,
+    input  logic [NC-1:0]    cc_en,
+    input  logic [15:0]      mqes,
+    input  logic [11:0]      asqs[NC],
+    input  logic [11:0]      acqs[NC],
+    input  logic [63:12]     asq[NC],
+    input  logic [63:12]     acq[NC],
+    input  logic [15:0]      sq_tail[NC*NQ],
+    input  logic [15:0]      cq_head[NC*NQ],
+    output logic [NC*NQ-1:0] sq_db_clr,
+    output logic [NC*NQ-1:0] cq_db_clr,
+    output logic [NC-1:0]    rdy,
+    output logic [NC-1:0]    cfs,
+    output logic [NC-1:0]    ctl_rst,
+    output logic [15:0]      vectors[NC],
 
+    // The function whose DMA requests and vector these are.
+    output pcie_ep_pkg::fn_t fn,
     output logic          rq_valid,
     input  logic          rq_ready,
     output logic          rq_we,
@@ -70,20 +85,33 @@ module nvme0_ctrl
   } state_t;
   state_t state_q;
 
+  localparam int CW = NC > 1 ? $clog2(NC) : 1;
+  localparam int GW = CW + QW;
+  localparam int NT = NC * NQ;
+
   // Sizes are entries - 1, bases are 4 KiB pages.
-  logic [NQ-1:0] sq_valid_q, cq_valid_q, cq_phase_q, cq_ien_q;
-  logic [63:12]  sq_base_q[NQ], cq_base_q[NQ];
-  logic [15:0]   sq_size_q[NQ], cq_size_q[NQ], sq_head_q[NQ], cq_tail_q[NQ];
-  logic [QW-1:0] sq_cq_q[NQ];
-  logic [4:0]    cq_iv_q[NQ];
-  logic          rdy_q, cfs_q;
-  logic [QW-1:0] rr_q;
+  logic [NT-1:0] sq_valid_q, cq_valid_q, cq_phase_q, cq_ien_q;
+  logic [63:12]  sq_base_q[NT], cq_base_q[NT];
+  logic [15:0]   sq_size_q[NT], cq_size_q[NT], sq_head_q[NT], cq_tail_q[NT];
+  logic [QW-1:0] sq_cq_q[NT];
+  logic [4:0]    cq_iv_q[NT];
+  logic [NC-1:0] rdy_q, cfs_q;
+  logic [GW:0]   rr_q;  // NT for queue 0 next
+
+  // Each controller's queue pairs and vectors, and whether it is online.
+  logic [NC-1:0] online_q, ctl_rst_q;
+  logic [15:0]   nvq_q[NC], nvi_q[NC];
 
   logic [31:0]   sqe_q[16];
   logic [3:0]    beat_q;
-  logic [QW-1:0] qid_q;
+  logic [GW-1:0] cur_q;  // the command's queue
+  logic [CW-1:0] ctl;
+  logic [QW-1:0] qid;
   logic [10:0]   status_q;
   logic [31:0]   result_q;
+
+  assign ctl = cur_q[GW-1:QW];
+  assign qid = cur_q[QW-1:0];
 
   logic [7:0]  opcode;
   logic [15:0] cid;
@@ -117,49 +145,76 @@ module nvme0_ctrl
   logic             ram_v_q;
   logic [31:2]      entry_lo_q;
 
-  logic [NQ-1:0] has_cmd;
+  logic [NT-1:0] has_cmd;
   logic          pick_valid;
-  logic [QW-1:0] pick;
+  logic [GW-1:0] pick;
 
+  // The first queue from rr_q on with a command, else the first of all.
   always_comb begin
     pick_valid = 1'b0;
     pick       = '0;
-    for (int i = 0; i < NQ; i++) has_cmd[i] = sq_valid_q[i] && sq_head_q[i] != sq_tail[i];
-    for (int k = NQ - 1; k >= 0; k--) begin
-      if (has_cmd[QW'(int'(rr_q) + k)]) begin
+    for (int i = 0; i < NT; i++) begin
+      has_cmd[i] = sq_valid_q[i] && sq_head_q[i] != sq_tail[i] &&
+                   cc_en[i/NQ] && rdy_q[i/NQ] && !cfs_q[i/NQ];
+    end
+    for (int i = NT - 1; i >= 0; i--) begin
+      if (has_cmd[i]) begin
         pick_valid = 1'b1;
-        pick       = QW'(int'(rr_q) + k);
+        pick       = GW'(i);
       end
     end
+    for (int i = NT - 1; i >= 0; i--) if (has_cmd[i] && i >= int'(rr_q)) pick = GW'(i);
   end
 
   function automatic logic [15:0] wrap_inc(input logic [15:0] i, input logic [15:0] size);
     return i == size ? '0 : i + 16'd1;
   endfunction
 
-  logic [15:0]   arg_q, arg_size, arg_cq, arg_iv;
-  logic [QW-1:0] q;
-  logic          q_ok, size_ok, sq_uses_q, admin;
+  logic [15:0]   arg_q, arg_size, arg_cq, arg_iv, nvq, nvi;
+  logic [GW-1:0] q;
+  logic          q_ok, size_ok, sq_uses_q, admin, primary;
   logic          xfer, held;
   logic [10:0]   status;
   logic [31:0]   result;
   logic [17:0]   xfer_bytes;
-  logic [31:0]   log_dws;
+  logic [31:0]   log_dws, own_ns;
 
   assign arg_q    = cdw10[15:0];
   assign arg_size = cdw10[31:16];
   assign arg_cq   = cdw11[31:16];
   assign arg_iv   = cdw11[31:16];
-  assign q        = arg_q[QW-1:0];
-  assign q_ok     = arg_q != '0 && int'(arg_q) < NQ;
+  assign nvq      = nvq_q[ctl];
+  assign nvi      = nvi_q[ctl];
+  assign q        = {ctl, arg_q[QW-1:0]};
+  assign q_ok     = arg_q != '0 && arg_q < nvq;
   assign size_ok  = arg_size != '0 && arg_size <= mqes;
-  assign admin    = qid_q == '0;
+  assign admin    = qid == '0;
+  assign primary  = ctl == '0;
   assign log_dws  = {cdw11[15:0], cdw10[31:16]};
+  assign own_ns   = 32'(ctl) + 32'd1;
 
   always_comb begin
     sq_uses_q = 1'b0;
-    for (int i = 0; i < NQ; i++) if (sq_valid_q[i] && sq_cq_q[i] == q) sq_uses_q = 1'b1;
+    for (int i = 0; i < NQ; i++) begin
+      if (sq_valid_q[{ctl, QW'(i)}] && sq_cq_q[{ctl, QW'(i)}] == q[QW-1:0]) sq_uses_q = 1'b1;
+    end
   end
+
+  // Virtualization Management of secondary vm_ctl.
+  logic [3:0]    vm_act;
+  logic [2:0]    vm_rt;
+  logic [15:0]   vm_cntlid, vm_nr;
+  logic [CW-1:0] vm_ctl;
+  logic          vm_sec, vm_online, vm_offline;
+
+  assign vm_act     = cdw10[3:0];
+  assign vm_rt      = cdw10[10:8];
+  assign vm_cntlid  = cdw10[31:16];
+  assign vm_nr      = cdw11[15:0];
+  assign vm_ctl     = vm_cntlid[CW-1:0];
+  assign vm_sec     = vm_cntlid != '0 && vm_cntlid < 16'(NC);
+  assign vm_online  = vm_act == VM_SEC_ONLINE && !online_q[vm_ctl];
+  assign vm_offline = vm_act == VM_SEC_OFFLINE && online_q[vm_ctl];
 
   always_comb begin
     status     = SC_SUCCESS;
@@ -169,22 +224,24 @@ module nvme0_ctrl
     xfer_bytes = 18'd4096;
     if (admin) begin
       case (opcode)
-        ADM_IDENTIFY:  if (cdw10[7:0] > 8'd2) status = SC_INVALID_FIELD;
-                       else xfer = 1'b1;
+        ADM_IDENTIFY:  if (cdw10[7:0] <= CNS_NS_LIST ||
+                           (primary && cdw10[7:0] inside {CNS_PRI_CAP, CNS_SEC_LIST}))
+                         xfer = 1'b1;
+                       else status = SC_INVALID_FIELD;
         ADM_CREATE_CQ: if (!q_ok || cq_valid_q[q]) status = SC_INVALID_QID;
                        else if (!size_ok) status = SC_INVALID_QSIZE;
                        else if (!cdw11[0]) status = SC_INVALID_FIELD;
-                       else if (cdw11[1] && int'(arg_iv) >= VECTORS) status = SC_INVALID_IV;
+                       else if (cdw11[1] && arg_iv >= nvi) status = SC_INVALID_IV;
         ADM_CREATE_SQ: if (!q_ok || sq_valid_q[q]) status = SC_INVALID_QID;
                        else if (!size_ok) status = SC_INVALID_QSIZE;
                        else if (!cdw11[0]) status = SC_INVALID_FIELD;
-                       else if (arg_cq == '0 || int'(arg_cq) >= NQ || !cq_valid_q[arg_cq[QW-1:0]])
+                       else if (arg_cq == '0 || arg_cq >= nvq || !cq_valid_q[{ctl, arg_cq[QW-1:0]}])
                          status = SC_INVALID_CQ;
         ADM_DELETE_SQ: if (!q_ok || !sq_valid_q[q]) status = SC_INVALID_QID;
         ADM_DELETE_CQ: if (!q_ok || !cq_valid_q[q]) status = SC_INVALID_QID;
                        else if (sq_uses_q) status = SC_QUEUE_DELETE;
         ADM_SET_FEAT, ADM_GET_FEAT:
-          if (cdw10[7:0] == FEAT_NUM_QUEUES) result = {16'(NQ - 2), 16'(NQ - 2)};
+          if (cdw10[7:0] == FEAT_NUM_QUEUES) result = {nvq - 16'd2, nvq - 16'd2};
           else if (!(opcode == ADM_SET_FEAT && cdw10[7:0] == FEAT_ASYNC_EVT))
             status = SC_INVALID_FIELD;
         ADM_GET_LOG: begin
@@ -194,14 +251,32 @@ module nvme0_ctrl
           else xfer = 1'b1;
         end
         ADM_ASYNC_EVT: held = 1'b1;
+        // The primary has no flexible resources, and gets none: secondaries
+        // take them all.
+        ADM_VIRT_MGMT:
+          if (!primary) status = SC_INVALID_OP;
+          else if (vm_rt > 3'd1) status = SC_RES_ID;
+          else if (vm_act == VM_PRI_ALLOC) begin
+            if (vm_cntlid != '0) status = SC_CTRL_ID;
+            else if (vm_nr != '0) status = SC_NUM_RES;
+          end else if (!(vm_act inside {VM_SEC_OFFLINE, VM_SEC_ASSIGN, VM_SEC_ONLINE}))
+            status = SC_INVALID_FIELD;
+          else if (!vm_sec) status = SC_CTRL_ID;
+          else if (vm_act == VM_SEC_ASSIGN) begin
+            if (online_q[vm_ctl]) status = SC_SEC_STATE;
+            else if (vm_nr > (vm_rt[0] ? 16'(VECTORS) : 16'(NQ))) status = SC_NUM_RES;
+            else result = 32'(vm_nr);
+          end else if (vm_act == VM_SEC_ONLINE &&
+                       (nvq_q[vm_ctl] < 16'd2 || nvi_q[vm_ctl] == '0))
+            status = SC_SEC_STATE;
         default:       status = SC_INVALID_OP;
       endcase
     end else begin
       case (opcode)
-        IO_FLUSH: if (nsid != 32'd1 && nsid != '1) status = SC_INVALID_NS;
+        IO_FLUSH: if (nsid != own_ns && nsid != '1) status = SC_INVALID_NS;
         IO_READ, IO_WRITE: begin
           xfer_bytes = 18'({nlb, 9'h0} + 25'h200);
-          if (nsid != 32'd1) status = SC_INVALID_NS;
+          if (nsid != own_ns) status = SC_INVALID_NS;
           else if (int'(nlb) >= 1 << (MDTS + 3)) status = SC_INVALID_FIELD;
           else if (slba >= 64'(NS_BLOCKS) || 64'(nlb) >= 64'(NS_BLOCKS) - slba)
             status = SC_LBA_RANGE;
@@ -218,36 +293,49 @@ module nvme0_ctrl
   always_comb begin
     ident = ID_ZERO;
     if (opcode == ADM_IDENTIFY) begin
-      case (cdw10[1:0])
-        2'd0:    ident = nsid == 32'd1 ? ID_NS : ID_ZERO;
-        2'd1:    ident = ID_CTRL;
-        default: ident = nsid == '0 ? ID_NS_LIST : ID_ZERO;
+      case (cdw10[7:0])
+        CNS_NS:       ident = nsid == own_ns ? ID_NS : ID_ZERO;
+        CNS_CTRL:     ident = ID_CTRL;
+        CNS_NS_LIST:  ident = nsid < own_ns ? ID_NS_LIST : ID_ZERO;
+        CNS_PRI_CAP:  ident = ID_PRI_CAP;
+        CNS_SEC_LIST: ident = ID_SEC_LIST;
+        default:      ;
       endcase
     end
   end
 
   nvme0_identify #(
-      .VID  (VID),
-      .SSVID(SSVID)
+      .VID    (VID),
+      .SSVID  (SSVID),
+      .VECTORS(VECTORS),
+      .NC     (NC)
   ) u_identify (
-      .page(ident_q),
-      .dw  (id_ptr_q),
-      .data(ident_data)
+      .page  (ident_q),
+      .dw    (id_ptr_q),
+      .cntlid(16'(ctl)),
+      .cntid (cdw10[31:16]),
+      .online(online_q),
+      .nvq   (nvq_q),
+      .nvi   (nvi_q),
+      .data  (ident_data)
   );
 
   logic exec_ok;
   assign exec_ok = state_q == C_EXEC && status == SC_SUCCESS;
 
   always_comb begin
-    sq_db_clr = {NQ{!cc_en}};
-    cq_db_clr = {NQ{!cc_en}};
+    for (int i = 0; i < NT; i++) begin
+      sq_db_clr[i] = !cc_en[i/NQ];
+      cq_db_clr[i] = !cc_en[i/NQ];
+    end
     if (exec_ok && admin && opcode == ADM_CREATE_SQ) sq_db_clr[q] = 1'b1;
     if (exec_ok && admin && opcode == ADM_CREATE_CQ) cq_db_clr[q] = 1'b1;
   end
 
+  logic          en;
   logic [17:0]   chunk_bytes;
   logic [63:2]   entry;
-  logic [QW-1:0] cq;
+  logic [GW-1:0] cq;
   logic [15:0]   cq_next;
   logic          cq_full;
   logic          rq_take, wd_take, chunk_done, fetch;
@@ -258,8 +346,9 @@ module nvme0_ctrl
     if (left_q < chunk_bytes) chunk_bytes = left_q;
   end
 
+  assign en          = cc_en[ctl];
   assign entry       = {rd_data, entry_lo_q};
-  assign cq          = sq_cq_q[qid_q];
+  assign cq          = {ctl, sq_cq_q[cur_q]};
   assign cq_next     = wrap_inc(cq_tail_q[cq], cq_size_q[cq]);
   assign cq_full     = cq_next == cq_head[cq];
 
@@ -270,21 +359,21 @@ module nvme0_ctrl
     rq_len   = 6'(chunk_bytes >> 2);
     case (state_q)
       C_FETCH: begin
-        rq_valid = cc_en;
-        rq_addr  = {sq_base_q[qid_q], 10'h0} + 62'({sq_head_q[qid_q], 4'h0});
+        rq_valid = en;
+        rq_addr  = {sq_base_q[cur_q], 10'h0} + 62'({sq_head_q[cur_q], 4'h0});
         rq_len   = 6'd16;
       end
       C_XFER: begin
-        rq_valid = cc_en && left_q != '0 && page_left_q != '0;
+        rq_valid = en && left_q != '0 && page_left_q != '0;
         rq_we    = to_host_q;
       end
       C_PRP: begin
-        rq_valid = cc_en;
+        rq_valid = en;
         rq_addr  = {list_q, 1'b0};
         rq_len   = 6'd2;
       end
       C_CQE: begin
-        rq_valid = cc_en && !cq_full;
+        rq_valid = en && !cq_full;
         rq_we    = 1'b1;
         rq_addr  = {cq_base_q[cq], 10'h0} + 62'({cq_tail_q[cq], 2'h0});
         rq_len   = 6'd4;
@@ -304,7 +393,7 @@ module nvme0_ctrl
       case (sent_q[1:0])
         2'd0: wd_data = result_q;
         2'd1: wd_data = '0;
-        2'd2: wd_data = {16'(qid_q), sq_head_q[qid_q]};
+        2'd2: wd_data = {16'(qid), sq_head_q[cur_q]};
         2'd3: wd_data = {status_q != SC_SUCCESS, 3'b0, status_q, cq_phase_q[cq], cid};
       endcase
     end
@@ -325,52 +414,43 @@ module nvme0_ctrl
   assign msix_req    = state_q == C_CQE_DATA && wd_take && sent_q == 6'd3 && cq_ien_q[cq];
   assign msix_vector = cq_iv_q[cq];
 
-  assign rdy  = rdy_q;
-  assign cfs  = cfs_q;
+  assign fn      = pcie_ep_pkg::fn_t'(ctl);
+  assign rdy     = rdy_q;
+  assign cfs     = cfs_q | ~online_q;
+  assign ctl_rst = ctl_rst_q;
+  assign vectors = nvi_q;
   // Waiting for room in a completion queue needs a doorbell write first.
-  assign busy = (state_q != C_IDLE && !(state_q == C_CQE && cq_full)) || cc_en != rdy_q ||
-                (rdy_q && !cfs_q && pick_valid);
+  assign busy = (state_q != C_IDLE && !(state_q == C_CQE && cq_full)) ||
+                (cc_en & online_q) != rdy_q || pick_valid;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       state_q    <= C_IDLE;
       sq_valid_q <= '0;
       cq_valid_q <= '0;
-      rdy_q      <= 1'b0;
-      cfs_q      <= 1'b0;
+      rdy_q      <= '0;
+      cfs_q      <= '0;
       rr_q       <= '0;
       ram_v_q    <= 1'b0;
+      online_q   <= NC'(1);
+      ctl_rst_q  <= '0;
+      for (int c = 0; c < NC; c++) begin
+        nvq_q[c] <= c == 0 ? 16'(NQ) : '0;
+        nvi_q[c] <= c == 0 ? 16'(VECTORS) : '0;
+      end
     end else begin
+      ctl_rst_q <= '0;
       case (state_q)
         C_IDLE: begin
-          if (!cc_en) begin
-            rdy_q      <= 1'b0;
-            cfs_q      <= 1'b0;
-            sq_valid_q <= '0;
-            cq_valid_q <= '0;
-          end else if (!rdy_q) begin
-            sq_base_q[0]  <= asq;
-            sq_size_q[0]  <= 16'(asqs);
-            sq_head_q[0]  <= '0;
-            sq_cq_q[0]    <= '0;
-            cq_base_q[0]  <= acq;
-            cq_size_q[0]  <= 16'(acqs);
-            cq_tail_q[0]  <= '0;
-            cq_phase_q[0] <= 1'b1;
-            cq_ien_q[0]   <= 1'b1;
-            cq_iv_q[0]    <= '0;
-            sq_valid_q    <= NQ'(1);
-            cq_valid_q    <= NQ'(1);
-            rdy_q         <= 1'b1;
-          end else if (pick_valid && !cfs_q) begin
-            qid_q   <= pick;
-            rr_q    <= pick + QW'(1);
+          if (pick_valid) begin
+            cur_q   <= pick;
+            rr_q    <= (GW + 1)'(pick) + 1'b1;
             state_q <= C_FETCH;
           end
         end
 
         C_FETCH: begin
-          if (!cc_en) state_q <= C_IDLE;
+          if (!en) state_q <= C_IDLE;
           else if (rq_take) begin
             beat_q  <= '0;
             state_q <= C_FETCH_DATA;
@@ -383,10 +463,10 @@ module nvme0_ctrl
             beat_q        <= beat_q + 4'd1;
             if (rd_last) begin
               if (rd_err) begin
-                cfs_q   <= 1'b1;
-                state_q <= C_IDLE;
+                cfs_q[ctl] <= 1'b1;
+                state_q    <= C_IDLE;
               end else begin
-                sq_head_q[qid_q] <= wrap_inc(sq_head_q[qid_q], sq_size_q[qid_q]);
+                sq_head_q[cur_q] <= wrap_inc(sq_head_q[cur_q], sq_size_q[cur_q]);
                 state_q          <= C_EXEC;
               end
             end
@@ -417,6 +497,17 @@ module nvme0_ctrl
               end
               ADM_DELETE_SQ: sq_valid_q[q] <= 1'b0;
               ADM_DELETE_CQ: cq_valid_q[q] <= 1'b0;
+              ADM_VIRT_MGMT: begin
+                if (vm_act == VM_SEC_ASSIGN && vm_rt[0]) nvi_q[vm_ctl] <= vm_nr;
+                if (vm_act == VM_SEC_ASSIGN && !vm_rt[0]) nvq_q[vm_ctl] <= vm_nr;
+                if (vm_act == VM_SEC_ONLINE) online_q[vm_ctl] <= 1'b1;
+                if (vm_act == VM_SEC_OFFLINE) begin
+                  online_q[vm_ctl] <= 1'b0;
+                  nvq_q[vm_ctl]    <= '0;
+                  nvi_q[vm_ctl]    <= '0;
+                end
+                if (vm_online || vm_offline) ctl_rst_q[vm_ctl] <= 1'b1;
+              end
               default: ;
             endcase
           end
@@ -424,7 +515,7 @@ module nvme0_ctrl
           from_ram_q  <= !admin;
           ident_q     <= ident;
           id_ptr_q    <= '0;
-          ram_ptr_q   <= RAM_W'(slba << 7);
+          ram_ptr_q   <= RAM_W'(ctl) * RAM_W'(NS_WORDS) + RAM_W'(slba << 7);
           left_q      <= xfer_bytes;
           addr_q      <= prp1[63:2];
           page_left_q <= 13'h1000 - 13'(prp1[11:0]);
@@ -433,7 +524,7 @@ module nvme0_ctrl
         end
 
         C_XFER: begin
-          if (!cc_en) begin
+          if (!en) begin
             state_q <= C_IDLE;
           end else if (left_q == '0) begin
             state_q <= C_CQE;
@@ -476,7 +567,7 @@ module nvme0_ctrl
         end
 
         C_PRP: begin
-          if (!cc_en) state_q <= C_IDLE;
+          if (!en) state_q <= C_IDLE;
           else if (rq_take) state_q <= C_PRP_DATA;
         end
 
@@ -501,7 +592,7 @@ module nvme0_ctrl
         end
 
         C_CQE: begin
-          if (!cc_en) state_q <= C_IDLE;
+          if (!en) state_q <= C_IDLE;
           else if (rq_take) begin
             sent_q  <= '0;
             state_q <= C_CQE_DATA;
@@ -521,6 +612,34 @@ module nvme0_ctrl
 
         default: state_q <= C_IDLE;
       endcase
+
+      // A controller's enable, when the engine is not at its command.
+      for (int c = 0; c < NC; c++) begin
+        if (state_q == C_IDLE || ctl != CW'(c)) begin
+          if (!cc_en[c]) begin
+            rdy_q[c] <= 1'b0;
+            cfs_q[c] <= 1'b0;
+            for (int i = 0; i < NQ; i++) begin
+              sq_valid_q[c*NQ+i] <= 1'b0;
+              cq_valid_q[c*NQ+i] <= 1'b0;
+            end
+          end else if (!rdy_q[c] && online_q[c]) begin
+            sq_base_q[c*NQ]  <= asq[c];
+            sq_size_q[c*NQ]  <= 16'(asqs[c]);
+            sq_head_q[c*NQ]  <= '0;
+            sq_cq_q[c*NQ]    <= '0;
+            cq_base_q[c*NQ]  <= acq[c];
+            cq_size_q[c*NQ]  <= 16'(acqs[c]);
+            cq_tail_q[c*NQ]  <= '0;
+            cq_phase_q[c*NQ] <= 1'b1;
+            cq_ien_q[c*NQ]   <= 1'b1;
+            cq_iv_q[c*NQ]    <= '0;
+            sq_valid_q[c*NQ] <= 1'b1;
+            cq_valid_q[c*NQ] <= 1'b1;
+            rdy_q[c]         <= 1'b1;
+          end
+        end
+      end
     end
   end
 

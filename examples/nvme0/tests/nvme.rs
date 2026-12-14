@@ -1,9 +1,12 @@
 #[path = "nvme/driver.rs"]
 mod driver;
+#[path = "nvme/virt.rs"]
+mod virt;
 
 use chip_server::backend::BAR0_REGION;
 use chip_server::testing::{TestServer, Tlp};
 use driver::*;
+use nvme_spec::cns;
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
@@ -30,25 +33,27 @@ fn le64(b: &[u8], at: usize) -> u64 {
 #[test]
 fn identify_controller() {
     let mut host = Host::enabled();
-    let (cqe, id) = host.identify(1, 0);
+    let (cqe, id) = host.identify(cns::CONTROLLER, 0);
     assert_eq!(cqe.status, SUCCESS);
     assert_eq!(le16(&id, 0), IDENTITY.vendor_id, "VID");
     assert_eq!(le16(&id, 2), IDENTITY.subsys_vendor_id, "SSVID");
     assert_eq!(text(&id[4..24]), "0001", "SN");
     assert_eq!(text(&id[24..64]), "omega nvme0", "MN");
     assert_eq!(text(&id[64..72]), "1.0", "FR");
-    assert_eq!(id[77], 5, "MDTS");
+    assert_eq!((id[76], id[77]), (2, 5), "CMIC: controllers; MDTS");
+    assert_eq!(le16(&id, 78), 0, "CNTLID");
     assert_eq!(le32(&id, 80), 0x0001_0200, "VER");
+    assert_eq!(le16(&id, 256), 0x80, "OACS: Virtualization Management");
     assert_eq!(id[259], 3, "AERL");
     assert_eq!((id[512], id[513]), (0x66, 0x44), "SQES, CQES");
-    assert_eq!(le32(&id, 516), 1, "NN");
+    assert_eq!(le32(&id, 516), 3, "NN: a namespace for each controller");
     let fields = [
         0..2,
         2..4,
         4..72,
-        77..78,
+        76..78,
         80..84,
-        258..260,
+        256..260,
         512..514,
         516..520,
     ];
@@ -59,7 +64,7 @@ fn identify_controller() {
 #[test]
 fn identify_namespaces() {
     let mut host = Host::enabled();
-    let (cqe, ns) = host.identify(0, 1);
+    let (cqe, ns) = host.identify(cns::NAMESPACE, 1);
     assert_eq!(cqe.status, SUCCESS);
     for (at, what) in [(0, "NSZE"), (8, "NCAP"), (16, "NUSE")] {
         assert_eq!(le64(&ns, at), NS_BLOCKS, "{what}");
@@ -71,12 +76,12 @@ fn identify_namespaces() {
         "LBAF0: 512-byte blocks, no metadata"
     );
 
-    let (_, list) = host.identify(2, 0);
+    let (_, list) = host.identify(cns::ACTIVE_NAMESPACES, 0);
     assert_eq!(le32(&list, 0), 1);
     assert!(list[4..].iter().all(|&b| b == 0));
-    let (_, list) = host.identify(2, 1);
+    let (_, list) = host.identify(cns::ACTIVE_NAMESPACES, 1);
     assert!(list.iter().all(|&b| b == 0), "none above namespace 1");
-    let (_, ns) = host.identify(0, 2);
+    let (_, ns) = host.identify(cns::NAMESPACE, 2);
     assert!(ns.iter().all(|&b| b == 0), "namespace 2 is inactive");
     assert_eq!(host.identify(3, 1).0.status, INVALID_FIELD);
 }
@@ -357,7 +362,7 @@ fn disabling_clears_the_queues() {
         "a fresh admin queue"
     );
     let q = host.queue(4);
-    host.queues[1] = Some(q);
+    host.ctrl().queues[1] = Some(q);
     host.submit(1, command(FLUSH));
     assert_eq!(host.completion(1), None, "queue 1 is gone");
 
