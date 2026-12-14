@@ -1,3 +1,3 @@
 fn main() {
-    omega_verilate::build(&["omega:chip:nvme0"]);
+    verilate::build(&["omega:chip:nvme0"]);
 }

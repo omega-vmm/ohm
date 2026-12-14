@@ -4,7 +4,7 @@ mod driver;
 use driver::*;
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use omega_host::{Function, HOST, PAGE, pattern};
+use pci_host::{Function, HOST, PAGE, pattern};
 use std::os::unix::fs::FileExt;
 use vfio_user_chip::backend::BAR0_REGION;
 use vfio_user_chip::testing::TestServer;

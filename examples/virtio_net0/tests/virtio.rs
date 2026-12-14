@@ -1,4 +1,4 @@
-use omega_host::pattern;
+use pci_host::pattern;
 use pcie_sim::rc::RootComplex;
 use pcie_sim::testing::function;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;

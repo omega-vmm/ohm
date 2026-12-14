@@ -2,13 +2,13 @@ use crate::backend::{self, Backend};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use log::{info, warn};
-use omega_tap as tap;
 use pcie_sim::chip::Chip;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
 use std::sync::mpsc;
+use tap;
 use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
 
 #[derive(Parser)]

@@ -2,12 +2,12 @@
 
 use crate::chip::Chip;
 use crate::rc::RootComplex;
-use omega_host::{HOST, HOST_SIZE, IOVA};
+use pci_host::{HOST, HOST_SIZE, IOVA};
 
 /// An endpoint with BAR0 on.
 pub fn endpoint<C: Chip>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None));
-    omega_host::enable_bar0(&mut rc);
+    pci_host::enable_bar0(&mut rc);
     rc
 }
 
@@ -15,7 +15,7 @@ pub fn endpoint<C: Chip>() -> RootComplex<C> {
 /// at its own addresses.
 pub fn master<C: Chip>() -> RootComplex<C> {
     let mut rc = endpoint();
-    omega_host::enable_master(&mut rc);
+    pci_host::enable_master(&mut rc);
     rc.memory.map_ram(HOST, HOST_SIZE);
     rc
 }

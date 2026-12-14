@@ -8,17 +8,17 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-pcie-spec = { path = "crates/spec" }
-omega-e2e-protocol = { path = "e2e/protocol" }
+pci-spec = { path = "crates/pci-spec" }
+e2e-protocol = { path = "e2e/protocol" }
 pcie-ep = { path = "ip/pcie_ep" }
-omega-host = { path = "crates/host" }
+pci-host = { path = "crates/pci-host" }
 pcie-sim = { path = "sim/pcie-sim" }
-omega-tap = { path = "crates/tap" }
-omega-verilate = { path = "sim/verilate" }
+tap = { path = "crates/tap" }
+verilate = { path = "sim/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
 virtio-spec = { path = "crates/virtio-spec" }
 vfio-user-chip = { path = "sim/vfio-user-chip" }
-omega-vmm-api = { path = "vmm/api" }
+vmm-api = { path = "vmm/api" }
 vmm-pci = { path = "vmm/pci" }
 vmm-vfio-user = { path = "vmm/vfio-user" }
 vmm-virtio = { path = "vmm/virtio" }

@@ -7,10 +7,10 @@ name = "accel0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "omega-host",
- "omega-verilate",
+ "pci-host",
  "pcie-ep",
  "pcie-sim",
+ "verilate",
  "vfio-user-chip",
 ]
 
@@ -182,6 +182,37 @@ name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+
+[[package]]
+name = "e2e-guest"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "e2e-protocol",
+ "iommufd-bindings",
+ "iommufd-ioctls",
+ "libc",
+ "pci-host",
+ "pci-spec",
+ "vfio-bindings",
+ "virtio-bindings",
+ "virtio-spec",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "e2e-protocol"
+version = "0.0.0"
+
+[[package]]
+name = "e2e-runner"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "e2e-protocol",
+]
 
 [[package]]
 name = "enumn"
@@ -365,70 +396,11 @@ name = "nvme0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "omega-host",
- "omega-verilate",
+ "pci-host",
  "pcie-ep",
  "pcie-sim",
+ "verilate",
  "vfio-user-chip",
-]
-
-[[package]]
-name = "omega-e2e"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "omega-e2e-protocol",
-]
-
-[[package]]
-name = "omega-e2e-guest"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "iommufd-bindings",
- "iommufd-ioctls",
- "libc",
- "omega-e2e-protocol",
- "omega-host",
- "pcie-spec",
- "vfio-bindings",
- "virtio-bindings",
- "virtio-spec",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "omega-e2e-protocol"
-version = "0.0.0"
-
-[[package]]
-name = "omega-host"
-version = "0.0.0"
-dependencies = [
- "pcie-spec",
-]
-
-[[package]]
-name = "omega-tap"
-version = "0.0.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "omega-verilate"
-version = "0.0.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "omega-verilate-tests"
-version = "0.0.0"
-dependencies = [
- "omega-verilate",
 ]
 
 [[package]]
@@ -444,25 +416,15 @@ dependencies = [
  "libc",
  "linux-loader",
  "log",
- "omega-vmm-api",
- "pcie-spec",
+ "pci-spec",
  "serde",
  "serde_json",
  "tiny_http",
  "vm-memory",
+ "vmm-api",
  "vmm-pci",
  "vmm-vfio-user",
  "vmm-virtio",
-]
-
-[[package]]
-name = "omega-vmm-api"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -472,13 +434,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "pci-host"
+version = "0.0.0"
+dependencies = [
+ "pci-spec",
+]
+
+[[package]]
+name = "pci-spec"
+version = "0.0.0"
+
+[[package]]
 name = "pcie-ep"
 version = "0.0.0"
 dependencies = [
- "omega-host",
- "omega-verilate",
+ "pci-host",
+ "pci-spec",
  "pcie-sim",
- "pcie-spec",
+ "verilate",
 ]
 
 [[package]]
@@ -486,13 +459,9 @@ name = "pcie-sim"
 version = "0.0.0"
 dependencies = [
  "log",
- "omega-host",
- "pcie-spec",
+ "pci-host",
+ "pci-spec",
 ]
-
-[[package]]
-name = "pcie-spec"
-version = "0.0.0"
 
 [[package]]
 name = "portable-atomic"
@@ -646,6 +615,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tap"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -690,6 +666,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
+name = "verilate"
+version = "0.0.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "verilate-tests"
+version = "0.0.0"
+dependencies = [
+ "verilate",
+]
+
+[[package]]
 name = "vfio-bindings"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -707,10 +697,10 @@ dependencies = [
  "env_logger",
  "libc",
  "log",
- "omega-host",
- "omega-tap",
+ "pci-host",
+ "pci-spec",
  "pcie-sim",
- "pcie-spec",
+ "tap",
  "vfio-bindings",
  "vfio_user",
 ]
@@ -744,8 +734,8 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 name = "virtio-pci"
 version = "0.0.0"
 dependencies = [
- "omega-host",
- "pcie-spec",
+ "pci-host",
+ "pci-spec",
  "virtio-bindings",
  "virtio-spec",
 ]
@@ -767,7 +757,7 @@ dependencies = [
 name = "virtio-spec"
 version = "0.0.0"
 dependencies = [
- "pcie-spec",
+ "pci-spec",
  "virtio-bindings",
 ]
 
@@ -776,10 +766,10 @@ name = "virtio_blk0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "omega-host",
- "omega-verilate",
+ "pci-host",
  "pcie-ep",
  "pcie-sim",
+ "verilate",
  "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
@@ -790,10 +780,10 @@ name = "virtio_net0"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "omega-host",
- "omega-verilate",
+ "pci-host",
  "pcie-ep",
  "pcie-sim",
+ "verilate",
  "vfio-user-chip",
  "virtio-bindings",
  "virtio-pci",
@@ -813,15 +803,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmm-api"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "vmm-pci"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "libc",
  "log",
- "omega-vmm-api",
- "pcie-spec",
+ "pci-spec",
  "vm-memory",
+ "vmm-api",
  "vmm-sys-util",
 ]
 
@@ -841,11 +841,11 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "log",
- "omega-vmm-api",
- "pcie-spec",
+ "pci-spec",
  "vfio-bindings",
  "vfio_user",
  "vm-memory",
+ "vmm-api",
  "vmm-pci",
  "vmm-sys-util",
 ]
@@ -857,15 +857,15 @@ dependencies = [
  "io-uring",
  "libc",
  "log",
- "omega-host",
- "omega-tap",
- "omega-vmm-api",
- "pcie-spec",
+ "pci-host",
+ "pci-spec",
+ "tap",
  "virtio-bindings",
  "virtio-pci",
  "virtio-queue",
  "virtio-spec",
  "vm-memory",
+ "vmm-api",
  "vmm-pci",
  "vmm-sys-util",
 ]

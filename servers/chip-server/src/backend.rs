@@ -1,9 +1,9 @@
 use log::{Level, debug, info, log_enabled, warn};
-use omega_host::{Function, MSI_WINDOW, set_msix_entry};
+use pci_host::{Function, MSI_WINDOW, set_msix_entry};
+use pci_spec::BAR0;
 use pcie_sim::Identity;
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::RootComplex;
-use pcie_spec::BAR0;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;

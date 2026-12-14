@@ -1,9 +1,9 @@
-use omega_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
+use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
+use pci_spec::{self as spec, Bdf};
 use pcie_ep::{AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
 use pcie_sim::tlp::{Completion, CplStatus, Request};
-use pcie_spec::{self as spec, Bdf};
 
 pcie_ep::endpoint_conformance!(Ep);
 

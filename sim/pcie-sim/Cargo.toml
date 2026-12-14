@@ -6,8 +6,8 @@ publish.workspace = true
 
 [dependencies]
 log.workspace = true
-omega-host.workspace = true
-pcie-spec.workspace = true
+pci-host.workspace = true
+pci-spec.workspace = true
 
 [lints]
 workspace = true

@@ -1,5 +1,5 @@
-omega_verilate::include_model!(widths);
-omega_verilate::include_model!(counter);
+verilate::include_model!(widths);
+verilate::include_model!(counter);
 
 #[cfg(test)]
 mod tests {

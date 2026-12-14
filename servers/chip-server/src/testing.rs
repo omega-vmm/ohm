@@ -2,9 +2,9 @@
 //! also a `Function`, and the tests every chip's server passes.
 
 use crate::backend::{self, BAR0_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ};
-use omega_host::{BAR0, Function, HOST, HOST_SIZE, IOVA};
+use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA};
+use pci_spec::{CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
 use pcie_sim::chip::Chip;
-use pcie_spec::{CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -81,7 +81,7 @@ impl TestServer {
     }
 
     pub fn enable(&mut self) {
-        self.write32(CONFIG_REGION, pcie_spec::BAR0.into(), BAR0 as u32);
+        self.write32(CONFIG_REGION, pci_spec::BAR0.into(), BAR0 as u32);
         self.write32(CONFIG_REGION, COMMAND.into(), CMD_MEM | CMD_BUS_MASTER);
     }
 
@@ -245,7 +245,7 @@ pub fn regions<C: Chip>() {
         .unwrap();
     assert_eq!(u16::from_le_bytes(word), id.device_id, "16-bit config read");
 
-    let bar0 = u64::from(pcie_spec::BAR0);
+    let bar0 = u64::from(pci_spec::BAR0);
     s.write32(CONFIG_REGION, bar0, 0xffff_ffff);
     assert_eq!(s.read32(CONFIG_REGION, bar0), !(id.bar0_size as u32 - 1));
 

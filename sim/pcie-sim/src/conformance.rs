@@ -1,9 +1,9 @@
 use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
-use omega_host::{BAR0, Function, enable_bar0};
+use pci_host::{BAR0, Function, enable_bar0};
+use pci_spec::{self as spec, Bdf};
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
 use pcie_sim::tlp::{Completion, CplStatus, Request};
-use pcie_spec::{self as spec, Bdf};
 
 fn rc<C: Chip>() -> RootComplex<C> {
     RootComplex::new(C::new(None))

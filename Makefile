@@ -64,7 +64,7 @@ sim: fetch-cad venv ## Build the chip's vfio-user device server
 	cargo build --release -p $(CHIP)
 
 vmm: ## Build vmm, vmm-remote and the e2e runner
-	cargo build --release -p omega-vmm -p omega-vmm-api -p omega-e2e
+	cargo build --release -p omega-vmm -p vmm-api -p e2e-runner
 
 run: vmm sim guest ## Boot a guest with the chip and give its shell (examples/boot.sh)
 	examples/boot.sh $(CHIP) $(SIM_ARGS)

@@ -10,10 +10,10 @@ clap.workspace = true
 env_logger.workspace = true
 libc.workspace = true
 log.workspace = true
-omega-host.workspace = true
+pci-host.workspace = true
 pcie-sim.workspace = true
-pcie-spec.workspace = true
-omega-tap.workspace = true
+pci-spec.workspace = true
+tap.workspace = true
 vfio-bindings.workspace = true
 vfio_user.workspace = true
 
