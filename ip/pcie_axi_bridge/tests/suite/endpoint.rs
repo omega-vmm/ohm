@@ -1,6 +1,9 @@
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
+use pci_spec::sriov;
 use pci_spec::{self as spec, Bdf};
-use pcie_ep::{AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
+use pcie_ep::{
+    ARI_CAP, AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 use pcie_sim::chip::Chip;
@@ -44,6 +47,7 @@ fn mwr_reaches_the_app_port() {
     assert_eq!(
         app.requests[0],
         AppReq {
+            func: 0,
             write: true,
             addr: 0xfffc,
             data: 0x1234_5678,
@@ -64,6 +68,7 @@ fn mrd_completes_with_app_rdata() {
     assert_eq!(
         rc.chip().app.requests,
         [AppReq {
+            func: 0,
             write: false,
             addr: 0x10,
             data: 0,
@@ -324,6 +329,18 @@ fn config_registers_keep_only_writable_bits() {
         (CAPS + 4, id.caps[1], 0),
         (CAPS + 8, id.caps[2], 0),
         (CAPS + 12, id.caps[3], 0),
+        (ARI_CAP, 0x1101_000e, 0),
+        (ARI_CAP + 4, 0, 0),
+        (SRIOV_CAP, 0x0001_0010, 0),
+        (SRIOV_CAP + sriov::CAPS, 0, 0),
+        (SRIOV_CAP + sriov::CTRL, 0, 0x19),
+        (SRIOV_CAP + sriov::VFS, 0x0002_0002, 0),
+        (SRIOV_CAP + sriov::NUM_VFS, 0, 0xffff),
+        (SRIOV_CAP + sriov::ROUTING, 0x0001_0001, 0),
+        (SRIOV_CAP + sriov::VF_DEVICE, 0x0e91_0000, 0),
+        (SRIOV_CAP + sriov::PAGE_SIZES, 1, 0),
+        (SRIOV_CAP + sriov::PAGE_SIZE, 1, 1),
+        (SRIOV_CAP + sriov::VF_BAR0, 0, 0xffff_0000),
     ];
     let mut rc = RootComplex::new(Ep::new(None));
     for (reg, reset, writable) in registers {

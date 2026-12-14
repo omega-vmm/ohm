@@ -21,6 +21,9 @@ pub struct Identity {
     pub bar0_size: u64,
     pub msix_vectors: u32,
     pub msix_offset: u64,
+    /// SR-IOV VFs, 0 for none; VF n is function n.
+    pub total_vfs: u32,
+    pub vf_device_id: u16,
     /// The chip's own capabilities, as DWs of configuration space.
     pub caps: &'static [u32],
 }

@@ -1,4 +1,4 @@
-use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
+use crate::{ARI_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP};
 use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ROOT;
@@ -75,7 +75,20 @@ pub fn enumeration<C: Chip>() {
     }
     assert_eq!(ptr, 0, "the capability list ends");
 
-    assert_eq!(rc.cfg_read(spec::EXT_CAPS), 0);
+    if id.total_vfs == 0 {
+        assert_eq!(rc.cfg_read(spec::EXT_CAPS), 0, "no extended capabilities");
+    } else {
+        let ari = rc.cfg_read(ARI_CAP);
+        assert_eq!(ari & 0xffff, u32::from(spec::EXT_CAP_ARI), "ARI first");
+        assert_eq!(ari >> 20, u32::from(SRIOV_CAP), "then SR-IOV");
+        let sriov = rc.cfg_read(SRIOV_CAP);
+        assert_eq!(sriov & 0xffff, u32::from(spec::EXT_CAP_SRIOV));
+        assert_eq!(sriov >> 20, 0, "the extended capability list ends");
+        let vfs = rc.cfg_read(SRIOV_CAP + spec::sriov::VFS);
+        assert_eq!(vfs >> 16, id.total_vfs, "TotalVFs");
+        let vf_device = rc.cfg_read(SRIOV_CAP + spec::sriov::VF_DEVICE) >> 16;
+        assert_eq!(vf_device, u32::from(id.vf_device_id), "VF Device ID");
+    }
 }
 
 pub fn bar_sizing<C: Chip>() {
