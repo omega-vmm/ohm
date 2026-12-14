@@ -11,7 +11,7 @@ module nvme0_identify
 );
 
   localparam logic [8*40-1:0] SN = "0001                ";
-  localparam logic [8*40-1:0] MN = "pcie nvme0                              ";
+  localparam logic [8*40-1:0] MN = "omega nvme0                             ";
   localparam logic [8*40-1:0] FR = "1.0     ";
 
   // DW j of an ASCII field of len bytes, stored at the low end of s.

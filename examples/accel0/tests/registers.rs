@@ -1,6 +1,6 @@
 use accel0::Accel0Top;
 use accel0::regs::*;
-use pcie_host::{BAR0, Function};
+use omega_host::{BAR0, Function};
 use pcie_sim::rc::RootComplex;
 use pcie_sim::tlp::{CplStatus, Request};
 

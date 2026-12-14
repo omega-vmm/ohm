@@ -3,7 +3,7 @@ use crate::eth::Link;
 use crate::mem::Memory;
 use crate::tlp::{self, Completion, CplStatus, DeviceRequest, Request};
 use log::{debug, warn};
-use pcie_host::{Function, MSI_WINDOW, Wire, iova};
+use omega_host::{Function, MSI_WINDOW, Wire, iova};
 use pcie_spec::Bdf;
 use std::collections::VecDeque;
 use std::fmt;

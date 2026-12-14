@@ -1,5 +1,5 @@
 use crate::{CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP};
-use pcie_host::{BAR0, Function, enable_bar0};
+use omega_host::{BAR0, Function, enable_bar0};
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::{EP_BDF, RC_BDF, RootComplex};
 use pcie_sim::tlp::{Completion, CplStatus, Request};

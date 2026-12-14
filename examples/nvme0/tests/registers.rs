@@ -1,6 +1,6 @@
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pcie_host::{BAR0, Function};
+use omega_host::{BAR0, Function};
 use pcie_sim::rc::RootComplex;
 
 pcie_ep::endpoint_conformance!(Nvme0Top);

@@ -6,13 +6,13 @@ publish.workspace = true
 
 [dependencies]
 pcie-sim.workspace = true
-pcie-host.workspace = true
+omega-host.workspace = true
 pcie-spec.workspace = true
-pcie-verilate.workspace = true
+omega-verilate.workspace = true
 
 [build-dependencies]
 pcie-spec.workspace = true
-pcie-verilate.workspace = true
+omega-verilate.workspace = true
 
 [lints]
 workspace = true

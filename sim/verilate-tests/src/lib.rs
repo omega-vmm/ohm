@@ -1,5 +1,5 @@
-pcie_verilate::include_model!(widths);
-pcie_verilate::include_model!(counter);
+omega_verilate::include_model!(widths);
+omega_verilate::include_model!(counter);
 
 #[cfg(test)]
 mod tests {

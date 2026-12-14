@@ -1,3 +1,3 @@
 fn main() {
-    pcie_verilate::build(&["pcie:chip:virtio_net0"]);
+    omega_verilate::build(&["omega:chip:virtio_net0"]);
 }

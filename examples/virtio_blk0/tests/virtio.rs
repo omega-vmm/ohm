@@ -1,4 +1,4 @@
-use pcie_host::NOWHERE;
+use omega_host::NOWHERE;
 use pcie_sim::testing::function;
 use vfio_user_chip::testing::TestServer;
 use virtio_bindings::virtio_blk::*;

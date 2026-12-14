@@ -41,7 +41,7 @@ def sources(core: str, build_root: Path) -> tuple[str, list[Path]]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("core", help="FuseSoC core, e.g. pcie:accel:accel0")
+    parser.add_argument("core", help="FuseSoC core, e.g. omega:chip:accel0")
     parser.add_argument("--yosys", required=True, type=Path)
     parser.add_argument("--build-root", required=True, type=Path)
     parser.add_argument(

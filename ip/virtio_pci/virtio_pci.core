@@ -1,11 +1,11 @@
 CAPI=2:
-name: pcie:ip:virtio_pci
+name: omega:ip:virtio_pci
 
 filesets:
   rtl:
     depend:
-      - pcie:ip:pcie_ep
-      - pcie:ip:spram
+      - omega:ip:pcie_ep
+      - omega:ip:spram
     files:
       - rtl/virtio_pkg.sv
       - rtl/virtio_common.sv

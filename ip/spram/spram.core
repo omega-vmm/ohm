@@ -1,5 +1,5 @@
 CAPI=2:
-name: pcie:ip:spram
+name: omega:ip:spram
 
 filesets:
   rtl:

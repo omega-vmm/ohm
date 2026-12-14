@@ -3,7 +3,7 @@ set -euo pipefail
 
 top=$(cd "$(dirname "$0")/.." && pwd)
 source "$top/versions.env"
-cache=${XDG_CACHE_HOME:-$HOME/.cache}/pcie
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/omega-vmm
 bin=$top/build/bin
 kernel=$top/build/kernel/$KVER
 mkdir -p "$cache" "$bin"

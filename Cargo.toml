@@ -9,16 +9,16 @@ publish = false
 
 [workspace.dependencies]
 pcie-spec = { path = "crates/spec" }
-pcie-e2e-protocol = { path = "e2e/protocol" }
+omega-e2e-protocol = { path = "e2e/protocol" }
 pcie-ep = { path = "ip/pcie_ep" }
-pcie-host = { path = "crates/host" }
+omega-host = { path = "crates/host" }
 pcie-sim = { path = "sim/pcie-sim" }
-pcie-tap = { path = "crates/tap" }
-pcie-verilate = { path = "sim/verilate" }
+omega-tap = { path = "crates/tap" }
+omega-verilate = { path = "sim/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
 virtio-spec = { path = "crates/virtio-spec" }
 vfio-user-chip = { path = "sim/vfio-user-chip" }
-pcie-vmm-api = { path = "vmm/api" }
+omega-vmm-api = { path = "vmm/api" }
 vmm-pci = { path = "vmm/pci" }
 vmm-vfio-user = { path = "vmm/vfio-user" }
 vmm-virtio = { path = "vmm/virtio" }

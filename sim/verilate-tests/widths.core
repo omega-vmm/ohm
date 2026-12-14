@@ -1,5 +1,5 @@
 CAPI=2:
-name: pcie:verilate_tests:widths
+name: omega:verilate_tests:widths
 
 filesets:
   rtl:

@@ -2,7 +2,7 @@
 //! also a `Function`, and the tests every chip's server passes.
 
 use crate::backend::{self, BAR0_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ};
-use pcie_host::{BAR0, Function, HOST, HOST_SIZE, IOVA};
+use omega_host::{BAR0, Function, HOST, HOST_SIZE, IOVA};
 use pcie_sim::chip::Chip;
 use pcie_spec::{CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
 use std::fs::{File, OpenOptions};

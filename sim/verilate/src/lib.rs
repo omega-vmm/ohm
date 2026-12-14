@@ -21,7 +21,7 @@ macro_rules! include_model {
 #[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
 pub fn build(cores: &[&str]) {
     if let Err(e) = try_build(cores) {
-        eprintln!("\n\nerror: pcie_verilate: {e}\n\n");
+        eprintln!("\n\nerror: omega_verilate: {e}\n\n");
         std::process::exit(1);
     }
 }

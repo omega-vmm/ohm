@@ -1,5 +1,5 @@
 use log::{Level, debug, info, log_enabled, warn};
-use pcie_host::{Function, MSI_WINDOW, set_msix_entry};
+use omega_host::{Function, MSI_WINDOW, set_msix_entry};
 use pcie_sim::Identity;
 use pcie_sim::chip::Chip;
 use pcie_sim::rc::RootComplex;

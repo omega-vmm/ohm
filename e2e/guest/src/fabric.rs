@@ -16,7 +16,7 @@ use crate::check::{expect, ok, step, until};
 use crate::pci;
 use crate::sys::{attr, link, set_attr};
 use anyhow::{Context, Result, ensure};
-use pcie_e2e_protocol::step::{PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1};
+use omega_e2e_protocol::step::{PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sys/devices/pci0000:00";

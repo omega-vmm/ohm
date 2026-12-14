@@ -1,5 +1,5 @@
 CAPI=2:
-name: pcie:ip:pcie_ep
+name: omega:ip:pcie_ep
 
 filesets:
   rtl:

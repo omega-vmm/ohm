@@ -11,16 +11,16 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 pcie-sim.workspace = true
-pcie-verilate.workspace = true
+omega-verilate.workspace = true
 vfio-user-chip.workspace = true
 
 [dev-dependencies]
 pcie-ep.workspace = true
-pcie-host.workspace = true
+omega-host.workspace = true
 vfio-user-chip = { workspace = true, features = ["testing"] }
 
 [build-dependencies]
-pcie-verilate.workspace = true
+omega-verilate.workspace = true
 
 [lints]
 workspace = true

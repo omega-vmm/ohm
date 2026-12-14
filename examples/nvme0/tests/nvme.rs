@@ -4,7 +4,7 @@ mod driver;
 use driver::*;
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pcie_host::{Function, HOST, PAGE, pattern};
+use omega_host::{Function, HOST, PAGE, pattern};
 use std::os::unix::fs::FileExt;
 use vfio_user_chip::backend::BAR0_REGION;
 use vfio_user_chip::testing::TestServer;
@@ -35,7 +35,7 @@ fn identify_controller() {
     assert_eq!(le16(&id, 0), IDENTITY.vendor_id, "VID");
     assert_eq!(le16(&id, 2), IDENTITY.subsys_vendor_id, "SSVID");
     assert_eq!(text(&id[4..24]), "0001", "SN");
-    assert_eq!(text(&id[24..64]), "pcie nvme0", "MN");
+    assert_eq!(text(&id[24..64]), "omega nvme0", "MN");
     assert_eq!(text(&id[64..72]), "1.0", "FR");
     assert_eq!(id[77], 5, "MDTS");
     assert_eq!(le32(&id, 80), 0x0001_0200, "VER");

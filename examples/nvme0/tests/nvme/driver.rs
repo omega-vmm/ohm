@@ -3,7 +3,7 @@
 
 use nvme0::Nvme0Top;
 use nvme0::regs::*;
-use pcie_host::{BAR0, Function, HOST, HOST_SIZE, PAGE, enable_msix};
+use omega_host::{BAR0, Function, HOST, HOST_SIZE, PAGE, enable_msix};
 use pcie_sim::rc::RootComplex;
 use pcie_sim::testing;
 

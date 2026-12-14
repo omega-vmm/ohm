@@ -1,5 +1,5 @@
 CAPI=2:
-name: pcie:verilate_tests:counter
+name: omega:verilate_tests:counter
 
 filesets:
   rtl:

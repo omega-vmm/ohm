@@ -2,8 +2,8 @@ use crate::backend::{self, Backend};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use log::{info, warn};
+use omega_tap as tap;
 use pcie_sim::chip::Chip;
-use pcie_tap as tap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::FileTypeExt;
@@ -14,7 +14,7 @@ use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
 #[derive(Parser)]
 #[command(
     about = "Serve an RTL PCIe device over vfio-user",
-    version = option_env!("PCIE_VERSION").unwrap_or("dev")
+    version = option_env!("OMEGA_VERSION").unwrap_or("dev")
 )]
 struct Args {
     /// Unix socket to listen on

@@ -1,3 +1,6 @@
 fn main() {
-    pcie_verilate::build(&["pcie:verilate_tests:widths", "pcie:verilate_tests:counter"]);
+    omega_verilate::build(&[
+        "omega:verilate_tests:widths",
+        "omega:verilate_tests:counter",
+    ]);
 }

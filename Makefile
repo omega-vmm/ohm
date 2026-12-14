@@ -11,7 +11,7 @@ YOSYS   := build/oss-cad-suite/bin/yosys
 RDL     := $(CHIP_DIR)/$(CHIP).rdl
 RDL_INC := $(addprefix -I ,$(wildcard ip/*))
 DRIVERS := $(wildcard $(addprefix drivers/,$(file <$(CHIP_DIR)/kernel-modules)))
-TAP     ?= pcie-tap0
+TAP     ?= omega-tap0
 SIM_ARGS := $(if $(shell grep -l eth_rx_valid $(CHIP_DIR)/rtl/$(CHIP)_top.sv),--tap $(TAP))
 OUT     := build/$(CHIP)
 WAVE_VIEWER ?= surfer
@@ -45,13 +45,13 @@ docs: ## HTML register documentation
 	@echo "open $(OUT)/docs/index.html"
 
 lint: fetch-cad venv ## Verilator -Wall (via FuseSoC), rustfmt and clippy
-	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-$(CHIP) --target lint pcie:chip:$(CHIP)
-	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_ep --target lint pcie:ip:pcie_ep
+	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-$(CHIP) --target lint omega:chip:$(CHIP)
+	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_ep --target lint omega:ip:pcie_ep
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 
 synth: fetch-cad ## Synthesize to generic gates; fail on latches or unsynthesizable RTL
-	uv run --quiet tools/synth.py pcie:chip:$(CHIP) --yosys $(YOSYS) \
+	uv run --quiet tools/synth.py omega:chip:$(CHIP) --yosys $(YOSYS) \
 		--build-root build/fusesoc/synth-$(CHIP) --out $(OUT)
 
 test: fetch-cad venv ## RTL, simulator, conformance and VMM tests (no VM)
@@ -64,7 +64,7 @@ sim: fetch-cad venv ## Build the chip's vfio-user device server
 	cargo build --release -p $(CHIP)
 
 vmm: ## Build vmm, vmm-remote and the e2e runner
-	cargo build --release -p pcie-vmm -p pcie-vmm-api -p pcie-e2e
+	cargo build --release -p omega-vmm -p omega-vmm-api -p omega-e2e
 
 run: vmm sim guest ## Boot a guest with the chip and give its shell (examples/boot.sh)
 	examples/boot.sh $(CHIP) $(SIM_ARGS)
@@ -91,7 +91,7 @@ guest: fetch ## The guest image build/guest.cpio, with every chip's drivers and 
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) &&) true
 	tools/mkinitramfs.sh build/guest.cpio
 
-e2e: vmm sim guest ## Boot a guest and run the chip's guest test; Ethernet on TAP=pcie-tap0
+e2e: vmm sim guest ## Boot a guest and run the chip's guest test; Ethernet on TAP=omega-tap0
 	target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
 vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and the VMM's virtio devices
