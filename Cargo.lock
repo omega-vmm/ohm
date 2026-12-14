@@ -209,13 +209,12 @@ dependencies = [
  "anyhow",
  "clap",
  "e2e-protocol",
- "iommufd-bindings",
- "iommufd-ioctls",
  "libc",
  "nvme-spec",
  "pci-host",
  "pci-spec",
  "vfio-bindings",
+ "vfio-cdev",
  "virtio-bindings",
  "virtio-spec",
  "vmm-sys-util",
@@ -450,7 +449,7 @@ dependencies = [
  "vmm-api",
  "vmm-pci",
  "vmm-tlp",
- "vmm-vfio-user",
+ "vmm-vfio",
  "vmm-virtio",
 ]
 
@@ -465,6 +464,15 @@ name = "pci-host"
 version = "0.0.0"
 dependencies = [
  "pci-spec",
+]
+
+[[package]]
+name = "pci-irq"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "pci-spec",
+ "vmm-sys-util",
 ]
 
 [[package]]
@@ -489,6 +497,7 @@ dependencies = [
  "log",
  "pci-spec",
  "serde",
+ "vmm-sys-util",
 ]
 
 [[package]]
@@ -727,6 +736,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "vfio-cdev"
+version = "0.0.0"
+dependencies = [
+ "iommufd-bindings",
+ "iommufd-ioctls",
+ "libc",
+ "pci-spec",
+ "vfio-bindings",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "vfio-server"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "env_logger",
+ "log",
+ "pci-irq",
+ "pci-spec",
+ "pcie-link",
+ "vfio-bindings",
+ "vfio-cdev",
+ "vfio_user",
+]
+
+[[package]]
 name = "vfio_user"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -841,6 +878,7 @@ dependencies = [
  "anyhow",
  "libc",
  "log",
+ "pci-irq",
  "pci-spec",
  "vm-memory",
  "vmm-api",
@@ -871,13 +909,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "vmm-vfio-user"
+name = "vmm-vfio"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "log",
+ "pci-irq",
  "pci-spec",
  "vfio-bindings",
+ "vfio-cdev",
  "vfio_user",
  "vm-memory",
  "vmm-api",
@@ -893,6 +933,7 @@ dependencies = [
  "libc",
  "log",
  "pci-host",
+ "pci-irq",
  "pci-spec",
  "tap",
  "virtio-bindings",

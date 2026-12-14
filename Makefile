@@ -99,6 +99,15 @@ vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and t
 	target/release/e2e fabric
 	target/release/e2e virtio
 
+nvidia: fetch ## NVIDIA's driver for the guest, build/nvidia.cpio, to load after the guest image
+	tools/fetch.sh nvidia
+	tools/mknvidia.sh build/nvidia.cpio
+
+vfio-e2e: vmm guest nvidia ## Test the host GPU at DEVICE, bound by tools/vfio-bind.sh, through NVIDIA's driver
+	$(if $(DEVICE),,$(error DEVICE=DOMAIN:BUS:DEVICE.FUNCTION is required))
+	cargo build --release -p vfio-server
+	target/release/e2e vfio $(DEVICE)
+
 dist: fetch-cad venv ## Static release binary build/dist/omega-<chip>-x86_64-linux (needs Docker)
 	tools/dist/build.sh $(CHIP)
 
@@ -123,4 +132,4 @@ distclean: clean ## Also remove build/ and .venv; keeps the download cache
 	rm -rf build .venv
 
 .PHONY: help regs check-regs docs lint synth test all sim vmm run vmm-e2e wave fetch fetch-cad driver \
-	compile-commands guest venv e2e dist dist-e2e check check-all dist-e2e-all clean distclean
+	compile-commands guest venv e2e nvidia vfio-e2e dist dist-e2e check check-all dist-e2e-all clean distclean

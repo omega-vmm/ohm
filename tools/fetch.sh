@@ -67,9 +67,27 @@ fetch_cad() {
     ln -sfn ../oss-cad-suite/bin/verilator "$bin/verilator"
 }
 
+# NVIDIA's driver, unpacked without running its installer, and glibc for
+# nvidia-smi.
+fetch_nvidia() {
+    local run libc6 dir=$top/build/nvidia/dist stamp="$NVIDIA_SHA256 $LIBC6_SHA256"
+    run=$(fetch "$NVIDIA_URL" "$NVIDIA_SHA256")
+    libc6=$(fetch "$LIBC6_URL" "$LIBC6_SHA256")
+    if [[ $(cat "$dir/.unpacked" 2>/dev/null) != "$stamp" ]]; then
+        echo "unpack NVIDIA $NVIDIA_VERSION" >&2
+        rm -rf "$dir"
+        mkdir -p "$dir/libc6"
+        local skip
+        skip=$(sed -n 's/^skip=\([0-9]*\)$/\1/p;4q' "$run")
+        tail -n +"$skip" "$run" | zstd -dc | tar -x -C "$dir"
+        dpkg-deb -x "$libc6" "$dir/libc6"
+        echo "$stamp" > "$dir/.unpacked"
+    fi
+}
+
 for group in "${@:-vm}"; do
     case $group in
-        vm|cad) "fetch_$group" ;;
-        *) echo "fetch: unknown group $group (vm, cad)" >&2; exit 1 ;;
+        vm|cad|nvidia) "fetch_$group" ;;
+        *) echo "fetch: unknown group $group (vm, cad, nvidia)" >&2; exit 1 ;;
     esac
 done

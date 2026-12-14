@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "sim/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*", "vmm/*", "e2e/*"]
+members = ["crates/*", "sim/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*"]
 
 [workspace.package]
 edition = "2024"
@@ -14,21 +14,25 @@ e2e-protocol = { path = "e2e/protocol" }
 pcie-ep = { path = "ip/pcie_ep" }
 pcie-link = { path = "crates/pcie-link" }
 pci-host = { path = "crates/pci-host" }
+pci-irq = { path = "crates/pci-irq" }
+vfio-cdev = { path = "crates/vfio-cdev" }
 pcie-sim = { path = "sim/pcie-sim" }
 tap = { path = "crates/tap" }
 verilate = { path = "sim/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
 virtio-spec = { path = "crates/virtio-spec" }
-chip-server = { path = "sim/chip-server" }
+chip-server = { path = "servers/chip-server" }
 vmm-api = { path = "vmm/api" }
 vmm-pci = { path = "vmm/pci" }
 vmm-tlp = { path = "vmm/tlp" }
-vmm-vfio-user = { path = "vmm/vfio-user" }
+vmm-vfio = { path = "vmm/vfio" }
 vmm-virtio = { path = "vmm/virtio" }
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
+iommufd-bindings = "0.2.0"
+iommufd-ioctls = "0.5.0"
 libc = "0.2.191"
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
