@@ -57,13 +57,13 @@ synth: fetch-cad ## Synthesize to generic gates; fail on latches or unsynthesiza
 test: fetch-cad venv ## RTL, simulator, conformance and VMM tests (no VM)
 	cargo test
 
-all: fetch-cad venv guest ## Build omega-vmm, vmm-remote, the e2e runner, every chip's server and the guest image
+all: fetch-cad venv guest ## Build omega-vmm, omega-remote, the e2e runner, every chip's server and the guest image
 	cargo build --release
 
 sim: fetch-cad venv ## Build the chip's vfio-user device server
 	cargo build --release -p $(CHIP)
 
-vmm: ## Build omega-vmm, vmm-remote and the e2e runner
+vmm: ## Build omega-vmm, omega-remote and the e2e runner
 	cargo build --release -p omega-vmm -p vmm-api -p e2e-runner
 
 run: vmm sim guest ## Boot a guest with the chip and give its shell (examples/boot.sh)
