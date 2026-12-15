@@ -982,6 +982,7 @@ dependencies = [
  "log",
  "pci-irq",
  "pci-spec",
+ "pcie-link",
  "vm-memory",
  "vmm-pci",
 ]
