@@ -9,14 +9,15 @@
 //!
 //! At each step the host hot-plugs or unplugs, and this waits to see it: a
 //! chip into sw0.1, then into rp1 a switch with a chip in sw1.0, then
-//! another chip into sw1.1.
+//! another chip into sw1.1, whose server it then kills: a surprise
+//! removal.
 
 use crate::accel::scratch;
 use crate::check::{expect, ok, step, until};
 use crate::pci;
 use crate::sys::{attr, link, set_attr};
 use anyhow::{Context, Result, ensure};
-use e2e_protocol::step::{PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1};
+use e2e_protocol::step::{KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sys/devices/pci0000:00";
@@ -68,7 +69,12 @@ pub(crate) fn run() -> Result<()> {
     scratch(&below(&downstream(&up1, 0)?)?, "0x55555555")?;
     step(PLUG_SW1_1);
     has_accels(3)?;
-    scratch(&below(&downstream(&up1, 1)?)?, "0x66666666")?;
+    let sw1_1 = downstream(&up1, 1)?;
+    scratch(&below(&sw1_1)?, "0x66666666")?;
+    step(KILL_SW1_1);
+    has_accels(2)?;
+    until("sw1.1 to empty", || pci::functions(&sw1_1).is_empty())?;
+    ok("surprise removal from sw1.1");
     step(UNPLUG_RP1);
     has_accels(1)?;
     until("the switch to go", || !up1.exists())?;
