@@ -238,6 +238,7 @@ dependencies = [
  "anyhow",
  "clap",
  "e2e-protocol",
+ "pci-host",
 ]
 
 [[package]]
@@ -977,6 +978,7 @@ dependencies = [
  "pci-host",
  "pci-irq",
  "pci-spec",
+ "pcie-link",
  "tap",
  "virtio-bindings",
  "virtio-pci",
