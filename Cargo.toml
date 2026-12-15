@@ -27,6 +27,7 @@ vmm-pci = { path = "vmm/pci" }
 vmm-pcie-link = { path = "vmm/pcie-link" }
 vmm-vfio = { path = "vmm/vfio" }
 vmm-virtio = { path = "vmm/virtio" }
+vmm-vtd = { path = "vmm/vtd" }
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }

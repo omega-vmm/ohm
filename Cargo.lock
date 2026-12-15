@@ -462,6 +462,7 @@ dependencies = [
  "vmm-sys-util",
  "vmm-vfio",
  "vmm-virtio",
+ "vmm-vtd",
 ]
 
 [[package]]
@@ -971,6 +972,17 @@ dependencies = [
  "vmm-api",
  "vmm-pci",
  "vmm-sys-util",
+]
+
+[[package]]
+name = "vmm-vtd"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "pci-irq",
+ "pci-spec",
+ "vm-memory",
+ "vmm-pci",
 ]
 
 [[package]]
