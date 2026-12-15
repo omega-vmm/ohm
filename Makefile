@@ -94,9 +94,10 @@ guest: fetch ## The guest image build/guest.cpio, with every chip's drivers and 
 e2e: vmm sim guest ## Boot a guest and run the chip's guest test; Ethernet on TAP=omega-tap0
 	target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
-vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, and the VMM's virtio devices
+vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, CPU topology and NUMA, and the VMM's virtio devices
 	cargo build --release -p accel0
 	target/release/e2e fabric
+	target/release/e2e topology
 	target/release/e2e virtio
 
 nvidia: fetch ## NVIDIA's driver for the guest, build/nvidia.cpio, to load after the guest image
