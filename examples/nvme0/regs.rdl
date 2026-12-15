@@ -12,6 +12,7 @@ addrmap nvme0_regs {
     pci_msix_offset      = 0x2000;
     pci_total_vfs        = 2;
     pci_vf_device_id     = 0x0e11;
+    pci_ats              = true;
 
     default regwidth = 32;
     default accesswidth = 32;
