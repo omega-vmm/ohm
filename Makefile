@@ -106,7 +106,6 @@ nvidia: fetch ## NVIDIA's driver for the guest, build/nvidia.cpio, to load after
 
 vfio-e2e: vmm guest nvidia ## Test the host GPU at DEVICE, bound by tools/vfio-bind.sh, through NVIDIA's driver
 	$(if $(DEVICE),,$(error DEVICE=DOMAIN:BUS:DEVICE.FUNCTION is required))
-	cargo build --release -p vfio-server
 	target/release/e2e vfio $(DEVICE)
 
 dist: fetch-cad venv ## Static release binary build/dist/omega-<chip>-x86_64-linux (needs Docker)

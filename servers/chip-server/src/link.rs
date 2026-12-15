@@ -80,12 +80,9 @@ impl<C: Chip> Server<C> {
                     self.ep.reset();
                     Message::Reset.write(&mut self.link)?;
                 }
-                Some(Event::Message(Message::Unmap(u))) => {
-                    Message::Unmap(u).write(&mut self.link)?;
-                }
                 Some(Event::Frame(frame)) => self.ep.eth.push(frame),
                 Some(Event::Closed) => return Ok(()),
-                Some(Event::Message(Message::Map(_))) | None => {}
+                None => {}
             }
             if self.ep.busy() {
                 self.cycle()?;

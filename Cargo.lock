@@ -508,7 +508,6 @@ dependencies = [
  "log",
  "pci-spec",
  "serde",
- "vmm-sys-util",
 ]
 
 [[package]]
@@ -776,22 +775,6 @@ dependencies = [
  "vfio-bindings",
  "vm-memory",
  "vmm-sys-util",
-]
-
-[[package]]
-name = "vfio-server"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "env_logger",
- "log",
- "pci-irq",
- "pci-spec",
- "pcie-link",
- "vfio-bindings",
- "vfio-function",
- "vfio_user",
 ]
 
 [[package]]
