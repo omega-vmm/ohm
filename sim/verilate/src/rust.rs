@@ -54,7 +54,7 @@ pub(crate) fn model(top: &str, ports: &[Port]) -> String {
     let mut init = String::new();
     for p in ports {
         writeln!(fields, "    pub {}: {},", p.rust_name(), p.rust_type()).unwrap();
-        writeln!(init, "            {}: {},", p.rust_name(), p.rust_zero()).unwrap();
+        write!(init, "{}: {}, ", p.rust_name(), p.rust_zero()).unwrap();
     }
     let (tick_decl, tick) = if has_clock(ports) {
         (
@@ -113,7 +113,8 @@ impl {ty} {{
             {top}_ffi::{top}_new(path.as_ref().map_or(::std::ptr::null(), |p| p.as_ptr()), count, ptrs.as_ptr())
         }};
         let mut model = Self {{
-{init}            raw: ::std::ptr::NonNull::new(raw).expect("cannot open the trace file"),
+            {init}
+            raw: ::std::ptr::NonNull::new(raw).expect("cannot open the trace file"),
         }};
         model.eval();
         model

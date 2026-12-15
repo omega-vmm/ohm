@@ -4,10 +4,11 @@ name: omega:ip:virtio_pci
 filesets:
   rtl:
     depend:
-      - omega:ip:pcie_ep
+      - omega:ip:axi
       - omega:ip:spram
     files:
       - rtl/virtio_pkg.sv
+      - rtl/virtio_caps.sv
       - rtl/virtio_common.sv
       - rtl/virtio_vq.sv
       - rtl/virtio_pci.sv

@@ -4,6 +4,8 @@ package nvme0_pkg;
   localparam int NS_BLOCKS = 2048;  // of 512 bytes, in each controller's namespace
   localparam int MDTS      = 5;     // largest transfer: 2^5 pages
 
+  typedef logic [2:0] fn_t;
+
   localparam int QW       = $clog2(NQ);
   localparam int NS_WORDS = NS_BLOCKS * 128;
 
@@ -63,5 +65,9 @@ package nvme0_pkg;
   localparam logic [10:0] SC_SEC_STATE     = {3'd1, 8'h20};
   localparam logic [10:0] SC_NUM_RES       = {3'd1, 8'h21};
   localparam logic [10:0] SC_RES_ID        = {3'd1, 8'h22};
+
+  function automatic logic [31:0] bswap32(input logic [31:0] x);
+    return {x[7:0], x[15:8], x[23:16], x[31:24]};
+  endfunction
 
 endpackage

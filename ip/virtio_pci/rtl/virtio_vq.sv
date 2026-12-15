@@ -36,22 +36,34 @@ module virtio_vq
     output logic          needs_reset,
     output logic          isr_queue,
 
-    output logic          rq_valid,
-    input  logic          rq_ready,
-    output logic          rq_we,
-    output logic [63:2]   rq_addr,
-    output logic [5:0]    rq_len,
-    output logic [3:0]    rq_first_be,
-    output logic [3:0]    rq_last_be,
-    output logic          wd_valid,
-    input  logic          wd_ready,
-    output logic [31:0]   wd_data,
-    input  logic          rd_valid,
-    input  logic          rd_last,
-    input  logic          rd_err,
-    input  logic [31:0]   rd_data,
-    output logic          msix_req,
-    output logic [4:0]    msix_vector,
+    output logic          m_axi_awvalid,
+    input  logic          m_axi_awready,
+    output logic [63:0]   m_axi_awaddr,
+    output logic [7:0]    m_axi_awlen,
+    output logic [2:0]    m_axi_awsize,
+    output logic [1:0]    m_axi_awburst,
+    output logic          m_axi_wvalid,
+    input  logic          m_axi_wready,
+    output logic [31:0]   m_axi_wdata,
+    output logic [3:0]    m_axi_wstrb,
+    output logic          m_axi_wlast,
+    input  logic          m_axi_bvalid,
+    output logic          m_axi_bready,
+    output logic          m_axi_arvalid,
+    input  logic          m_axi_arready,
+    output logic [63:0]   m_axi_araddr,
+    output logic [7:0]    m_axi_arlen,
+    output logic [2:0]    m_axi_arsize,
+    output logic [1:0]    m_axi_arburst,
+    input  logic          m_axi_rvalid,
+    output logic          m_axi_rready,
+    input  logic [31:0]   m_axi_rdata,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]    m_axi_rresp,  // SLVERR or DECERR
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic          m_axi_rlast,
+    output logic          irq_valid,
+    output logic [4:0]    irq_vector,
 
     input  logic [NQ-1:0] want,
     output logic          chain,
@@ -78,6 +90,15 @@ module virtio_vq
 
   localparam int QW = NQ > 1 ? $clog2(NQ) : 1;
   localparam int CW = $clog2(QSIZE);
+
+  // The ring and buffer accesses, a request of rq_len DWs at a time, each
+  // a burst on m_axi_*: a write's data on wd_*, a read's on rd_*, rd_err
+  // with rd_last ending a failed read.
+  logic        rq_valid, rq_ready, rq_we, wd_valid, wd_ready, rd_valid, rd_last, rd_err;
+  logic [63:2] rq_addr;
+  logic [5:0]  rq_len;
+  logic [3:0]  rq_first_be, rq_last_be;
+  logic [31:0] wd_data, rd_data;
 
   typedef enum logic [3:0] {
     S_IDLE,
@@ -336,8 +357,8 @@ module virtio_vq
 
   assign needs_reset = fail;
   assign isr_queue   = done && !no_irq;
-  assign msix_req    = (fail && config_vector != NO_VECTOR) || (isr_queue && vector != NO_VECTOR);
-  assign msix_vector = fail ? config_vector[4:0] : vector[4:0];
+  assign irq_valid   = (fail && config_vector != NO_VECTOR) || (isr_queue && vector != NO_VECTOR);
+  assign irq_vector  = fail ? config_vector[4:0] : vector[4:0];
 
   assign chain       = state_q inside {S_READY, S_LOAD, S_SEEK, S_REQ, S_RD, S_WR, S_FLUSH};
   assign chain_queue = 16'(cq_q);
@@ -348,8 +369,70 @@ module virtio_vq
   assign op_done     = op_err || state_q == S_FLUSH ||
                        (wd_take && chunk_end && op_end);
 
+  // A request is taken once the last one's address is and the last write's
+  // response is back, so the used ring and interrupts follow the data they
+  // signal. A failed read ends at RLAST, its beats after the error unseen.
+  logic       a_q, a_we_q, b_q, r_err_q, w_head_q;
+  logic [5:0] a_len_q, w_left_q;
+  logic [3:0] w_first_q, w_last_q;
+
+  assign rq_ready = !a_q && !b_q;
+
+  assign m_axi_awvalid = a_q && a_we_q;
+  assign m_axi_arvalid = a_q && !a_we_q;
+  assign m_axi_awlen   = 8'(a_len_q) - 8'd1;
+  assign m_axi_arlen   = m_axi_awlen;
+  assign m_axi_awsize  = 3'd2;
+  assign m_axi_arsize  = 3'd2;
+  assign m_axi_awburst = 2'b01;
+  assign m_axi_arburst = 2'b01;
+
+  assign wd_ready     = m_axi_wready;
+  assign m_axi_wvalid = wd_valid;
+  assign m_axi_wdata  = wd_data;
+  assign m_axi_wlast  = w_left_q == 6'd1;
+  assign m_axi_wstrb  = w_head_q ? w_first_q : m_axi_wlast ? w_last_q : 4'hf;
+  assign m_axi_bready = 1'b1;
+
+  assign m_axi_rready = 1'b1;
+  assign rd_err       = m_axi_rresp[1] || r_err_q;
+  assign rd_valid     = m_axi_rvalid && (m_axi_rlast || !rd_err);
+  assign rd_last      = m_axi_rlast;
+  assign rd_data      = m_axi_rdata;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      a_q     <= 1'b0;
+      b_q     <= 1'b0;
+      r_err_q <= 1'b0;
+    end else begin
+      if (m_axi_awvalid && m_axi_awready) begin
+        a_q <= 1'b0;
+        b_q <= 1'b1;
+      end
+      if (m_axi_arvalid && m_axi_arready) a_q <= 1'b0;
+      if (m_axi_bvalid) b_q <= 1'b0;
+      if (rq_take) begin
+        a_q          <= 1'b1;
+        a_we_q       <= rq_we;
+        a_len_q      <= rq_len;
+        m_axi_awaddr <= {rq_addr, 2'b00};
+        m_axi_araddr <= {rq_addr, 2'b00};
+        w_left_q     <= rq_len;
+        w_head_q     <= 1'b1;
+        w_first_q    <= rq_first_be;
+        w_last_q     <= rq_last_be;
+      end
+      if (m_axi_wvalid && m_axi_wready) begin
+        w_left_q <= w_left_q - 6'd1;
+        w_head_q <= 1'b0;
+      end
+      if (m_axi_rvalid) r_err_q <= rd_err && !m_axi_rlast;
+    end
+  end
+
   assign idle = state_q == S_IDLE;
-  assign busy = !idle || notified_q || kicked != '0 || waiting != '0;
+  assign busy = !idle || notified_q || kicked != '0 || waiting != '0 || a_q || b_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

@@ -1,12 +1,12 @@
-use crate::{
+use crate::chip::Chip;
+use crate::config::{
     ARI_CAP, ATS_CAP, ATS_SRIOV_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
+use crate::rc::{EP_BDF, RootComplex};
 use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
-use pcie_sim::chip::Chip;
-use pcie_sim::rc::{EP_BDF, RootComplex};
 
 fn rc<C: Chip>() -> RootComplex<C> {
     RootComplex::new(C::new(None, &[]))

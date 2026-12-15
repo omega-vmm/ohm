@@ -12,7 +12,7 @@ RDL     := $(CHIP_DIR)/$(CHIP).rdl
 RDL_INC := $(addprefix -I ,$(wildcard ip/*))
 DRIVERS := $(wildcard $(addprefix drivers/,$(file <$(CHIP_DIR)/kernel-modules)))
 TAP     ?= omega-tap0
-SIM_ARGS := $(if $(shell grep -l eth_rx_valid $(CHIP_DIR)/rtl/$(CHIP)_top.sv),--tap $(TAP))
+SIM_ARGS := $(if $(shell grep -l eth_rx_valid $(CHIP_DIR)/rtl/$(CHIP).sv),--tap $(TAP))
 OUT     := build/$(CHIP)
 WAVE_VIEWER ?= surfer
 export OBJCACHE ?= $(shell command -v ccache)
@@ -27,7 +27,7 @@ help: ## List targets
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
 regs: ## Regenerate register RTL, C headers and Rust constants from SystemRDL
-	uv run peakrdl regblock $(RDL_INC) $(RDL) --cpuif passthrough -o $(CHIP_DIR)/rtl/gen
+	uv run peakrdl regblock $(RDL_INC) $(RDL) --cpuif axi4-lite-flat -o $(CHIP_DIR)/rtl/gen
 	$(foreach d,$(DRIVERS),uv run peakrdl c-header $(RDL_INC) --linux-kernel $(RDL) -o $(d)/gen/$(CHIP)_regs.h &&) true
 	uv run tools/rdlgen.py $(RDL_INC) $(RDL) \
 		--rust $(CHIP_DIR)/src/regs.rs \
@@ -46,7 +46,7 @@ docs: ## HTML register documentation
 
 lint: fetch-cad venv ## Verilator -Wall (via FuseSoC), rustfmt and clippy
 	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-$(CHIP) --target lint omega:chip:$(CHIP)
-	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_ep --target lint omega:ip:pcie_ep
+	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_axi_bridge --target lint omega:ip:pcie_axi_bridge
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings
 

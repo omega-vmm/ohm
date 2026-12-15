@@ -1,7 +1,7 @@
 // The Address Translation Cache (PCI Express Base 6.0, chapter 10) of every
 // function whose ATS Enable is set: ENTRIES translations, each tagged with
-// its function, that app requests on up_* take on their way to pcie_rq on
-// dn_*. A miss sends a Translation Request for the page, then holds the
+// its function, that requests on up_* take on their way to dn_*, a page at
+// a time. A miss sends a Translation Request for the page, then holds the
 // request until the Translation Completion, on tc_*. A request goes
 // untranslated if its function's ATS is off or its Bus Master Enable clear,
 // or the translation it gets is unusable: none, Untranslated Access Only, or
@@ -11,18 +11,20 @@
 // An Invalidate Request, on inv_*, drops the overlapping translations at
 // once, and any outstanding Translation Request of its function, whose
 // result then goes unused. Each function gathers the ITags it has to
-// complete into one Invalidate Completion, sent once any read before it
-// has completed; meanwhile the app's requests wait, so none uses a
+// complete into one Invalidate Completion, sent once no request that took
+// a translation is in flight; meanwhile new requests wait, so none uses a
 // translation that was dropped. Invalidate Requests are taken every cycle,
 // so there is no need for invalidate flow control.
+//
+// hd_* asks for a Translation Request for hd_page, or with hd_inv an
+// Invalidate Completion of hd_itags to hd_ta, from function hd_fn.
 module pcie_atc
-  import pcie_ep_pkg::*;
+  import pcie_axis_pkg::*;
 #(
     parameter int ENTRIES = 4
 ) (
     input  logic        clk,
     input  logic        rst_n,
-    input  logic [7:0]         bus,
     input  logic [MAX_FNS-1:0] ats_en,
     input  logic [MAX_FNS-1:0] bus_master,
 
@@ -37,15 +39,16 @@ module pcie_atc
     output logic [63:2] dn_addr,
     output logic        dn_translated,
 
-    output logic             hd_valid,
-    input  logic             hd_ready,
-    output logic [3:0][31:0] hd,
-    output logic [1:0]       hd_last,
+    output logic         hd_valid,
+    input  logic         hd_ready,
+    output logic         hd_inv,
+    output fn_t          hd_fn,
+    output logic [63:12] hd_page,
+    output logic [15:0]  hd_ta,
+    output logic [31:0]  hd_itags,
 
-    // The Translation Completion of the outstanding Translation Request,
-    // from tr_fn with TAG_TRANSLATION: its status and its entry.
-    output logic        tr_pending,
-    output fn_t         tr_fn,
+    // The Translation Completion of the outstanding Translation Request:
+    // its status and its entry.
     input  logic        tc_valid,
     input  logic [2:0]  tc_status,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -60,7 +63,7 @@ module pcie_atc
     input  logic [63:0] inv_range,
     /* verilator lint_on UNUSEDSIGNAL */
 
-    input  logic        rd_pending,
+    input  logic        in_flight,
     output logic        busy
 );
 
@@ -123,44 +126,23 @@ module pcie_atc
   assign dn_addr       = dn_translated ? {xlat, up_addr[11:2]} : up_addr;
 
   // The lowest function with ITags to complete sends an Invalidate
-  // Completion, once the read before it is in.
+  // Completion, once no request that took a translation is in flight.
   fn_t inv_fn_sent;
   logic complete;
   always_comb begin
     inv_fn_sent = '0;
     for (int i = MAX_FNS - 1; i >= 0; i--) if (itags_q[i] != '0) inv_fn_sent = fn_t'(i);
   end
-  assign complete = invalidating && !rd_pending;
+  assign complete = invalidating && !in_flight;
 
-  logic is64;
-  assign is64 = tr_page_q[51:20] != '0;
-
-  always_comb begin
-    hd_valid = 1'b0;
-    hd       = '0;
-    hd_last  = 2'd3;
-    if (complete) begin
-      hd_valid = 1'b1;
-      hd[0] = {FMT_4DW_NODATA, TYPE_MSG_ID, 24'h0};
-      hd[1] = {bus, 5'h0, inv_fn_sent, 8'h00, MSG_INVALIDATE_COMPLETION};
-      hd[2] = {ta_q, 13'h0, 3'd1};  // one Invalidate Completion
-      hd[3] = itags_q[inv_fn_sent];
-    end else if (tr_q == T_SEND) begin
-      // Translation Request for one page: Page Aligned Request, and for
-      // writing too.
-      hd_valid = bus_master[tr_fn_q];
-      hd[0] = {is64 ? FMT_4DW_NODATA : FMT_3DW_NODATA, TYPE_MEM, 12'h0,
-               AT_TRANSLATION_REQUEST, 10'd2};
-      hd[1] = {bus, 5'h0, tr_fn_q, TAG_TRANSLATION, 8'hff};
-      hd[2] = is64 ? tr_page_q[51:20] : {tr_page_q[19:0], 12'h0};
-      hd[3] = {tr_page_q[19:0], 12'h0};
-      hd_last = is64 ? 2'd3 : 2'd2;
-    end
-  end
-
-  assign tr_pending = tr_q == T_WAIT;
-  assign tr_fn      = tr_fn_q;
-  assign busy       = tr_q != T_IDLE || invalidating;
+  // A Translation Request is for one page, and for writing too.
+  assign hd_valid = complete || (tr_q == T_SEND && bus_master[tr_fn_q]);
+  assign hd_inv   = complete;
+  assign hd_fn    = complete ? inv_fn_sent : tr_fn_q;
+  assign hd_page  = tr_page_q;
+  assign hd_ta    = ta_q;
+  assign hd_itags = itags_q[inv_fn_sent];
+  assign busy     = tr_q != T_IDLE || invalidating;
 
   logic cache;
   assign cache = tc_valid && tc_status == CPL_SC && !stale_q && ats_en[tr_fn_q] &&

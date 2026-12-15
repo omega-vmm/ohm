@@ -1,32 +1,27 @@
 CAPI=2:
-name: omega:ip:pcie_ep
+name: omega:ip:pcie_axi_bridge
 
 filesets:
   rtl:
     files:
-      - rtl/pcie_ep_pkg.sv
-      - rtl/pcie_cfg_space.sv
-      - rtl/pcie_msix.sv
-      - rtl/pcie_rq.sv
+      - rtl/pcie_axis_pkg.sv
       - rtl/pcie_atc.sv
-      - rtl/pcie_ep.sv
+      - rtl/pcie_axi_completer.sv
+      - rtl/pcie_axi_requester.sv
+      - rtl/pcie_axi_bridge.sv
     file_type: systemVerilogSource
 
-  waivers:
-    files: [regblock.vlt]
-    file_type: vlt
-
   tb:
-    files: [tb/pcie_ep_tb.sv]
+    files: [tb/pcie_axi_bridge_tb.sv]
     file_type: systemVerilogSource
 
 targets:
   default:
-    filesets: [waivers, rtl]
+    filesets: [rtl]
 
   lint:
     filesets: [rtl, tb]
-    toplevel: pcie_ep_tb
+    toplevel: pcie_axi_bridge_tb
     flow: lint
     flow_options:
       tool: verilator
@@ -34,7 +29,7 @@ targets:
 
   sim:
     filesets: [rtl, tb]
-    toplevel: pcie_ep_tb
+    toplevel: pcie_axi_bridge_tb
     flow: sim
     flow_options:
       tool: verilator

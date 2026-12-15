@@ -3,6 +3,9 @@
 // and posts each completion followed by its queue's MSI-X vector. Queue g
 // of the flat arrays is queue g % NQ of controller g / NQ.
 //
+// Its DMA is an AXI4 master, the function in AxUSER, one burst at a time:
+// a write is done at its response, so an interrupt follows the completion.
+//
 // Admin: Identify (controller, the controller's namespace, active namespace
 // list, and to the primary its capabilities and secondary controller list),
 // Create and Delete I/O SQ and CQ, Set and Get Features (Number of Queues),
@@ -45,22 +48,41 @@ module nvme0_ctrl
     output logic [NC-1:0]    ctl_rst,
     output logic [15:0]      vectors[NC],
 
-    // The function whose DMA requests and vector these are.
-    output pcie_ep_pkg::fn_t fn,
-    output logic          rq_valid,
-    input  logic          rq_ready,
-    output logic          rq_we,
-    output logic [63:2]   rq_addr,
-    output logic [5:0]    rq_len,
-    output logic          wd_valid,
-    input  logic          wd_ready,
-    output logic [31:0]   wd_data,
-    input  logic          rd_valid,
-    input  logic          rd_last,
-    input  logic          rd_err,
-    input  logic [31:0]   rd_data,
-    output logic          msix_req,
-    output logic [4:0]    msix_vector,
+    output logic             m_axi_awvalid,
+    input  logic             m_axi_awready,
+    output logic [63:0]      m_axi_awaddr,
+    output logic [7:0]       m_axi_awlen,
+    output logic [2:0]       m_axi_awsize,
+    output logic [1:0]       m_axi_awburst,
+    output fn_t              m_axi_awuser,
+    output logic             m_axi_wvalid,
+    input  logic             m_axi_wready,
+    output logic [31:0]      m_axi_wdata,
+    output logic [3:0]       m_axi_wstrb,
+    output logic             m_axi_wlast,
+    input  logic             m_axi_bvalid,
+    output logic             m_axi_bready,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]       m_axi_bresp,  // a write is posted
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic             m_axi_arvalid,
+    input  logic             m_axi_arready,
+    output logic [63:0]      m_axi_araddr,
+    output logic [7:0]       m_axi_arlen,
+    output logic [2:0]       m_axi_arsize,
+    output logic [1:0]       m_axi_arburst,
+    output fn_t              m_axi_aruser,
+    input  logic             m_axi_rvalid,
+    output logic             m_axi_rready,
+    input  logic [31:0]      m_axi_rdata,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]       m_axi_rresp,  // OKAY or SLVERR
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic             m_axi_rlast,
+
+    output logic             irq_valid,
+    output fn_t              irq_fn,
+    output logic [4:0]       irq_vector,
 
     output logic             ram_we,
     output logic             ram_re,
@@ -143,6 +165,11 @@ module nvme0_ctrl
   logic [63:3]      list_q;
   logic [5:0]       chunk_q, fetched_q, sent_q;
   logic             ram_v_q;
+
+  // The burst: its address until the slave takes it, and whether a read
+  // has failed.
+  logic             ax_q, we_q, rerr_q;
+  logic [63:2]      ax_addr_q;
   logic [31:2]      entry_lo_q;
 
   logic [NT-1:0] has_cmd;
@@ -338,7 +365,11 @@ module nvme0_ctrl
   logic [GW-1:0] cq;
   logic [15:0]   cq_next;
   logic          cq_full;
-  logic          rq_take, wd_take, chunk_done, fetch;
+  logic          rq_valid, rq_we, wd_valid, wd_take, rd_valid, rd_last, rd_err, b_take;
+  logic          chunk_done, fetch;
+  logic [63:2]   rq_addr;
+  logic [5:0]    rq_len;
+  logic [31:0]   wd_data, rd_data;
 
   always_comb begin
     chunk_bytes = 18'd128;
@@ -348,6 +379,11 @@ module nvme0_ctrl
 
   assign en          = cc_en[ctl];
   assign entry       = {rd_data, entry_lo_q};
+  assign rd_valid    = m_axi_rvalid;
+  assign rd_last     = m_axi_rlast;
+  assign rd_err      = rerr_q || m_axi_rresp[1];
+  assign rd_data     = m_axi_rdata;
+  assign b_take      = m_axi_bvalid;
   assign cq          = {ctl, sq_cq_q[cur_q]};
   assign cq_next     = wrap_inc(cq_tail_q[cq], cq_size_q[cq]);
   assign cq_full     = cq_next == cq_head[cq];
@@ -386,10 +422,10 @@ module nvme0_ctrl
     wd_valid = 1'b0;
     wd_data  = '0;
     if (state_q == C_XFER_DATA && to_host_q) begin
-      wd_valid = from_ram_q ? ram_v_q : 1'b1;
+      wd_valid = from_ram_q ? ram_v_q : sent_q != chunk_q;
       wd_data  = from_ram_q ? ram_rdata : ident_data;
     end else if (state_q == C_CQE_DATA) begin
-      wd_valid = 1'b1;
+      wd_valid = sent_q != chunk_q;
       case (sent_q[1:0])
         2'd0: wd_data = result_q;
         2'd1: wd_data = '0;
@@ -399,22 +435,39 @@ module nvme0_ctrl
     end
   end
 
-  assign rq_take    = rq_valid && rq_ready;
-  assign wd_take    = wd_valid && wd_ready;
+  assign wd_take    = wd_valid && m_axi_wready;
   assign fetch      = state_q == C_XFER_DATA && to_host_q && from_ram_q &&
-                      fetched_q != chunk_q && (!ram_v_q || wd_ready);
-  assign chunk_done = state_q == C_XFER_DATA &&
-                      (to_host_q ? wd_take && sent_q + 6'd1 == chunk_q : rd_valid && rd_last);
+                      fetched_q != chunk_q && (!ram_v_q || m_axi_wready);
+  assign chunk_done = state_q == C_XFER_DATA && (to_host_q ? b_take : rd_valid && rd_last);
 
   assign ram_re    = fetch;
   assign ram_we    = state_q == C_XFER_DATA && !to_host_q && rd_valid && !rd_err;
   assign ram_addr  = ram_ptr_q;
   assign ram_wdata = rd_data;
 
-  assign msix_req    = state_q == C_CQE_DATA && wd_take && sent_q == 6'd3 && cq_ien_q[cq];
-  assign msix_vector = cq_iv_q[cq];
+  assign m_axi_awvalid = ax_q && we_q;
+  assign m_axi_arvalid = ax_q && !we_q;
+  assign m_axi_awaddr  = {ax_addr_q, 2'b00};
+  assign m_axi_araddr  = {ax_addr_q, 2'b00};
+  assign m_axi_awlen   = 8'(chunk_q - 6'd1);
+  assign m_axi_arlen   = 8'(chunk_q - 6'd1);
+  assign m_axi_awsize  = 3'd2;
+  assign m_axi_arsize  = 3'd2;
+  assign m_axi_awburst = 2'b01;
+  assign m_axi_arburst = 2'b01;
+  assign m_axi_awuser  = fn_t'(ctl);
+  assign m_axi_aruser  = fn_t'(ctl);
+  assign m_axi_wvalid  = wd_valid;
+  assign m_axi_wdata   = wd_data;
+  assign m_axi_wstrb   = 4'hf;
+  assign m_axi_wlast   = sent_q + 6'd1 == chunk_q;
+  assign m_axi_bready  = 1'b1;
+  assign m_axi_rready  = 1'b1;
 
-  assign fn      = pcie_ep_pkg::fn_t'(ctl);
+  assign irq_valid  = state_q == C_CQE_DATA && b_take && cq_ien_q[cq];
+  assign irq_fn     = fn_t'(ctl);
+  assign irq_vector = cq_iv_q[cq];
+
   assign rdy     = rdy_q;
   assign cfs     = cfs_q | ~online_q;
   assign ctl_rst = ctl_rst_q;
@@ -432,6 +485,8 @@ module nvme0_ctrl
       cfs_q      <= '0;
       rr_q       <= '0;
       ram_v_q    <= 1'b0;
+      ax_q       <= 1'b0;
+      rerr_q     <= 1'b0;
       online_q   <= NC'(1);
       ctl_rst_q  <= '0;
       for (int c = 0; c < NC; c++) begin
@@ -440,6 +495,16 @@ module nvme0_ctrl
       end
     end else begin
       ctl_rst_q <= '0;
+      if ((m_axi_awvalid && m_axi_awready) || (m_axi_arvalid && m_axi_arready)) ax_q <= 1'b0;
+      if (rd_valid) rerr_q <= rd_err && !rd_last;
+      if (rq_valid) begin
+        ax_q      <= 1'b1;
+        we_q      <= rq_we;
+        ax_addr_q <= rq_addr;
+        chunk_q   <= rq_len;
+        fetched_q <= '0;
+        sent_q    <= '0;
+      end
       case (state_q)
         C_IDLE: begin
           if (pick_valid) begin
@@ -451,7 +516,7 @@ module nvme0_ctrl
 
         C_FETCH: begin
           if (!en) state_q <= C_IDLE;
-          else if (rq_take) begin
+          else begin
             beat_q  <= '0;
             state_q <= C_FETCH_DATA;
           end
@@ -535,11 +600,8 @@ module nvme0_ctrl
             end else begin
               state_q <= C_PRP;
             end
-          end else if (rq_take) begin
-            chunk_q   <= rq_len;
-            fetched_q <= '0;
-            sent_q    <= '0;
-            state_q   <= C_XFER_DATA;
+          end else begin
+            state_q <= C_XFER_DATA;
           end
         end
 
@@ -568,7 +630,7 @@ module nvme0_ctrl
 
         C_PRP: begin
           if (!en) state_q <= C_IDLE;
-          else if (rq_take) state_q <= C_PRP_DATA;
+          else state_q <= C_PRP_DATA;
         end
 
         C_PRP_DATA: begin
@@ -593,20 +655,15 @@ module nvme0_ctrl
 
         C_CQE: begin
           if (!en) state_q <= C_IDLE;
-          else if (rq_take) begin
-            sent_q  <= '0;
-            state_q <= C_CQE_DATA;
-          end
+          else if (!cq_full) state_q <= C_CQE_DATA;
         end
 
         C_CQE_DATA: begin
-          if (wd_take) begin
-            sent_q <= sent_q + 6'd1;
-            if (sent_q == 6'd3) begin
-              cq_tail_q[cq] <= cq_next;
-              if (cq_next == '0) cq_phase_q[cq] <= !cq_phase_q[cq];
-              state_q <= C_IDLE;
-            end
+          if (wd_take) sent_q <= sent_q + 6'd1;
+          if (b_take) begin
+            cq_tail_q[cq] <= cq_next;
+            if (cq_next == '0) cq_phase_q[cq] <= !cq_phase_q[cq];
+            state_q <= C_IDLE;
           end
         end
 

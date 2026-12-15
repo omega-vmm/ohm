@@ -1,0 +1,29 @@
+CAPI=2:
+name: omega:ip:axi
+
+filesets:
+  rtl:
+    files:
+      - rtl/axi_decerr.sv
+      - rtl/axil_arb.sv
+      - rtl/axil_demux.sv
+      - rtl/pcie_axi_ports.svh: {is_include_file: true}
+    file_type: systemVerilogSource
+
+  # For the register blocks PeakRDL generates and the packages rdlgen does,
+  # which the cores on these ports have.
+  waivers:
+    files: [regblock.vlt]
+    file_type: vlt
+
+targets:
+  default:
+    filesets: [waivers, rtl]
+
+  lint:
+    filesets: [rtl]
+    toplevel: axil_demux
+    flow: lint
+    flow_options:
+      tool: verilator
+      verilator_options: [-Wall]

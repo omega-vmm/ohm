@@ -317,7 +317,7 @@ fn a_vfs_reset_resets_its_controller_alone() {
     host.online(1, 2, 1);
     host.select(1);
     host.enable(8);
-    let devctl = pcie_ep::PCIE_CAP + spec::pcie::DEVCTL;
+    let devctl = pcie_sim::config::PCIE_CAP + spec::pcie::DEVCTL;
     host.rc.cfg_write_of(1, devctl, 0xf, 1 << 15);
     assert_eq!((host.reg(CC), host.reg(CSTS)), (0, 0), "VF 1 reset");
     host.select(0);

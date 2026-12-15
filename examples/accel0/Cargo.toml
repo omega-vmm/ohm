@@ -16,7 +16,6 @@ verilate.workspace = true
 
 [dev-dependencies]
 chip-server = { workspace = true, features = ["testing"] }
-pcie-ep.workspace = true
 pcie-link.workspace = true
 pci-host.workspace = true
 

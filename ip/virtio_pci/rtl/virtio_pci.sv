@@ -1,150 +1,234 @@
-// A virtio PCI device but for its register block and device function. The
-// chip's register block, from virtio_pci.rdl, serves app_*, passes its COMMON
-// block to common_* and its NOTIFY writes to notify_*, and sets its ISR bits
-// from isr_queue and isr_config, clearing them on dev_reset. The function
-// takes chains as in virtio_vq and holds the clock with fn_busy.
+// The virtio PCI transport of a chip's PF, from its BAR0 on s_axil_* at
+// {function, offset}, its DMA on m_axi_* and its interrupts on irq_*. The
+// chip's register block, from virtio_pci.rdl, is on m_axil_*: offsets past
+// it read as zero. It passes its COMMON block to common_* and its NOTIFY
+// writes to notify_*, and sets its ISR bits from isr_queue and isr_config,
+// clearing them on dev_reset. The chip's capabilities (CAPS) and its
+// virtio_pci_cfg_cap are on cfg_ext_* (see virtio_caps). The function takes
+// chains as in virtio_vq and holds busy with fn_busy.
 module virtio_pci #(
-    parameter pcie_ep_pkg::ep_cfg_t CFG,
-    parameter int                   APP_W,
-    parameter int                   NQ,
-    parameter int                   QSIZE,
-    parameter logic [63:0]          FEATURES
+    parameter int          BAR0_W,
+    parameter int          REGS_W,
+    parameter int          CAPS_DW,
+    parameter int          CAPS_DWS,
+    parameter int          WINDOW_DW,
+    parameter logic [31:0] CAPS[CAPS_DWS],
+    parameter int          VECTORS,
+    parameter int          NQ,
+    parameter int          QSIZE,
+    parameter logic [63:0] FEATURES
 ) (
-    input  logic        clk,
-    input  logic        rst_n,
+    input  logic              clk,
+    input  logic              rst_n,
 
-    input  logic        rx_valid,
-    input  logic        rx_sop,
-    input  logic        rx_eop,
-    input  logic [31:0] rx_data,
-    output logic        rx_ready,
+    input  logic              s_axil_awvalid,
+    output logic              s_axil_awready,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [BAR0_W+2:0] s_axil_awaddr,  // the function: only the PF
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic              s_axil_wvalid,
+    output logic              s_axil_wready,
+    input  logic [31:0]       s_axil_wdata,
+    input  logic [3:0]        s_axil_wstrb,
+    output logic              s_axil_bvalid,
+    input  logic              s_axil_bready,
+    output logic [1:0]        s_axil_bresp,
+    input  logic              s_axil_arvalid,
+    output logic              s_axil_arready,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [BAR0_W+2:0] s_axil_araddr,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic              s_axil_rvalid,
+    input  logic              s_axil_rready,
+    output logic [31:0]       s_axil_rdata,
+    output logic [1:0]        s_axil_rresp,
 
-    output logic        tx_valid,
-    output logic        tx_sop,
-    output logic        tx_eop,
-    output logic [31:0] tx_data,
-    input  logic        tx_ready,
+    output logic              m_axi_awvalid,
+    input  logic              m_axi_awready,
+    output logic [63:0]       m_axi_awaddr,
+    output logic [7:0]        m_axi_awlen,
+    output logic [2:0]        m_axi_awsize,
+    output logic [1:0]        m_axi_awburst,
+    output logic [2:0]        m_axi_awuser,
+    output logic              m_axi_wvalid,
+    input  logic              m_axi_wready,
+    output logic [31:0]       m_axi_wdata,
+    output logic [3:0]        m_axi_wstrb,
+    output logic              m_axi_wlast,
+    input  logic              m_axi_bvalid,
+    output logic              m_axi_bready,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [1:0]        m_axi_bresp,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic              m_axi_arvalid,
+    input  logic              m_axi_arready,
+    output logic [63:0]       m_axi_araddr,
+    output logic [7:0]        m_axi_arlen,
+    output logic [2:0]        m_axi_arsize,
+    output logic [1:0]        m_axi_arburst,
+    output logic [2:0]        m_axi_aruser,
+    input  logic              m_axi_rvalid,
+    output logic              m_axi_rready,
+    input  logic [31:0]       m_axi_rdata,
+    input  logic [1:0]        m_axi_rresp,
+    input  logic              m_axi_rlast,
 
-    output logic        clkreq,
+    output logic              irq_valid,
+    output logic [2:0]        irq_fn,
+    output logic [4:0]        irq_vector,
 
-    output logic             app_req,
-    output logic             app_req_is_wr,
-    output logic [APP_W-1:0] app_addr,
-    output logic [31:0]      app_wr_data,
-    output logic [31:0]      app_wr_biten,
-    input  logic             app_rd_ack,
-    input  logic             app_rd_err,
-    input  logic [31:0]      app_rd_data,
-    input  logic             app_wr_ack,
-    input  logic             app_wr_err,
+    input  logic              cfg_ext_read_received,
+    input  logic              cfg_ext_write_received,
+    input  logic [9:0]        cfg_ext_register_number,
+    input  logic [7:0]        cfg_ext_function_number,
+    input  logic [31:0]       cfg_ext_write_data,
+    input  logic [3:0]        cfg_ext_write_byte_enable,
+    output logic [31:0]       cfg_ext_read_data,
+    output logic              cfg_ext_read_data_valid,
 
-    input  logic        common_req,
-    input  logic [3:0]  common_dw,
-    input  logic        common_req_is_wr,
-    input  logic [31:0] common_wr_data,
-    input  logic [31:0] common_wr_biten,
-    output logic        common_rd_ack,
-    output logic [31:0] common_rd_data,
-    output logic        common_wr_ack,
-    input  logic        notify,
-    input  logic [15:0] notify_queue,
-    output logic        isr_queue,
-    output logic        isr_config,
-    output logic        dev_reset,
+    output logic              busy,
 
-    input  logic          fn_busy,
-    input  logic [NQ-1:0] want,
-    output logic          chain,
-    output logic [15:0]   chain_queue,
-    output logic [31:0]   chain_rlen,
-    output logic [31:0]   chain_wlen,
-    output logic          op_ready,
-    input  logic          op_valid,
-    input  logic          op_write,
-    input  logic [31:0]   op_off,
-    input  logic [31:0]   op_len,
-    input  logic          fin,
-    output logic          op_done,
-    output logic          op_err,
-    output logic          rs_valid,
-    output logic [31:0]   rs_data,
-    input  logic          ws_valid,
-    output logic          ws_ready,
-    input  logic [31:0]   ws_data
+    output logic              m_axil_awvalid,
+    input  logic              m_axil_awready,
+    output logic [REGS_W-1:0] m_axil_awaddr,
+    output logic              m_axil_wvalid,
+    input  logic              m_axil_wready,
+    output logic [31:0]       m_axil_wdata,
+    output logic [3:0]        m_axil_wstrb,
+    input  logic              m_axil_bvalid,
+    output logic              m_axil_bready,
+    input  logic [1:0]        m_axil_bresp,
+    output logic              m_axil_arvalid,
+    input  logic              m_axil_arready,
+    output logic [REGS_W-1:0] m_axil_araddr,
+    input  logic              m_axil_rvalid,
+    output logic              m_axil_rready,
+    input  logic [31:0]       m_axil_rdata,
+    input  logic [1:0]        m_axil_rresp,
+
+    input  logic              common_req,
+    input  logic [3:0]        common_dw,
+    input  logic              common_req_is_wr,
+    input  logic [31:0]       common_wr_data,
+    input  logic [31:0]       common_wr_biten,
+    output logic              common_rd_ack,
+    output logic [31:0]       common_rd_data,
+    output logic              common_wr_ack,
+    input  logic              notify,
+    input  logic [15:0]       notify_queue,
+    output logic              isr_queue,
+    output logic              isr_config,
+    output logic              dev_reset,
+
+    input  logic              fn_busy,
+    input  logic [NQ-1:0]     want,
+    output logic              chain,
+    output logic [15:0]       chain_queue,
+    output logic [31:0]       chain_rlen,
+    output logic [31:0]       chain_wlen,
+    output logic              op_ready,
+    input  logic              op_valid,
+    input  logic              op_write,
+    input  logic [31:0]       op_off,
+    input  logic [31:0]       op_len,
+    input  logic              fin,
+    output logic              op_done,
+    output logic              op_err,
+    output logic              rs_valid,
+    output logic [31:0]       rs_data,
+    input  logic              ws_valid,
+    output logic              ws_ready,
+    input  logic [31:0]       ws_data
 );
 
-  logic        rq_valid, rq_ready, rq_we, wd_valid, wd_ready;
-  logic [63:2] rq_addr;
-  logic [5:0]  rq_len;
-  logic [3:0]  rq_first_be, rq_last_be;
-  logic [31:0] wd_data, rd_data;
-  logic        rd_valid, rd_last, rd_err, msix_req;
-  logic [4:0]  msix_vector;
-  logic        vq_idle, vq_busy, resetting;
+  // BAR0: the window's accesses (master 0) and the host's (1), then the
+  // register block's offsets.
+  logic              win_awvalid, win_awready, win_wvalid, win_wready, win_bvalid, win_bready;
+  logic              win_arvalid, win_arready, win_rvalid, win_rready;
+  logic [BAR0_W-1:0] win_awaddr, win_araddr;
+  logic [31:0]       win_wdata;
+  logic [3:0]        win_wstrb;
+  logic              caps_busy;
 
-  pcie_ep #(
-      .CFG  (CFG),
-      .APP_W(APP_W)
-  ) u_pcie_ep (
-      .clk          (clk),
-      .rst_n        (rst_n),
-      .rx_valid     (rx_valid),
-      .rx_sop       (rx_sop),
-      .rx_eop       (rx_eop),
-      .rx_data      (rx_data),
-      .rx_ready     (rx_ready),
-      .tx_valid     (tx_valid),
-      .tx_sop       (tx_sop),
-      .tx_eop       (tx_eop),
-      .tx_data      (tx_data),
-      .tx_ready     (tx_ready),
-      .app_req      (app_req),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .app_fn       (),
-      /* verilator lint_on PINCONNECTEMPTY */
-      .app_req_is_wr(app_req_is_wr),
-      .app_addr     (app_addr),
-      .app_wr_data  (app_wr_data),
-      .app_wr_biten (app_wr_biten),
-      .app_rd_ack   (app_rd_ack),
-      .app_rd_err   (app_rd_err),
-      .app_rd_data  (app_rd_data),
-      .app_wr_ack   (app_wr_ack),
-      .app_wr_err   (app_wr_err),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .mem_req      (),
-      .mem_we       (),
-      .mem_addr     (),
-      .mem_wr_data  (),
-      .mem_wr_biten (),
-      /* verilator lint_on PINCONNECTEMPTY */
-      .mem_ack      (1'b0),
-      .mem_rd_data  ('0),
-      .rq_valid     (rq_valid),
-      .rq_ready     (rq_ready),
-      .rq_fn        ('0),
-      .rq_we        (rq_we),
-      .rq_addr      (rq_addr),
-      .rq_len       (rq_len),
-      .rq_first_be  (rq_first_be),
-      .rq_last_be   (rq_last_be),
-      .wd_valid     (wd_valid),
-      .wd_ready     (wd_ready),
-      .wd_data      (wd_data),
-      .rd_valid     (rd_valid),
-      .rd_last      (rd_last),
-      .rd_err       (rd_err),
-      .rd_data      (rd_data),
-      .msix_req     (msix_req),
-      .msix_fn      ('0),
-      .msix_vector  (msix_vector),
-      /* verilator lint_off PINCONNECTEMPTY */
-      .fn_active    (),
-      /* verilator lint_on PINCONNECTEMPTY */
-      .msix_vectors ({pcie_ep_pkg::MAX_FNS{CFG.msix_vectors}}),
-      .app_clkreq   (vq_busy || resetting || fn_busy),
-      .clkreq       (clkreq)
+  virtio_caps #(
+      .BAR0_W   (BAR0_W),
+      .CAPS_DW  (CAPS_DW),
+      .CAPS_DWS (CAPS_DWS),
+      .WINDOW_DW(WINDOW_DW),
+      .CAPS     (CAPS)
+  ) u_caps (
+      .clk, .rst_n,
+      .cfg_ext_read_received, .cfg_ext_write_received, .cfg_ext_register_number,
+      .cfg_ext_function_number, .cfg_ext_write_data, .cfg_ext_write_byte_enable,
+      .cfg_ext_read_data, .cfg_ext_read_data_valid,
+      .m_axil_awvalid(win_awvalid), .m_axil_awready(win_awready), .m_axil_awaddr(win_awaddr),
+      .m_axil_wvalid (win_wvalid),  .m_axil_wready (win_wready),  .m_axil_wdata (win_wdata),
+      .m_axil_wstrb  (win_wstrb),   .m_axil_bvalid (win_bvalid),  .m_axil_bready(win_bready),
+      .m_axil_arvalid(win_arvalid), .m_axil_arready(win_arready), .m_axil_araddr(win_araddr),
+      .m_axil_rvalid (win_rvalid),  .m_axil_rready (win_rready),  .m_axil_rdata (s_axil_rdata),
+      .busy          (caps_busy)
   );
+
+  logic              bar_awvalid, bar_awready, bar_wvalid, bar_wready, bar_bvalid, bar_bready;
+  logic              bar_arvalid, bar_arready, bar_rvalid, bar_rready;
+  logic [BAR0_W-1:0] bar_awaddr, bar_araddr;
+  logic [31:0]       bar_wdata, bar_rdata;
+  logic [3:0]        bar_wstrb;
+  logic [1:0]        bar_bresp, bar_rresp;
+
+  axil_arb #(
+      .N     (2),
+      .ADDR_W(BAR0_W)
+  ) u_arb (
+      .clk, .rst_n,
+      .s_axil_awvalid({s_axil_awvalid, win_awvalid}),
+      .s_axil_awready({s_axil_awready, win_awready}),
+      .s_axil_awaddr ({s_axil_awaddr[BAR0_W-1:0], win_awaddr}),
+      .s_axil_wvalid ({s_axil_wvalid, win_wvalid}),
+      .s_axil_wready ({s_axil_wready, win_wready}),
+      .s_axil_wdata  ({s_axil_wdata, win_wdata}),
+      .s_axil_wstrb  ({s_axil_wstrb, win_wstrb}),
+      .s_axil_bvalid ({s_axil_bvalid, win_bvalid}),
+      .s_axil_bready ({s_axil_bready, win_bready}),
+      .s_axil_bresp  (s_axil_bresp),
+      .s_axil_arvalid({s_axil_arvalid, win_arvalid}),
+      .s_axil_arready({s_axil_arready, win_arready}),
+      .s_axil_araddr ({s_axil_araddr[BAR0_W-1:0], win_araddr}),
+      .s_axil_rvalid ({s_axil_rvalid, win_rvalid}),
+      .s_axil_rready ({s_axil_rready, win_rready}),
+      .s_axil_rdata  (s_axil_rdata),
+      .s_axil_rresp  (s_axil_rresp),
+      .m_axil_awvalid(bar_awvalid), .m_axil_awready(bar_awready), .m_axil_awaddr(bar_awaddr),
+      .m_axil_wvalid (bar_wvalid),  .m_axil_wready (bar_wready),  .m_axil_wdata (bar_wdata),
+      .m_axil_wstrb  (bar_wstrb),   .m_axil_bvalid (bar_bvalid),  .m_axil_bready(bar_bready),
+      .m_axil_bresp  (bar_bresp),   .m_axil_arvalid(bar_arvalid), .m_axil_arready(bar_arready),
+      .m_axil_araddr (bar_araddr),  .m_axil_rvalid (bar_rvalid),  .m_axil_rready(bar_rready),
+      .m_axil_rdata  (bar_rdata),   .m_axil_rresp  (bar_rresp)
+  );
+
+  axil_demux #(
+      .ADDR_W (BAR0_W),
+      .SLAVE_W(REGS_W)
+  ) u_demux (
+      .clk, .rst_n,
+      .s_axil_awvalid(bar_awvalid), .s_axil_awready(bar_awready), .s_axil_awaddr(bar_awaddr),
+      .s_axil_wvalid (bar_wvalid),  .s_axil_wready (bar_wready),  .s_axil_wdata (bar_wdata),
+      .s_axil_wstrb  (bar_wstrb),   .s_axil_bvalid (bar_bvalid),  .s_axil_bready(bar_bready),
+      .s_axil_bresp  (bar_bresp),   .s_axil_arvalid(bar_arvalid), .s_axil_arready(bar_arready),
+      .s_axil_araddr (bar_araddr),  .s_axil_rvalid (bar_rvalid),  .s_axil_rready(bar_rready),
+      .s_axil_rdata  (bar_rdata),   .s_axil_rresp  (bar_rresp),
+      .m_axil_awvalid, .m_axil_awready, .m_axil_awaddr, .m_axil_wvalid, .m_axil_wready,
+      .m_axil_wdata, .m_axil_wstrb, .m_axil_bvalid, .m_axil_bready, .m_axil_bresp,
+      .m_axil_arvalid, .m_axil_arready, .m_axil_araddr, .m_axil_rvalid, .m_axil_rready,
+      .m_axil_rdata, .m_axil_rresp
+  );
+
+  logic vq_idle, vq_busy, resetting;
+
+  assign m_axi_awuser = '0;
+  assign m_axi_aruser = '0;
+  assign irq_fn       = '0;
+  assign busy         = vq_busy || resetting || fn_busy || caps_busy;
 
   logic          live, needs_reset;
   logic [NQ-1:0] q_enable;
@@ -159,7 +243,7 @@ module virtio_pci #(
       .NQ      (NQ),
       .QSIZE   (QSIZE),
       .FEATURES(FEATURES),
-      .VECTORS (int'(CFG.msix_vectors))
+      .VECTORS (VECTORS)
   ) u_common (
       .clk          (clk),
       .rst_n        (rst_n),
@@ -203,22 +287,12 @@ module virtio_pci #(
       .notify_queue (notify_queue),
       .needs_reset  (needs_reset),
       .isr_queue    (isr_queue),
-      .rq_valid     (rq_valid),
-      .rq_ready     (rq_ready),
-      .rq_we        (rq_we),
-      .rq_addr      (rq_addr),
-      .rq_len       (rq_len),
-      .rq_first_be  (rq_first_be),
-      .rq_last_be   (rq_last_be),
-      .wd_valid     (wd_valid),
-      .wd_ready     (wd_ready),
-      .wd_data      (wd_data),
-      .rd_valid     (rd_valid),
-      .rd_last      (rd_last),
-      .rd_err       (rd_err),
-      .rd_data      (rd_data),
-      .msix_req     (msix_req),
-      .msix_vector  (msix_vector),
+      .m_axi_awvalid, .m_axi_awready, .m_axi_awaddr, .m_axi_awlen, .m_axi_awsize,
+      .m_axi_awburst, .m_axi_wvalid, .m_axi_wready, .m_axi_wdata, .m_axi_wstrb, .m_axi_wlast,
+      .m_axi_bvalid, .m_axi_bready, .m_axi_arvalid, .m_axi_arready, .m_axi_araddr,
+      .m_axi_arlen, .m_axi_arsize, .m_axi_arburst, .m_axi_rvalid, .m_axi_rready,
+      .m_axi_rdata, .m_axi_rresp, .m_axi_rlast,
+      .irq_valid, .irq_vector,
       .want         (want),
       .chain        (chain),
       .chain_queue  (chain_queue),

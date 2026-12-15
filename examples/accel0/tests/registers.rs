@@ -4,7 +4,7 @@ use pci_host::{BAR0, Function};
 use pcie_link::tlp::{CplStatus, Request};
 use pcie_sim::rc::RootComplex;
 
-pcie_ep::endpoint_conformance!(Accel0Top);
+pcie_sim::endpoint_conformance!(Accel0Top);
 chip_server::conformance!(Accel0Top);
 
 fn rc() -> RootComplex<Accel0Top> {

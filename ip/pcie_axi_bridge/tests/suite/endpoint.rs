@@ -1,16 +1,17 @@
+use super::Ep;
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
 use pci_spec::{self as spec, Bdf};
 use pci_spec::{ats, sriov};
-use pcie_ep::{
-    ARI_CAP, ATS_SRIOV_CAP, AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP,
-    SRIOV_CAP,
-};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 use pcie_sim::chip::Chip;
+use pcie_sim::config::{
+    ARI_CAP, ATS_SRIOV_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+};
 use pcie_sim::rc::{EP_BDF, RootComplex};
+use pcie_sim::testing::{AppReq, Dma, IDENTITY};
 
-pcie_ep::endpoint_conformance!(Ep);
+pcie_sim::endpoint_conformance!(Ep);
 
 const COMMAND_WRITABLE: u32 = 0x0000_0546;
 
@@ -40,7 +41,7 @@ fn mwr_reaches_the_app_port() {
     let mut rc = rc();
     rc.mem_write(BAR0 + 0xfffc, 0b0110, 0x1234_5678);
     mem_rd(&mut rc, 0, 0xf);
-    let app = &rc.chip().app;
+    let app = &rc.chip().device;
     assert_eq!(
         app.requests[0],
         AppReq {
@@ -57,13 +58,13 @@ fn mwr_reaches_the_app_port() {
 #[test]
 fn mrd_completes_with_app_rdata() {
     let mut rc = rc();
-    rc.chip().app.mem[0x10 / 4] = 0xdead_beef;
+    rc.chip().device.mem[0x10 / 4] = 0xdead_beef;
     let cpl = mem_rd(&mut rc, 0x10, 0xf);
     assert_eq!(cpl.status, CplStatus::Success);
     assert_eq!(cpl.data, [0xdead_beef]);
     assert_eq!((cpl.byte_count, cpl.lower_addr), (4, 0x10));
     assert_eq!(
-        rc.chip().app.requests,
+        rc.chip().device.requests,
         [AppReq {
             func: 0,
             write: false,
@@ -109,16 +110,16 @@ fn completion_fields_follow_byte_enables() {
 #[test]
 fn slow_app_is_waited_for_and_asked_once() {
     let mut rc = rc();
-    rc.chip().app.latency = 20;
+    rc.chip().device.latency = 20;
     rc.mem_write(BAR0 + 8, 0xf, 7);
     assert_eq!(mem_rd(&mut rc, 8, 0xf).data, [7]);
-    assert_eq!(rc.chip().app.requests.len(), 2);
+    assert_eq!(rc.chip().device.requests.len(), 2);
 }
 
 #[test]
 fn app_err_completes_reads_with_completer_abort() {
     let mut rc = rc();
-    rc.chip().app.err = true;
+    rc.chip().device.err = true;
     let cpl = mem_rd(&mut rc, 0, 0xf);
     assert_eq!(cpl.status, CplStatus::CompleterAbort);
     assert!(cpl.data.is_empty());
@@ -145,7 +146,7 @@ fn a_longer_write_is_an_app_write_for_each_dw() {
     rc.mmio_write(BAR0 + 0x22, &[1, 2, 3, 4, 5, 6, 7, 8]);
     assert_alive(&mut rc);
     assert_eq!(
-        rc.chip().app.requests[..3],
+        rc.chip().device.requests[..3],
         [
             app(true, 0x20, 0x0201_0000, 0xffff_0000),
             app(true, 0x24, 0x0605_0403, !0),
@@ -161,14 +162,17 @@ fn a_longer_read_is_one_completion() {
         .into_iter()
         .enumerate()
     {
-        rc.chip().app.mem[0x40 / 4 + i] = v;
+        rc.chip().device.mem[0x40 / 4 + i] = v;
     }
     let cpl = rc.request(&Request::read(BAR0 + 0x41, 10)).unwrap();
     assert_eq!(cpl.status, CplStatus::Success);
     assert_eq!(cpl.data, [0x1111_1111, 0x2222_2222, 0x3333_3333]);
     assert_eq!((cpl.byte_count, cpl.lower_addr), (10, 0x41));
     let read = |addr| app(false, addr, 0, 0);
-    assert_eq!(rc.chip().app.requests, [read(0x40), read(0x44), read(0x48)]);
+    assert_eq!(
+        rc.chip().device.requests,
+        [read(0x40), read(0x44), read(0x48)]
+    );
 
     let mut b = [0; 32];
     rc.mmio_read(BAR0 + 0x40, &mut b);
@@ -186,9 +190,9 @@ fn a_write_of_max_payload_is_one_tlp() {
     let data: Vec<u8> = (0..128).collect();
     rc.mmio_write(BAR0 + 0x100, &data);
     assert_alive(&mut rc);
-    let writes = rc.chip().app.requests.iter().filter(|r| r.write).count();
+    let writes = rc.chip().device.requests.iter().filter(|r| r.write).count();
     assert_eq!(writes, 32);
-    let mem = &rc.chip().app.mem[0x40..0x60];
+    let mem = &rc.chip().device.mem[0x40..0x60];
     let want: Vec<u32> = (data.chunks_exact(4))
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         .collect();
@@ -198,7 +202,7 @@ fn a_write_of_max_payload_is_one_tlp() {
 #[test]
 fn a_long_read_completes_at_each_128_byte_boundary() {
     let mut rc = rc();
-    for (i, dw) in rc.chip().app.mem[0x400..0x800].iter_mut().enumerate() {
+    for (i, dw) in rc.chip().device.mem[0x400..0x800].iter_mut().enumerate() {
         *dw = i as u32;
     }
     let tlp = Request::read(BAR0 + 0x1042, 300).encode(ROOT, 3);
@@ -232,8 +236,8 @@ fn bar2_is_memory_above_4_gib() {
     rc.mmio_read(HIGH + 0x7f, &mut back);
     assert_eq!(back[1..129], data);
     let first = u32::from_le_bytes(data[..4].try_into().unwrap());
-    assert_eq!(rc.chip().app.bar2[0x80 / 4], first);
-    assert!(rc.chip().app.requests.is_empty(), "nothing of BAR0's");
+    assert_eq!(rc.chip().device.bar2[0x80 / 4], first);
+    assert!(rc.chip().device.requests.is_empty(), "nothing of BAR0's");
     let below = rc.request(&Request::read(HIGH - 0x1000, 4)).unwrap();
     assert_eq!(below.status, CplStatus::UnsupportedRequest);
 }
@@ -241,18 +245,18 @@ fn bar2_is_memory_above_4_gib() {
 #[test]
 fn a_failed_dw_aborts_the_whole_read() {
     let mut rc = rc();
-    rc.chip().app.err = true;
+    rc.chip().device.err = true;
     let cpl = rc.request(&Request::read(BAR0, 8)).unwrap();
     assert_eq!(cpl.status, CplStatus::CompleterAbort);
     assert!(cpl.data.is_empty());
-    assert_eq!(rc.chip().app.requests.len(), 2, "each DW asked");
+    assert_eq!(rc.chip().device.requests.len(), 2, "each DW asked");
 
     let tlp = Request::read(BAR0, 4096).encode(ROOT, 0);
     let rx = rc.send_tlps(&[tlp], 1).unwrap();
     let cpl = Completion::decode(&rx[0]).unwrap();
     assert_eq!((rx.len(), cpl.status), (1, CplStatus::CompleterAbort));
     assert_eq!(
-        rc.chip().app.requests.len(),
+        rc.chip().device.requests.len(),
         2 + 32,
         "to the first boundary"
     );
@@ -277,7 +281,7 @@ fn requests_past_their_bounds_are_unsupported() {
         assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{what}");
         assert_alive(&mut rc);
     }
-    assert!(rc.chip().app.requests.is_empty());
+    assert!(rc.chip().device.requests.is_empty());
 }
 
 #[test]
@@ -327,7 +331,7 @@ fn malformed_requests_are_unsupported() {
         assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{what}");
         assert_alive(&mut rc);
     }
-    assert!(rc.chip().app.requests.is_empty());
+    assert!(rc.chip().device.requests.is_empty());
 }
 
 #[test]
@@ -344,7 +348,7 @@ fn malformed_writes_are_dropped() {
         assert_eq!(rc.send_tlp(&tlp), None);
         assert_alive(&mut rc);
     }
-    assert!(rc.chip().app.requests.is_empty());
+    assert!(rc.chip().device.requests.is_empty());
 }
 
 #[test]
@@ -360,7 +364,7 @@ fn messages_completions_and_prefixed_tlps_are_dropped() {
         assert_eq!(rc.send_tlp(tlp), None, "{tlp:08x?}");
         assert_alive(&mut rc);
     }
-    assert!(rc.chip().app.requests.is_empty());
+    assert!(rc.chip().device.requests.is_empty());
 }
 
 #[test]
@@ -383,7 +387,7 @@ fn stream_stalls_lose_nothing() {
     let read = Request::mem_rd(BAR0 + 8, 0xf).encode(ROOT, 1);
     let run = |stalls: fn(u64) -> bool| {
         let mut rc = rc();
-        rc.chip().app.latency = 5;
+        rc.chip().device.latency = 5;
         rc.set_stalls(stalls);
         rc.send_tlps(&[&write, &read], 1).expect("a completion")
     };
@@ -401,7 +405,7 @@ fn bar0_moves_with_its_register() {
     let mut at = |addr| rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
     assert_eq!(at(BAR0).status, CplStatus::UnsupportedRequest);
     assert_eq!(at(moved + 4).status, CplStatus::Success);
-    assert_eq!(rc.chip().app.requests[0].addr, 4);
+    assert_eq!(rc.chip().device.requests[0].addr, 4);
 }
 
 #[test]
@@ -523,9 +527,9 @@ fn set_host_dws(rc: &mut RootComplex<Ep>, addr: u64, dws: &[u32]) {
 }
 
 fn dma(rc: &mut RootComplex<Ep>, requests: impl IntoIterator<Item = Dma>) {
-    rc.chip().app.dma.extend(requests);
+    rc.chip().device.dma.extend(requests);
     rc.run();
-    assert!(rc.chip().app.dma.is_empty(), "every request taken");
+    assert!(rc.chip().device.dma.is_empty(), "every request taken");
 }
 
 #[test]
@@ -548,7 +552,7 @@ fn dma_reads_return_host_memory_across_completion_boundaries() {
         ],
     );
     assert_eq!(
-        rc.chip().app.reads,
+        rc.chip().device.reads,
         [Some(data.clone()), Some(data[..1].to_vec())]
     );
 }
@@ -616,7 +620,7 @@ fn a_failed_dma_read_ends_in_an_error() {
             Dma::Read { addr: HOST, len: 1 },
         ],
     );
-    assert_eq!(rc.chip().app.reads, [None, Some(vec![0])]);
+    assert_eq!(rc.chip().device.reads, [None, Some(vec![0])]);
 }
 
 #[test]
@@ -635,7 +639,7 @@ fn without_bus_master_enable_dma_goes_nowhere() {
             Dma::Read { addr: HOST, len: 1 },
         ],
     );
-    assert_eq!(rc.chip().app.reads, [None]);
+    assert_eq!(rc.chip().device.reads, [None]);
     assert_eq!(host_dws(&mut rc, HOST, 2), [7, 0]);
 }
 
@@ -644,14 +648,14 @@ fn completions_and_dma_share_the_link() {
     let run = |stalls: fn(u64) -> bool| {
         let mut rc = master();
         rc.set_stalls(stalls);
-        rc.chip().app.mem[2] = 0x1234_5678;
+        rc.chip().device.mem[2] = 0x1234_5678;
         let writes = (0..8).map(|i| Dma::Write {
             addr: HOST + 0x80 * i,
             data: pattern(i as u32 + 1, 32),
             be: [0xf; 2],
         });
-        rc.chip().app.dma.extend(writes);
-        rc.chip().app.dma.push_back(Dma::Read {
+        rc.chip().device.dma.extend(writes);
+        rc.chip().device.dma.push_back(Dma::Read {
             addr: HOST,
             len: 32,
         });
@@ -659,7 +663,7 @@ fn completions_and_dma_share_the_link() {
             assert_eq!(mem_rd(&mut rc, 8, 0xf).data, [0x1234_5678]);
         }
         rc.run();
-        let reads = std::mem::take(&mut rc.chip().app.reads);
+        let reads = std::mem::take(&mut rc.chip().device.reads);
         (reads, host_dws(&mut rc, HOST, 8 * 32))
     };
     let (reads, host) = run(|_| false);
@@ -674,7 +678,7 @@ fn enable_msix(rc: &mut RootComplex<Ep>, ctl: u32) {
 }
 
 fn raise(rc: &mut RootComplex<Ep>, vectors: &[u8]) -> Vec<u32> {
-    rc.chip().app.msix.extend(vectors);
+    rc.chip().device.msix.extend(vectors);
     rc.run();
     rc.take_msis()
 }
@@ -704,7 +708,7 @@ fn msix_table_holds_only_its_bits() {
     rc.mem_write(TABLE + 64, 0xf, 0xffff_ffff);
     assert_eq!(rc.mem_read(TABLE + 64, 0xf), 0, "past the table");
     assert!(
-        rc.chip().app.requests.is_empty(),
+        rc.chip().device.requests.is_empty(),
         "the app never sees the page"
     );
 }

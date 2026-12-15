@@ -9,7 +9,6 @@ dependencies = [
  "anyhow",
  "chip-server",
  "pci-host",
- "pcie-ep",
  "pcie-link",
  "pcie-sim",
  "verilate",
@@ -431,7 +430,6 @@ dependencies = [
  "nvme-spec",
  "pci-host",
  "pci-spec",
- "pcie-ep",
  "pcie-sim",
  "verilate",
 ]
@@ -492,7 +490,7 @@ name = "pci-spec"
 version = "0.0.0"
 
 [[package]]
-name = "pcie-ep"
+name = "pcie-axi-bridge"
 version = "0.0.0"
 dependencies = [
  "pci-host",
@@ -841,7 +839,6 @@ dependencies = [
  "anyhow",
  "chip-server",
  "pci-host",
- "pcie-ep",
  "pcie-sim",
  "verilate",
  "virtio-bindings",
@@ -855,7 +852,6 @@ dependencies = [
  "anyhow",
  "chip-server",
  "pci-host",
- "pcie-ep",
  "pcie-sim",
  "verilate",
  "virtio-bindings",

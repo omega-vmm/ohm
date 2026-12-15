@@ -3,7 +3,7 @@ use nvme0::regs::*;
 use pci_host::{BAR0, Function};
 use pcie_sim::rc::RootComplex;
 
-pcie_ep::endpoint_conformance!(Nvme0Top);
+pcie_sim::endpoint_conformance!(Nvme0Top);
 chip_server::conformance!(Nvme0Top);
 
 #[test]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "sim/*", "ip/pcie_ep", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*"]
+members = ["crates/*", "sim/*", "ip/pcie_axi_bridge", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*"]
 
 [workspace.package]
 edition = "2024"
@@ -11,7 +11,7 @@ publish = false
 pci-spec = { path = "crates/pci-spec" }
 nvme-spec = { path = "crates/nvme-spec" }
 e2e-protocol = { path = "e2e/protocol" }
-pcie-ep = { path = "ip/pcie_ep" }
+pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
 pcie-link = { path = "crates/pcie-link" }
 pci-host = { path = "crates/pci-host" }
 pci-irq = { path = "crates/pci-irq" }

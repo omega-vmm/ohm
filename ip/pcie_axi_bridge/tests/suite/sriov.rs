@@ -1,8 +1,10 @@
+use super::Ep;
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pci_spec::{self as spec, Bdf, sriov};
-use pcie_ep::{AppReq, Dma, Ep, IDENTITY, MSIX_CAP, SRIOV_CAP};
 use pcie_link::tlp::{Completion, CplStatus, Request};
+use pcie_sim::config::{ARI_CAP, ATS_SRIOV_CAP, MSIX_CAP, PCIE_CAP, SRIOV_CAP};
 use pcie_sim::rc::{EP_BDF, RootComplex};
+use pcie_sim::testing::{AppReq, Dma, IDENTITY};
 
 const SIZE: u64 = IDENTITY.bar0_size;
 
@@ -68,7 +70,7 @@ fn vfs_appear_when_enabled() {
         cfg_rd(&mut rc, vf(2), 0).status,
         CplStatus::UnsupportedRequest
     );
-    assert_eq!(rc.chip().app.active, 0b11);
+    assert_eq!(rc.chip().device.active, 0b11);
 
     cfg_wr(&mut rc, EP_BDF, SRIOV_CAP + sriov::NUM_VFS, 7);
     assert_eq!(read(&mut rc, vf(2), spec::ID), !0, "up to TotalVFs");
@@ -87,7 +89,7 @@ fn vfs_appear_when_enabled() {
         cfg_rd(&mut rc, vf(1), 0).status,
         CplStatus::UnsupportedRequest
     );
-    assert_eq!(rc.chip().app.active, 0b1);
+    assert_eq!(rc.chip().device.active, 0b1);
 }
 
 #[test]
@@ -106,16 +108,16 @@ fn a_vf_has_the_pfs_identity_but_no_bars_of_its_own() {
         spec::CMD_BUS_MASTER,
         "Bus Master Enable only"
     );
-    let devcap = read(&mut rc, vf(2), pcie_ep::PCIE_CAP + spec::pcie::DEVCAP);
+    let devcap = read(&mut rc, vf(2), PCIE_CAP + spec::pcie::DEVCAP);
     assert_ne!(devcap & 1 << 28, 0, "FLR");
     let caps: Vec<_> = spec::ext_caps(|reg| read(&mut rc, vf(2), reg)).collect();
     let want = [
-        (spec::EXT_CAP_ARI, pcie_ep::ARI_CAP),
-        (spec::EXT_CAP_ATS, pcie_ep::ATS_SRIOV_CAP),
+        (spec::EXT_CAP_ARI, ARI_CAP),
+        (spec::EXT_CAP_ATS, ATS_SRIOV_CAP),
     ];
     assert_eq!(caps, want, "ARI and ATS, no SR-IOV");
     assert_eq!(read(&mut rc, vf(2), SRIOV_CAP), 0, "no SR-IOV");
-    let ats = pcie_ep::ATS_SRIOV_CAP + spec::ats::CAP;
+    let ats = ATS_SRIOV_CAP + spec::ats::CAP;
     cfg_wr(&mut rc, vf(2), ats, !0);
     let ctl = spec::ats::ENABLE | spec::ats::PAGE_ALIGNED_REQUEST;
     assert_eq!(read(&mut rc, vf(2), ats), ctl, "the PF's STU");
@@ -126,7 +128,7 @@ fn a_vf_has_the_pfs_identity_but_no_bars_of_its_own() {
 #[test]
 fn each_vf_decodes_its_slice_of_the_vf_bar() {
     let mut rc = vfs(2);
-    rc.chip().app.mem[0x10 / 4] = 0x1234_5678;
+    rc.chip().device.mem[0x10 / 4] = 0x1234_5678;
     for (addr, func) in [
         (BAR0 + 0x10, 0),
         (VF_BAR0 + 0x10, 1),
@@ -134,7 +136,7 @@ fn each_vf_decodes_its_slice_of_the_vf_bar() {
     ] {
         let cpl = rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
         assert_eq!(cpl.data, [0x1234_5678], "{addr:#x}");
-        let req = rc.chip().app.requests.pop().unwrap();
+        let req = rc.chip().device.requests.pop().unwrap();
         assert_eq!(
             req,
             AppReq {
@@ -159,22 +161,22 @@ fn each_vf_decodes_its_slice_of_the_vf_bar() {
 #[test]
 fn a_vf_masters_dma_as_itself() {
     let mut rc = vfs(2);
-    rc.chip().app.func = 2;
+    rc.chip().device.func = 2;
     rc.memory.write(HOST, &[1, 2, 3, 4]).unwrap();
     rc.chip()
-        .app
+        .device
         .dma
         .push_back(Dma::Read { addr: HOST, len: 1 });
     rc.run();
-    assert_eq!(rc.chip().app.reads, [None], "Bus Master Enable clear");
+    assert_eq!(rc.chip().device.reads, [None], "Bus Master Enable clear");
 
     cfg_wr(&mut rc, vf(2), spec::COMMAND, spec::CMD_BUS_MASTER);
     rc.chip()
-        .app
+        .device
         .dma
         .push_back(Dma::Read { addr: HOST, len: 1 });
     rc.run();
-    let completed = rc.chip().app.reads.pop().unwrap();
+    let completed = rc.chip().device.reads.pop().unwrap();
     assert_eq!(
         completed,
         Some(vec![0x0403_0201]),
@@ -199,12 +201,12 @@ fn each_function_has_its_own_msix_table() {
     cfg_wr(&mut rc, vf(1), MSIX_CAP, spec::msix::ENABLE);
     rc.cfg_write(MSIX_CAP, 0x8, spec::msix::ENABLE);
 
-    rc.chip().app.func = 1;
-    rc.chip().app.msix.push_back(0);
+    rc.chip().device.func = 1;
+    rc.chip().device.msix.push_back(0);
     rc.run();
     assert_eq!(rc.take_msis(), [0x51]);
-    rc.chip().app.func = 0;
-    rc.chip().app.msix.push_back(0);
+    rc.chip().device.func = 0;
+    rc.chip().device.msix.push_back(0);
     rc.run();
     assert_eq!(rc.take_msis(), [0x50]);
 }
@@ -216,7 +218,7 @@ fn flr_resets_only_that_vf() {
         cfg_wr(&mut rc, f, spec::COMMAND, spec::CMD_BUS_MASTER);
         cfg_wr(&mut rc, f, MSIX_CAP, spec::msix::ENABLE);
     }
-    let devctl = pcie_ep::PCIE_CAP + spec::pcie::DEVCTL;
+    let devctl = PCIE_CAP + spec::pcie::DEVCTL;
     cfg_wr(&mut rc, vf(1), devctl, 1 << 15);
     assert_eq!(read(&mut rc, vf(1), devctl), 0, "Initiate FLR reads 0");
     assert_eq!(read(&mut rc, vf(1), spec::COMMAND) & 0xffff, 0);
@@ -225,13 +227,13 @@ fn flr_resets_only_that_vf() {
         read(&mut rc, vf(2), spec::COMMAND) & 0xffff,
         spec::CMD_BUS_MASTER
     );
-    assert_eq!(rc.chip().app.active, 0b111, "back from reset");
+    assert_eq!(rc.chip().device.active, 0b111, "back from reset");
 }
 
 #[test]
 fn the_app_sets_each_functions_msix_table_size() {
     let mut rc = vfs(2);
-    rc.chip().app.vectors[2] = 1;
+    rc.chip().device.vectors[2] = 1;
     rc.run();
     let size = |rc: &mut RootComplex<Ep>, f| (read(rc, f, MSIX_CAP) >> 16 & 0x7ff) + 1;
     assert_eq!(
