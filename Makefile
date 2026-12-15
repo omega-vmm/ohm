@@ -78,6 +78,9 @@ fetch:
 fetch-cad:
 	tools/fetch.sh cad
 
+fetch-ubuntu:
+	tools/fetch.sh ubuntu
+
 venv:
 	uv sync --quiet
 
@@ -99,6 +102,12 @@ vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, CPU t
 	target/release/e2e fabric
 	target/release/e2e topology
 	target/release/e2e virtio
+
+ubuntu: vmm fetch-ubuntu ## Boot Ubuntu's cloud image from virtio-blk and give its console (examples/ubuntu.sh)
+	examples/ubuntu.sh
+
+ubuntu-e2e: vmm fetch-ubuntu ## Boot Ubuntu's cloud image from virtio-blk; cloud-init checks its root and kernel
+	target/release/e2e ubuntu
 
 nvidia: fetch ## NVIDIA's driver for the guest, build/nvidia.cpio, to load after the guest image
 	tools/fetch.sh nvidia
@@ -131,5 +140,5 @@ clean: ## Remove build outputs (keeps downloads)
 distclean: clean ## Also remove build/ and .venv; keeps the download cache
 	rm -rf build .venv
 
-.PHONY: help regs check-regs docs lint synth test all sim vmm run vmm-e2e wave fetch fetch-cad driver \
-	compile-commands guest venv e2e nvidia vfio-e2e dist dist-e2e check check-all dist-e2e-all clean distclean
+.PHONY: help regs check-regs docs lint synth test all sim vmm run vmm-e2e wave fetch fetch-cad fetch-ubuntu driver \
+	compile-commands guest venv e2e nvidia vfio-e2e ubuntu ubuntu-e2e dist dist-e2e check check-all dist-e2e-all clean distclean

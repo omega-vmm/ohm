@@ -85,9 +85,27 @@ fetch_nvidia() {
     fi
 }
 
+# Ubuntu's cloud image as a raw disk, which --disk takes, and the kernel and
+# initrd it was built with.
+fetch_ubuntu() {
+    local image kernel initrd dir=$top/build/cloudimg
+    image=$(fetch "$CLOUDIMG_URL" "$CLOUDIMG_SHA256")
+    kernel=$(fetch "$CLOUDIMG_KERNEL_URL" "$CLOUDIMG_KERNEL_SHA256")
+    initrd=$(fetch "$CLOUDIMG_INITRD_URL" "$CLOUDIMG_INITRD_SHA256")
+    if [[ $(cat "$dir/.unpacked" 2>/dev/null) != "$CLOUDIMG_SHA256" ]]; then
+        echo "convert $(basename "$image") to raw" >&2
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        qemu-img convert -O raw "$image" "$dir/disk.raw"
+        echo "$CLOUDIMG_SHA256" > "$dir/.unpacked"
+    fi
+    ln -sfn "$kernel" "$dir/vmlinuz"
+    ln -sfn "$initrd" "$dir/initrd"
+}
+
 for group in "${@:-vm}"; do
     case $group in
-        vm|cad|nvidia) "fetch_$group" ;;
-        *) echo "fetch: unknown group $group (vm, cad, nvidia)" >&2; exit 1 ;;
+        vm|cad|nvidia|ubuntu) "fetch_$group" ;;
+        *) echo "fetch: unknown group $group (vm, cad, nvidia, ubuntu)" >&2; exit 1 ;;
     esac
 done
