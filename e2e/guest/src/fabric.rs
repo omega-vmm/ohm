@@ -7,17 +7,20 @@
 //! rp1           (empty)
 //! ```
 //!
-//! At each step the host hot-plugs or unplugs, and this waits to see it: a
-//! chip into sw0.1, then into rp1 a switch with a chip in sw1.0, then
-//! another chip into sw1.1, whose server it then kills: a surprise
-//! removal.
+//! At each step the host injects errors, hot-plugs or unplugs, and this
+//! waits to see it: Advanced Error Reporting of a correctable error each
+//! from rp0 and from sw0.0 behind it, a chip into sw0.1, then into rp1 a
+//! switch with a chip in sw1.0, then another chip into sw1.1, whose server
+//! it then kills: a surprise removal, and a Surprise Down error.
 
 use crate::accel::scratch;
 use crate::check::{expect, ok, step, until};
 use crate::pci;
 use crate::sys::{attr, link, set_attr};
 use anyhow::{Context, Result, ensure};
-use e2e_protocol::step::{KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1};
+use e2e_protocol::step::{
+    INJECT_ERRORS, KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1,
+};
 use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sys/devices/pci0000:00";
@@ -57,6 +60,10 @@ pub(crate) fn run() -> Result<()> {
     set_attr(&pf, "sriov_numvfs", "0").context("disabling VFs")?;
     has_accels(1)?;
 
+    step(INJECT_ERRORS);
+    reported(&rp0, "aer_dev_correctable", "RxErr")?;
+    reported(&dps[0], "aer_dev_correctable", "BadTLP")?;
+
     step(PLUG_SW0_1);
     has_accels(2)?;
     scratch(&below(&dps[1])?, "0x44444444")?;
@@ -75,10 +82,23 @@ pub(crate) fn run() -> Result<()> {
     has_accels(2)?;
     until("sw1.1 to empty", || pci::functions(&sw1_1).is_empty())?;
     ok("surprise removal from sw1.1");
+    reported(&sw1_1, "aer_dev_fatal", "SDES")?;
     step(UNPLUG_RP1);
     has_accels(1)?;
     until("the switch to go", || !up1.exists())?;
     ok("switch removed");
+    Ok(())
+}
+
+/// Waits for the AER driver to count one error `name` of port `dev`'s, in
+/// its attribute `counts`.
+fn reported(dev: &Path, counts: &str, name: &str) -> Result<()> {
+    let counted = || {
+        let counts = attr(dev, counts).unwrap_or_default();
+        counts.lines().any(|l| l.split_whitespace().eq([name, "1"]))
+    };
+    until(&format!("{} to report {name}", pci::bdf(dev)), counted)?;
+    ok(format_args!("{} reported {name}", pci::bdf(dev)));
     Ok(())
 }
 
