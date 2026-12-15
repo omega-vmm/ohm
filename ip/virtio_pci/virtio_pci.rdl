@@ -1,4 +1,4 @@
-// Needs pcie_ep.rdl first.
+// Needs pcie.rdl first.
 
 regfile virtio_common_cfg {
     virtio_pci_cap = 1;
