@@ -29,7 +29,8 @@ def sources(core: str, build_root: Path) -> tuple[str, list[Path]]:
         check=True,
         stdout=subprocess.DEVNULL,
     )
-    edam_path = next(build_root.rglob("*.eda.yml"))
+    # FuseSoC names the work root after the core, version included.
+    edam_path = next(build_root.glob(f"{core.replace(':', '_')}_*/lint/*.eda.yml"))
     edam = yaml.safe_load(edam_path.read_text())
     files = [
         (edam_path.parent / f["name"]).resolve()
