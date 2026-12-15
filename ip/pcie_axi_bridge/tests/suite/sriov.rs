@@ -108,9 +108,17 @@ fn a_vf_has_the_pfs_identity_but_no_bars_of_its_own() {
     );
     let devcap = read(&mut rc, vf(2), pcie_ep::PCIE_CAP + spec::pcie::DEVCAP);
     assert_ne!(devcap & 1 << 28, 0, "FLR");
-    let ari = read(&mut rc, vf(2), pcie_ep::ARI_CAP);
-    assert_eq!(ari, 0x0001_000e, "ARI, the last capability");
+    let caps: Vec<_> = spec::ext_caps(|reg| read(&mut rc, vf(2), reg)).collect();
+    let want = [
+        (spec::EXT_CAP_ARI, pcie_ep::ARI_CAP),
+        (spec::EXT_CAP_ATS, pcie_ep::ATS_SRIOV_CAP),
+    ];
+    assert_eq!(caps, want, "ARI and ATS, no SR-IOV");
     assert_eq!(read(&mut rc, vf(2), SRIOV_CAP), 0, "no SR-IOV");
+    let ats = pcie_ep::ATS_SRIOV_CAP + spec::ats::CAP;
+    cfg_wr(&mut rc, vf(2), ats, !0);
+    let ctl = spec::ats::ENABLE | spec::ats::PAGE_ALIGNED_REQUEST;
+    assert_eq!(read(&mut rc, vf(2), ats), ctl, "the PF's STU");
     let cpl = cfg_rd(&mut rc, vf(2), spec::ID);
     assert_eq!(cpl.completer, vf(2), "completes as itself");
 }

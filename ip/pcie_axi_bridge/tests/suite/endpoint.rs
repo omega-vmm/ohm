@@ -1,8 +1,9 @@
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
-use pci_spec::sriov;
 use pci_spec::{self as spec, Bdf};
+use pci_spec::{ats, sriov};
 use pcie_ep::{
-    ARI_CAP, AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+    ARI_CAP, ATS_SRIOV_CAP, AppReq, CAPS, Dma, Ep, IDENTITY, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP,
+    SRIOV_CAP,
 };
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
@@ -381,7 +382,7 @@ fn config_registers_keep_only_writable_bits() {
         (CAPS + 12, id.caps[3], 0),
         (ARI_CAP, 0x1101_000e, 0),
         (ARI_CAP + 4, 0, 0),
-        (SRIOV_CAP, 0x0001_0010, 0),
+        (SRIOV_CAP, 0x1501_0010, 0),
         (SRIOV_CAP + sriov::CAPS, 0, 0),
         (SRIOV_CAP + sriov::CTRL, 0, 0x19),
         (SRIOV_CAP + sriov::VFS, 0x0002_0002, 0),
@@ -391,6 +392,12 @@ fn config_registers_keep_only_writable_bits() {
         (SRIOV_CAP + sriov::PAGE_SIZES, 1, 0),
         (SRIOV_CAP + sriov::PAGE_SIZE, 1, 1),
         (SRIOV_CAP + sriov::VF_BAR0, 0, 0xffff_0000),
+        (ATS_SRIOV_CAP, 0x0001_000f, 0),
+        (
+            ATS_SRIOV_CAP + ats::CAP,
+            ats::PAGE_ALIGNED_REQUEST,
+            ats::STU | ats::ENABLE,
+        ),
     ];
     let mut rc = RootComplex::new(Ep::new(None));
     for (reg, reset, writable) in registers {

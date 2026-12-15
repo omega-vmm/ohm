@@ -5,6 +5,7 @@ use crate::mem::Memory;
 use log::{debug, warn};
 use pci_host::{Function, MSI_WINDOW, Wire, iova};
 use pci_spec::Bdf;
+use pcie_link::ats::Translation;
 use pcie_link::tlp::{self, Completion, CplStatus, Request};
 use pcie_link::{Host, ROOT};
 use std::fmt;
@@ -41,6 +42,45 @@ pub struct RootComplex<C> {
     stall: fn(u64) -> bool,
     pub memory: Memory,
     msis: Vec<u32>,
+    pub ta: TranslationAgent,
+}
+
+/// The root complex's Translation Agent: the translations it gives to
+/// each requester, and what the device does with them. Translated
+/// addresses are addresses in `memory`.
+#[derive(Debug, Default)]
+pub struct TranslationAgent {
+    /// Each translation, of the range at an untranslated address that its
+    /// size aligns.
+    pub translations: Vec<(Bdf, u64, Translation)>,
+    /// Translation Requests get Unsupported Request.
+    pub unsupported: bool,
+    /// The pages Translation Requests asked for, and whether for writing.
+    pub requests: Vec<(Bdf, u64, bool)>,
+    /// The accesses at translated addresses: their length, and whether a
+    /// write.
+    pub accesses: Vec<(Bdf, u64, usize, bool)>,
+    /// The `ITag`s each Invalidate Completion completed.
+    pub completions: Vec<(Bdf, u32)>,
+}
+
+impl TranslationAgent {
+    pub fn map(&mut self, requester: Bdf, addr: u64, translation: Translation) {
+        self.translations.push((requester, addr, translation));
+    }
+
+    pub fn unmap(&mut self, requester: Bdf, addr: u64) {
+        self.translations
+            .retain(|&(r, a, _)| (r, a) != (requester, addr));
+    }
+
+    fn translate(&self, requester: Bdf, addr: u64) -> Translation {
+        let found = self
+            .translations
+            .iter()
+            .find(|&&(r, a, t)| r == requester && (a..a + t.size).contains(&addr));
+        found.map_or(Translation::NONE, |&(_, _, t)| t)
+    }
 }
 
 impl<C: Chip> RootComplex<C> {
@@ -52,6 +92,7 @@ impl<C: Chip> RootComplex<C> {
             stall: |_| false,
             memory: Memory::default(),
             msis: Vec::new(),
+            ta: TranslationAgent::default(),
         }
     }
 
@@ -152,6 +193,7 @@ impl<C: Chip> RootComplex<C> {
                     let mut host = Upstream {
                         memory: &mut self.memory,
                         msis: &mut self.msis,
+                        ta: &mut self.ta,
                     };
                     for cpl in pcie_link::serve(&mut host, &tlp) {
                         self.ep.send(cpl);
@@ -229,6 +271,7 @@ impl<C: Chip> RootComplex<C> {
 struct Upstream<'a> {
     memory: &'a mut Memory,
     msis: &'a mut Vec<u32>,
+    ta: &'a mut TranslationAgent,
 }
 
 impl Host for Upstream<'_> {
@@ -252,6 +295,25 @@ impl Host for Upstream<'_> {
 
     fn msi(&mut self, _: u64, data: u32) {
         self.msis.push(data);
+    }
+
+    fn translate(&mut self, requester: Bdf, addr: u64, write: bool) -> Option<Translation> {
+        self.ta.requests.push((requester, addr, write));
+        (!self.ta.unsupported).then(|| self.ta.translate(requester, addr))
+    }
+
+    fn read_translated(&mut self, requester: Bdf, addr: u64, data: &mut [u8]) -> bool {
+        self.ta.accesses.push((requester, addr, data.len(), false));
+        self.read(requester, addr, data)
+    }
+
+    fn write_translated(&mut self, requester: Bdf, addr: u64, data: &[u8]) {
+        self.ta.accesses.push((requester, addr, data.len(), true));
+        self.write(requester, addr, data);
+    }
+
+    fn invalidated(&mut self, requester: Bdf, itags: u32) {
+        self.ta.completions.push((requester, itags));
     }
 }
 

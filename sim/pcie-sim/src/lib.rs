@@ -24,6 +24,8 @@ pub struct Identity {
     /// SR-IOV VFs, 0 for none; VF n is function n.
     pub total_vfs: u32,
     pub vf_device_id: u16,
+    /// Address Translation Services in every function.
+    pub ats: bool,
     /// The chip's own capabilities, as DWs of configuration space.
     pub caps: &'static [u32],
 }

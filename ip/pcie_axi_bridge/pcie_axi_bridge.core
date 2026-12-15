@@ -8,6 +8,7 @@ filesets:
       - rtl/pcie_cfg_space.sv
       - rtl/pcie_msix.sv
       - rtl/pcie_rq.sv
+      - rtl/pcie_atc.sv
       - rtl/pcie_ep.sv
     file_type: systemVerilogSource
 
