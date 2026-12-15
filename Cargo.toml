@@ -15,7 +15,7 @@ pcie-ep = { path = "ip/pcie_ep" }
 pcie-link = { path = "crates/pcie-link" }
 pci-host = { path = "crates/pci-host" }
 pci-irq = { path = "crates/pci-irq" }
-vfio-cdev = { path = "crates/vfio-cdev" }
+vfio-function = { path = "crates/vfio-function" }
 pcie-sim = { path = "sim/pcie-sim" }
 tap = { path = "crates/tap" }
 verilate = { path = "sim/verilate" }
@@ -38,6 +38,7 @@ log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 vfio-bindings = "0.7.0"
+vfio-ioctls = { version = "0.11.0", default-features = false, features = ["vfio_cdev"] }
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
 vm-memory = { version = "0.18.0", features = ["backend-mmap", "iommu"] }

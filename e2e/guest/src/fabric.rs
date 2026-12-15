@@ -23,7 +23,7 @@ const ROOT: &str = "/sys/devices/pci0000:00";
 
 pub(crate) fn run() -> Result<()> {
     let root = Path::new(ROOT);
-    let (rp0, rp1) = (root.join("0000:00:02.0"), root.join("0000:00:03.0"));
+    let (rp0, rp1) = (root.join("0000:00:01.0"), root.join("0000:00:02.0"));
 
     expect("accel functions at boot", &accels(), &1)?;
     let up = below(&rp0)?;

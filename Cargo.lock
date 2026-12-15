@@ -117,6 +117,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -209,12 +215,13 @@ dependencies = [
  "anyhow",
  "clap",
  "e2e-protocol",
+ "iommufd-ioctls",
  "libc",
  "nvme-spec",
  "pci-host",
  "pci-spec",
  "vfio-bindings",
- "vfio-cdev",
+ "vfio-ioctls",
  "virtio-bindings",
  "virtio-spec",
  "vmm-sys-util",
@@ -445,9 +452,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny_http",
+ "vm-device",
  "vm-memory",
+ "vm-superio",
  "vmm-api",
  "vmm-pci",
+ "vmm-sys-util",
  "vmm-tlp",
  "vmm-vfio",
  "vmm-virtio",
@@ -736,14 +746,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "vfio-cdev"
+name = "vfio-function"
 version = "0.0.0"
 dependencies = [
- "iommufd-bindings",
  "iommufd-ioctls",
  "libc",
  "pci-spec",
  "vfio-bindings",
+ "vfio-ioctls",
+ "vmm-sys-util",
+]
+
+[[package]]
+name = "vfio-ioctls"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c805a102e4b097b63411193b86568294bf9a6da38fb6cacb3652fa5b36dae7cd"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "iommufd-bindings",
+ "iommufd-ioctls",
+ "kvm-bindings",
+ "kvm-ioctls",
+ "libc",
+ "log",
+ "thiserror",
+ "vfio-bindings",
+ "vm-memory",
  "vmm-sys-util",
 ]
 
@@ -759,7 +789,7 @@ dependencies = [
  "pci-spec",
  "pcie-link",
  "vfio-bindings",
- "vfio-cdev",
+ "vfio-function",
  "vfio_user",
 ]
 
@@ -848,6 +878,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "vm-device"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "599adbdaddea4947ca23c085d2b8e47f3499ccda35438424526f3853748a8eb6"
+
+[[package]]
 name = "vm-memory"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -859,6 +895,12 @@ dependencies = [
  "thiserror",
  "winapi",
 ]
+
+[[package]]
+name = "vm-superio"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "503041e3dca68fbd5425c04e4c2ad63c57a31da5b6eb13aaafbcaaf2b9cdc74f"
 
 [[package]]
 name = "vmm-api"
@@ -917,7 +959,7 @@ dependencies = [
  "pci-irq",
  "pci-spec",
  "vfio-bindings",
- "vfio-cdev",
+ "vfio-function",
  "vfio_user",
  "vm-memory",
  "vmm-api",
