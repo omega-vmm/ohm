@@ -13,6 +13,8 @@ addrmap nvme0_regs {
     pci_total_vfs        = 2;
     pci_vf_device_id     = 0x0e11;
     pci_ats              = true;
+    // The Controller Memory Buffer, of the PF's controller alone.
+    pci_bar2_size        = 0x200000;
 
     default regwidth = 32;
     default accesswidth = 32;
@@ -88,6 +90,26 @@ addrmap nvme0_regs {
         name = "Admin Completion Queue Base Address, high";
         field { sw = rw; hw = r; } ACQB[31:0] = 0;
     } ACQ_HI @ 0x34;
+
+    reg {
+        name = "Controller Memory Buffer Location";
+        default hw = w;
+        field { desc = "Base Indicator Register: BAR2."; } BIR[2:0];
+        field { desc = "Offset into the BAR, in CMBSZ.SZU units."; } OFST[31:12];
+    } CMBLOC @ 0x38;
+
+    reg {
+        name = "Controller Memory Buffer Size";
+        desc = "0 for a controller without one.";
+        default hw = w;
+        field { desc = "Submission Queue Support."; } SQS[0:0];
+        field { desc = "Completion Queue Support."; } CQS[1:1];
+        field { desc = "PRP SGL List Support."; } LISTS[2:2];
+        field { desc = "Read Data Support: data of commands that read from the host."; } RDS[3:3];
+        field { desc = "Write Data Support: data of commands that write to the host."; } WDS[4:4];
+        field { desc = "Size Units: 1 MiB."; } SZU[11:8];
+        field { desc = "Size, in SZU units."; } SZ[31:12];
+    } CMBSZ @ 0x3c;
 
     regfile {
         desc = "Doorbells of one queue pair. Cleared while the controller is

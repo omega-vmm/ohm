@@ -110,9 +110,10 @@ using namespace {top};
 
 extern "C" {{
 
-State* {top}_new(const char* trace_path) {{
+State* {top}_new(const char* trace_path, int argc, const char** argv) {{
     auto s = std::make_unique<State>();
     s->ctx = std::make_unique<VerilatedContext>();
+    s->ctx->commandArgs(argc, argv);
     if (trace_path) s->ctx->traceEverOn(true);
     s->model = std::make_unique<{class}>(s->ctx.get(), "top");
     if (trace_path) {{

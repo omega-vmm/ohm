@@ -181,6 +181,64 @@ fn a_longer_read_is_one_completion() {
 }
 
 #[test]
+fn a_write_of_max_payload_is_one_tlp() {
+    let mut rc = rc();
+    let data: Vec<u8> = (0..128).collect();
+    rc.mmio_write(BAR0 + 0x100, &data);
+    assert_alive(&mut rc);
+    let writes = rc.chip().app.requests.iter().filter(|r| r.write).count();
+    assert_eq!(writes, 32);
+    let mem = &rc.chip().app.mem[0x40..0x60];
+    let want: Vec<u32> = (data.chunks_exact(4))
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    assert_eq!(mem, want);
+}
+
+#[test]
+fn a_long_read_completes_at_each_128_byte_boundary() {
+    let mut rc = rc();
+    for (i, dw) in rc.chip().app.mem[0x400..0x800].iter_mut().enumerate() {
+        *dw = i as u32;
+    }
+    let tlp = Request::read(BAR0 + 0x1042, 300).encode(ROOT, 3);
+    let rx = rc.send_tlps(&[tlp], 3).unwrap();
+    let cpls: Vec<_> = rx.iter().map(|t| Completion::decode(t).unwrap()).collect();
+    let shape: Vec<_> = cpls
+        .iter()
+        .map(|c| (c.byte_count, c.lower_addr, c.data.len()))
+        .collect();
+    assert_eq!(shape, [(300, 0x42, 16), (238, 0, 32), (110, 0, 28)]);
+    let data: Vec<u32> = cpls.into_iter().flat_map(|c| c.data).collect();
+    assert_eq!(data, (0x10..0x5c).collect::<Vec<u32>>());
+
+    let page = rc.request(&Request::read(BAR0 + 0x1000, 4096)).unwrap();
+    assert_eq!(
+        (page.status, page.byte_count),
+        (CplStatus::Success, 0),
+        "4096"
+    );
+    assert_eq!(page.data, (0..0x400).collect::<Vec<u32>>());
+}
+
+#[test]
+fn bar2_is_memory_above_4_gib() {
+    let mut rc = rc();
+    rc.cfg_write(spec::BAR0 + 8, 0xf, HIGH as u32);
+    rc.cfg_write(spec::BAR0 + 12, 0xf, (HIGH >> 32) as u32);
+    let data: Vec<u8> = (0..128).map(|b| b ^ 0x5a).collect();
+    rc.mmio_write(HIGH + 0x80, &data);
+    let mut back = [0; 130];
+    rc.mmio_read(HIGH + 0x7f, &mut back);
+    assert_eq!(back[1..129], data);
+    let first = u32::from_le_bytes(data[..4].try_into().unwrap());
+    assert_eq!(rc.chip().app.bar2[0x80 / 4], first);
+    assert!(rc.chip().app.requests.is_empty(), "nothing of BAR0's");
+    let below = rc.request(&Request::read(HIGH - 0x1000, 4)).unwrap();
+    assert_eq!(below.status, CplStatus::UnsupportedRequest);
+}
+
+#[test]
 fn a_failed_dw_aborts_the_whole_read() {
     let mut rc = rc();
     rc.chip().app.err = true;
@@ -188,6 +246,17 @@ fn a_failed_dw_aborts_the_whole_read() {
     assert_eq!(cpl.status, CplStatus::CompleterAbort);
     assert!(cpl.data.is_empty());
     assert_eq!(rc.chip().app.requests.len(), 2, "each DW asked");
+
+    let tlp = Request::read(BAR0, 4096).encode(ROOT, 0);
+    let rx = rc.send_tlps(&[tlp], 1).unwrap();
+    let cpl = Completion::decode(&rx[0]).unwrap();
+    assert_eq!((rx.len(), cpl.status), (1, CplStatus::CompleterAbort));
+    assert_eq!(
+        rc.chip().app.requests.len(),
+        2 + 32,
+        "to the first boundary"
+    );
+    assert_alive(&mut rc);
 }
 
 #[test]
@@ -200,7 +269,6 @@ fn requests_past_their_bounds_are_unsupported() {
         last_be: 0xf,
     };
     for (req, what) in [
-        (read(BAR0, 9, 0xf), "more DWs than the endpoint takes"),
         (read(BAR0 + 0xfffc, 2, 0xf), "past the end of BAR0"),
         (read(BAR0 + 0xffc, 2, 0xf), "across a 4 KiB page"),
         (read(BAR0, 2, 0), "no first DW byte enables"),
@@ -271,7 +339,8 @@ fn malformed_writes_are_dropped() {
     two_dw.push(2);
     let mut no_payload = write;
     no_payload.pop();
-    for tlp in [two_dw, no_payload] {
+    let past_max_payload = Request::write(BAR0, &[0; 132]).encode(ROOT, 0);
+    for tlp in [two_dw, no_payload, past_max_payload] {
         assert_eq!(rc.send_tlp(&tlp), None);
         assert_alive(&mut rc);
     }
@@ -359,6 +428,8 @@ fn config_registers_keep_only_writable_bits() {
         (spec::CLASS, id.class_code << 8 | u32::from(id.revision), 0),
         (spec::HEADER, 0, 0x0000_00ff),
         (spec::BAR0, 0, !(id.bar0_size as u32 - 1)),
+        (spec::BAR0 + 8, 0xc, !(id.bar2_size as u32 - 1)),
+        (spec::BAR0 + 12, 0, !0),
         (
             spec::SUBSYSTEM,
             u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id),
@@ -399,7 +470,7 @@ fn config_registers_keep_only_writable_bits() {
             ats::STU | ats::ENABLE,
         ),
     ];
-    let mut rc = RootComplex::new(Ep::new(None));
+    let mut rc = RootComplex::new(Ep::new(None, &[]));
     for (reg, reset, writable) in registers {
         let at = format!("{reg:#05x}");
         let fixed = reset & !writable;

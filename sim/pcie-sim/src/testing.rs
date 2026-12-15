@@ -6,7 +6,7 @@ use pci_host::{HOST, HOST_SIZE, IOVA};
 
 /// An endpoint with BAR0 on.
 pub fn endpoint<C: Chip>() -> RootComplex<C> {
-    let mut rc = RootComplex::new(C::new(None));
+    let mut rc = RootComplex::new(C::new(None, &[]));
     pci_host::enable_bar0(&mut rc);
     rc
 }
@@ -23,7 +23,7 @@ pub fn master<C: Chip>() -> RootComplex<C> {
 /// Chip `C` out of reset, as `Function` has it: it reaches the host's RAM
 /// at `IOVA`.
 pub fn function<C: Chip>() -> RootComplex<C> {
-    let mut rc = RootComplex::new(C::new(None));
+    let mut rc = RootComplex::new(C::new(None, &[]));
     rc.memory.map_ram(IOVA, HOST_SIZE);
     rc
 }

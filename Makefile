@@ -97,9 +97,10 @@ guest: fetch ## The guest image build/guest.cpio, with every chip's drivers and 
 e2e: vmm sim guest ## Boot a guest and run the chip's guest test; Ethernet on TAP=omega-tap0
 	target/release/e2e chip $(CHIP) $(SIM_ARGS)
 
-vmm-e2e: vmm guest ## Test SR-IOV and hot-plug on accel0s behind switches, CPU topology and NUMA, and the VMM's virtio devices
-	cargo build --release -p accel0
+vmm-e2e: vmm guest ## Test SR-IOV, hot-plug and P2P DMA behind switches, CPU topology and NUMA, and the VMM's virtio devices
+	cargo build --release -p accel0 -p nvme0
 	target/release/e2e fabric
+	target/release/e2e p2p
 	target/release/e2e topology
 	target/release/e2e virtio
 

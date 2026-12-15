@@ -87,7 +87,11 @@ mod {top}_ffi {{
     }}
 
     unsafe extern "C" {{
-        pub(super) fn {top}_new(trace_path: *const ::std::ffi::c_char) -> *mut State;
+        pub(super) fn {top}_new(
+            trace_path: *const ::std::ffi::c_char,
+            argc: ::std::ffi::c_int,
+            argv: *const *const ::std::ffi::c_char,
+        ) -> *mut State;
         pub(super) fn {top}_free(state: *mut State);
         pub(super) fn {top}_eval(ports: *mut super::{ty});
 {tick_decl}        pub(super) fn {top}_flush(state: *mut State);
@@ -96,11 +100,18 @@ mod {top}_ffi {{
 }}
 
 impl {ty} {{
-    pub fn new(trace: Option<&::std::path::Path>) -> Self {{
+    /// A model that dumps a VCD waveform to `trace`, with `plusargs`, such
+    /// as `+name=value`, for its `$test$plusargs` and `$value$plusargs`.
+    pub fn new(trace: Option<&::std::path::Path>, plusargs: &[&str]) -> Self {{
         let path = trace.map(|p| ::std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap());
-        // SAFETY: `path` is null or a NUL-terminated string that outlives
-        // the call; the shim copies what it needs.
-        let raw = unsafe {{ {top}_ffi::{top}_new(path.as_ref().map_or(::std::ptr::null(), |p| p.as_ptr())) }};
+        let plusargs: Vec<_> = plusargs.iter().map(|a| ::std::ffi::CString::new(*a).unwrap()).collect();
+        let ptrs: Vec<_> = plusargs.iter().map(|a| a.as_ptr()).collect();
+        let count = ::std::ffi::c_int::try_from(ptrs.len()).unwrap();
+        // SAFETY: `path` is null or a NUL-terminated string, and `ptrs`
+        // `count` of them, that outlive the call; the shim copies them.
+        let raw = unsafe {{
+            {top}_ffi::{top}_new(path.as_ref().map_or(::std::ptr::null(), |p| p.as_ptr()), count, ptrs.as_ptr())
+        }};
         let mut model = Self {{
 {init}            raw: ::std::ptr::NonNull::new(raw).expect("cannot open the trace file"),
         }};

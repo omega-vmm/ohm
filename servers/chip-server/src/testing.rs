@@ -2,7 +2,9 @@
 //! vfio-user and `PcieLink` on a PCI Express link, both also `Function`s,
 //! and the tests every chip's server passes.
 
-use crate::backend::{self, BAR0_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ};
+use crate::backend::{
+    self, BAR0_REGION, BAR2_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ,
+};
 use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW, enable_bar0};
 use pci_spec::{BAR0 as BAR0_REG, Bdf, CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
 use pcie_link::tlp::{CplStatus, Request};
@@ -57,7 +59,7 @@ impl TestServer {
         let sock = temp_socket("vfio-user");
         let server = backend::listen(&sock, &C::IDENTITY).unwrap();
         let thread = std::thread::spawn(move || {
-            let mut backend = Backend::new(C::new(None));
+            let mut backend = Backend::new(C::new(None, &[]));
             server.run(&mut backend).unwrap();
         });
         let client = Client::new(&sock).unwrap();
@@ -246,6 +248,7 @@ pub fn regions<C: Chip>() {
     let mut s = TestServer::new::<C>();
     assert_eq!(s.client.region(CONFIG_REGION).unwrap().size, CONFIG_SIZE);
     assert_eq!(s.client.region(BAR0_REGION).unwrap().size, id.bar0_size);
+    assert_eq!(s.client.region(BAR2_REGION).unwrap().size, id.bar2_size);
     s.client.reset().unwrap();
 
     let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
@@ -271,6 +274,15 @@ pub fn regions<C: Chip>() {
     let mut q = [0_u8; 8];
     s.client.region_read(BAR0_REGION, 0, &mut q).unwrap();
     assert_eq!(u64::from_le_bytes(q), u64::from(hi) << 32 | u64::from(lo));
+
+    if id.bar2_size != 0 {
+        let end = id.bar2_size - 8;
+        s.client
+            .region_write(BAR2_REGION, end, b"BAR2 end")
+            .unwrap();
+        s.client.region_read(BAR2_REGION, end, &mut q).unwrap();
+        assert_eq!(&q, b"BAR2 end");
+    }
 }
 
 /// Chip `C` on a PCI Express link, served on a thread of its own, and the
@@ -345,7 +357,7 @@ impl PcieLink {
         let addr = listener.addr().unwrap();
         let thread = std::thread::spawn(move || {
             let stream = listener.accept().unwrap();
-            crate::link::serve(stream, C::new(None), None).unwrap();
+            crate::link::serve(stream, C::new(None, &[]), None).unwrap();
         });
         let host = Arc::new(Ram {
             bytes: Mutex::new(vec![0; HOST_SIZE as usize]),

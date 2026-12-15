@@ -1,6 +1,8 @@
 // The 4 KiB Identify data structures, one DW at a time, as controller
 // cntlid sees them. Controller c is function c, and its private namespace
 // is c + 1; controller 0 is the primary, and the rest its secondaries.
+// The Serial Number, which silicon would have in fuses, is the +serial
+// plusarg in simulation, so that each chip's subsystem is its own.
 module nvme0_identify
   import nvme0_pkg::*;
 #(
@@ -28,6 +30,19 @@ module nvme0_identify
     return pcie_ep_pkg::bswap32(s[8*len-1-32*j-:32]);
   endfunction
 
+  logic [8*40-1:0] sn;
+`ifdef SYNTHESIS
+  assign sn = SN;
+`else
+  initial begin
+    string serial;
+    sn = SN;
+    if ($value$plusargs("serial=%s", serial)) begin
+      for (int i = 0; i < 20; i++) sn[8*(19-i)+:8] = i < serial.len() ? serial[i] : " ";
+    end
+  end
+`endif
+
   logic [31:0] vqrfa, virfa;
   logic [15:0] first;
 
@@ -48,7 +63,7 @@ module nvme0_identify
       ID_CTRL: begin
         case (dw) inside
           10'd0:          data = {SSVID, VID};
-          [10'd1:10'd5]:  data = text(SN, 20, int'(dw) - 1);
+          [10'd1:10'd5]:  data = text(sn, 20, int'(dw) - 1);
           [10'd6:10'd15]: data = text(MN, 40, int'(dw) - 6);
           [10'd16:10'd17]: data = text(FR, 8, int'(dw) - 16);
           10'd19:         data = {cntlid, 8'(MDTS), 8'h02};     // CNTLID, MDTS; CMIC: controllers

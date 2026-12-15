@@ -5,7 +5,7 @@ use super::driver::*;
 use super::{le16, le32, pattern};
 use nvme_spec::cns;
 use nvme0::regs::*;
-use pci_host::Function;
+use pci_host::{BAR0, Function, VF_BAR0};
 use pci_spec as spec;
 
 const VECTORS: u16 = IDENTITY.msix_vectors as u16;
@@ -336,4 +336,28 @@ fn a_secondarys_msix_table_has_its_vectors() {
     assert_eq!(size(&mut host, 2), 1);
     assert_eq!(host.virt(OFFLINE, VQ, 1, 0).status, SUCCESS);
     assert_eq!(size(&mut host, 1), 1, "given back");
+}
+
+#[test]
+fn only_the_primary_has_a_controller_memory_buffer() {
+    let mut host = host();
+    let cmb = 2 << CMBSZ_SZ_SHIFT | 2 << CMBSZ_SZU_SHIFT | CMBSZ_RDS_MASK | CMBSZ_WDS_MASK;
+    let rc = &mut host.rc;
+    assert_eq!(rc.mem_read(BAR0 + CMBLOC, 0xf), 2, "all of BAR2");
+    assert_eq!(rc.mem_read(BAR0 + CMBSZ, 0xf), cmb, "2 MiB, for data");
+    for f in 1..=2 {
+        let bar = VF_BAR0 + u64::from(f - 1) * IDENTITY.bar0_size;
+        assert_eq!(rc.mem_read(bar + CMBSZ, 0xf), 0, "VF {f}");
+        assert_eq!(rc.cfg_read_of(f, spec::BAR0 + 8), 0, "VF {f} has no BAR2");
+    }
+
+    let cmb: u64 = 0x40_0000_0000;
+    rc.cfg_write(spec::BAR0 + 8, 0xf, cmb as u32);
+    rc.cfg_write(spec::BAR0 + 12, 0xf, (cmb >> 32) as u32);
+    let end = cmb + IDENTITY.bar2_size;
+    let data = pattern(7, 128);
+    rc.mmio_write(end - 128, &data);
+    let mut back = [0; 128];
+    rc.mmio_read(end - 128, &mut back);
+    assert_eq!(back[..], data);
 }

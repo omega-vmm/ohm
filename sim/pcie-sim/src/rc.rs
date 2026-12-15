@@ -123,24 +123,39 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&[&tx], 0);
     }
 
+    /// The completion of `req`; of a read completed in several, one with
+    /// all their data and the first's Byte Count and Lower Address, failed
+    /// if one did.
     pub fn request(&mut self, req: &Request) -> Result<Completion, RcError> {
         assert!(!req.is_posted(), "{req} gets no completion");
         let tag = self.next_tag();
         let tx = req.encode(ROOT, tag);
         debug!("-> {req}  tag {tag}  {tx:08x?}");
         let start = self.cycle;
-        let rx = self.exchange(&[&tx], 1).and_then(|mut rx| rx.pop());
+        let rx = self.exchange(&[&tx], 1).filter(|rx| !rx.is_empty());
         let rx = rx.ok_or_else(|| {
             warn!("completion timeout for {req}");
             RcError::Timeout
         })?;
         let cycles = self.cycle - start;
-        let cpl = Completion::decode(&rx).map_err(RcError::Malformed)?;
-        if cpl.tag != tag || cpl.requester != ROOT {
-            return Err(RcError::Mismatch(cpl));
+        let mut whole: Option<Completion> = None;
+        for tlp in rx {
+            let cpl = Completion::decode(&tlp).map_err(RcError::Malformed)?;
+            if cpl.tag != tag || cpl.requester != ROOT {
+                return Err(RcError::Mismatch(cpl));
+            }
+            debug!("<- {cpl}  ({cycles} cycles)");
+            match &mut whole {
+                None => whole = Some(cpl),
+                Some(w) => {
+                    if cpl.status != CplStatus::Success {
+                        w.status = cpl.status;
+                    }
+                    w.data.extend(cpl.data);
+                }
+            }
         }
-        debug!("<- {cpl}  ({cycles} cycles)");
-        Ok(cpl)
+        Ok(whole.unwrap())
     }
 
     const fn next_tag(&mut self) -> u8 {

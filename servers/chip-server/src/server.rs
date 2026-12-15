@@ -29,6 +29,17 @@ struct Args {
     /// Connect the device's Ethernet port, if it has one, to this tap interface
     #[arg(long)]
     tap: Option<String>,
+    /// Verilog plusargs for the device, such as +serial=0002
+    #[arg(value_name = "+NAME=VALUE", value_parser = plusarg)]
+    plusargs: Vec<String>,
+}
+
+fn plusarg(arg: &str) -> Result<String, &'static str> {
+    if arg.starts_with('+') {
+        Ok(arg.to_owned())
+    } else {
+        Err("a plusarg starts with +")
+    }
 }
 
 pub fn run<C: Chip>(name: &'static str) -> Result<()> {
@@ -46,7 +57,8 @@ pub fn run<C: Chip>(name: &'static str) -> Result<()> {
         }
         None => None,
     };
-    let chip = C::new(args.trace.as_deref());
+    let plusargs: Vec<&str> = args.plusargs.iter().map(String::as_str).collect();
+    let chip = C::new(args.trace.as_deref(), &plusargs);
     if let Some(addr) = args.pcie_link {
         let listener = addr.listen().with_context(|| addr.to_string())?;
         info!("listening on {addr}");

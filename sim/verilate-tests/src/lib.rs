@@ -7,7 +7,7 @@ mod tests {
 
     #[test]
     fn every_width_round_trips() {
-        let mut m = Widths::new(None);
+        let mut m = Widths::new(None, &[]);
         m.b1_i = true;
         m.b8_i = 0xff;
         m.b16_i = 0x1234;
@@ -33,7 +33,7 @@ mod tests {
 
     #[test]
     fn tick_clocks_the_model() {
-        let mut m = Counter::new(None);
+        let mut m = Counter::new(None, &[]);
         m.tick();
         m.rst_n = true;
         m.en = true;
@@ -47,9 +47,17 @@ mod tests {
     }
 
     #[test]
+    fn plusargs_reach_their_own_model() {
+        let mut a = Counter::new(None, &["+step=3"]);
+        let b = Counter::new(None, &[]);
+        a.eval();
+        assert_eq!((a.step, b.step), (3, 1));
+    }
+
+    #[test]
     fn models_are_independent() {
-        let mut a = Counter::new(None);
-        let mut b = Counter::new(None);
+        let mut a = Counter::new(None, &[]);
+        let mut b = Counter::new(None, &[]);
         for m in [&mut a, &mut b] {
             m.tick();
             m.rst_n = true;
@@ -62,8 +70,8 @@ mod tests {
 
     #[test]
     fn finish_reaches_its_own_model() {
-        let mut a = Counter::new(None);
-        let b = Counter::new(None); // constructed last: the thread's context
+        let mut a = Counter::new(None, &[]);
+        let b = Counter::new(None, &[]); // constructed last: the thread's context
         a.finish = true;
         a.tick();
         assert!(a.finished());
@@ -73,7 +81,7 @@ mod tests {
     #[test]
     fn trace_records_a_waveform() {
         let path = std::env::temp_dir().join(format!("counter-{}.vcd", std::process::id()));
-        let mut m = Counter::new(Some(&path));
+        let mut m = Counter::new(Some(&path), &[]);
         m.tick();
         m.flush_trace();
         let vcd = std::fs::read_to_string(&path).unwrap();

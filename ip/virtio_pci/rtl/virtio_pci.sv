@@ -111,6 +111,15 @@ module virtio_pci #(
       .app_rd_data  (app_rd_data),
       .app_wr_ack   (app_wr_ack),
       .app_wr_err   (app_wr_err),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .mem_req      (),
+      .mem_we       (),
+      .mem_addr     (),
+      .mem_wr_data  (),
+      .mem_wr_biten (),
+      /* verilator lint_on PINCONNECTEMPTY */
+      .mem_ack      (1'b0),
+      .mem_rd_data  ('0),
       .rq_valid     (rq_valid),
       .rq_ready     (rq_ready),
       .rq_fn        ('0),

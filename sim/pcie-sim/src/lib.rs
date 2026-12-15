@@ -19,6 +19,8 @@ pub struct Identity {
     pub subsys_vendor_id: u16,
     pub subsys_id: u16,
     pub bar0_size: u64,
+    /// The PF's 64-bit prefetchable BAR2, 0 for none.
+    pub bar2_size: u64,
     pub msix_vectors: u32,
     pub msix_offset: u64,
     /// SR-IOV VFs, 0 for none; VF n is function n.

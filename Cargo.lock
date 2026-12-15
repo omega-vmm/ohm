@@ -907,6 +907,7 @@ dependencies = [
  "log",
  "pci-irq",
  "pci-spec",
+ "pcie-link",
  "vm-memory",
  "vmm-api",
  "vmm-sys-util",

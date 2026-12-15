@@ -53,7 +53,9 @@ pub trait Chip: std::fmt::Debug + Sized + 'static {
 
     const ETH: bool = false;
 
-    fn new(trace: Option<&Path>) -> Self;
+    /// The chip, dumping a VCD waveform to `trace`, with Verilog
+    /// `plusargs` such as `+name=value`.
+    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self;
 
     /// One clock cycle: the outputs before the edge, given `input`.
     fn cycle(&mut self, input: &ChipIn) -> ChipOut;
@@ -88,8 +90,8 @@ macro_rules! impl_chip {
             const IDENTITY: $crate::Identity = $id;
             const ETH: bool = $eth;
 
-            fn new(trace: ::std::option::Option<&::std::path::Path>) -> Self {
-                <$model>::new(trace)
+            fn new(trace: ::std::option::Option<&::std::path::Path>, plusargs: &[&str]) -> Self {
+                <$model>::new(trace, plusargs)
             }
 
             fn cycle(&mut self, input: &$crate::chip::ChipIn) -> $crate::chip::ChipOut {

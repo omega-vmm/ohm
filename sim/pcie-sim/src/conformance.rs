@@ -9,7 +9,7 @@ use pcie_sim::chip::Chip;
 use pcie_sim::rc::{EP_BDF, RootComplex};
 
 fn rc<C: Chip>() -> RootComplex<C> {
-    RootComplex::new(C::new(None))
+    RootComplex::new(C::new(None, &[]))
 }
 
 pub fn enumeration<C: Chip>() {
@@ -125,10 +125,18 @@ pub fn bar_sizing<C: Chip>() {
         !(id.bar0_size as u32 - 1),
         "BAR0 size"
     );
+    let bar2 = (id.bar2_size != 0).then(|| {
+        let size = !(id.bar2_size - 1);
+        [size as u32 | 0xc, (size >> 32) as u32]
+    });
     for bar in (spec::BAR0 + 4..=spec::BAR5).step_by(4) {
         rc.cfg_write(bar, 0xf, 0xffff_ffff);
         let n = (bar - spec::BAR0) / 4;
-        assert_eq!(rc.cfg_read(bar), 0, "BAR{n} unimplemented");
+        let want = match (n, bar2) {
+            (2 | 3, Some(bar2)) => bar2[usize::from(n - 2)],
+            _ => 0,
+        };
+        assert_eq!(rc.cfg_read(bar), want, "BAR{n}");
     }
     rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32 | 0x123);
     assert_eq!(rc.cfg_read(spec::BAR0), BAR0 as u32);

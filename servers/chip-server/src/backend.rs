@@ -11,13 +11,17 @@ use std::path::Path;
 use vfio_bindings::bindings::vfio::{
     VFIO_IRQ_INFO_EVENTFD, VFIO_IRQ_INFO_NORESIZE, VFIO_IRQ_SET_ACTION_TRIGGER,
     VFIO_IRQ_SET_DATA_EVENTFD, VFIO_IRQ_SET_DATA_NONE, VFIO_PCI_BAR0_REGION_INDEX,
-    VFIO_PCI_CONFIG_REGION_INDEX, VFIO_PCI_MSIX_IRQ_INDEX, VFIO_PCI_NUM_IRQS, VFIO_PCI_NUM_REGIONS,
-    VFIO_REGION_INFO_FLAG_READ, VFIO_REGION_INFO_FLAG_WRITE, vfio_region_info,
+    VFIO_PCI_BAR2_REGION_INDEX, VFIO_PCI_CONFIG_REGION_INDEX, VFIO_PCI_MSIX_IRQ_INDEX,
+    VFIO_PCI_NUM_IRQS, VFIO_PCI_NUM_REGIONS, VFIO_REGION_INFO_FLAG_READ,
+    VFIO_REGION_INFO_FLAG_WRITE, vfio_region_info,
 };
 use vfio_user::{DmaMapFlags, DmaUnmapFlags, IrqInfo, Server, ServerBackend, ServerRegion};
 
 pub const CONFIG_REGION: u32 = VFIO_PCI_CONFIG_REGION_INDEX;
 pub const BAR0_REGION: u32 = VFIO_PCI_BAR0_REGION_INDEX;
+pub const BAR2_REGION: u32 = VFIO_PCI_BAR2_REGION_INDEX;
+/// Where BAR2 is for the endpoint if the hypervisor puts it nowhere.
+const BAR2_AT: u64 = 1 << 40;
 
 pub const CONFIG_SIZE: u64 = 4096;
 /// A chip over vfio-user is its PF alone: the extended capabilities, ARI
@@ -29,14 +33,16 @@ pub const MSIX_IRQ: u32 = VFIO_PCI_MSIX_IRQ_INDEX;
 enum Region {
     Config,
     Bar0,
+    Bar2,
 }
 
 #[derive(Debug)]
 pub struct Backend<C> {
     rc: RootComplex<C>,
     /// The hypervisor keeps the guest's BAR addresses to itself, so MRd/MWr
-    /// go to whatever the endpoint's BAR0 register holds.
+    /// go to whatever the endpoint's BAR0 register holds; and BAR2's.
     bar0: Option<u64>,
+    bar2: Option<u64>,
     /// The hypervisor also keeps the MSI-X table to itself, so the device's
     /// own table is filled in here: every vector at the bottom of the MSI
     /// window, with its number as data.
@@ -54,6 +60,7 @@ fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
     let name = match region {
         Region::Config => "config",
         Region::Bar0 => "bar0",
+        Region::Bar2 => "bar2",
     };
     info!("{dir} {name}[{offset:#05x}] {v:#0w$x}", w = 2 + 2 * n);
 }
@@ -63,6 +70,7 @@ impl<C: Chip> Backend<C> {
         Self {
             rc: RootComplex::new(chip),
             bar0: None,
+            bar2: None,
             msix: Vec::new(),
         }
     }
@@ -125,10 +133,34 @@ impl<C: Chip> Backend<C> {
         })
     }
 
+    fn bar2_base(&mut self) -> u64 {
+        if let Some(bar) = self.bar2 {
+            return bar;
+        }
+        let reg = |rc: &mut RootComplex<C>, n: u16| u64::from(rc.cfg_read(BAR0 + 4 * n));
+        let mut bar = (reg(&mut self.rc, 3) << 32 | reg(&mut self.rc, 2)) & !0xf;
+        if bar == 0 {
+            self.rc.cfg_write(BAR0 + 8, 0xf, BAR2_AT as u32);
+            self.rc.cfg_write(BAR0 + 12, 0xf, (BAR2_AT >> 32) as u32);
+            bar = BAR2_AT;
+        }
+        debug!("endpoint BAR2 = {bar:#x}");
+        *self.bar2.insert(bar)
+    }
+
+    /// The endpoint's address of `offset` into BAR `region`.
+    fn bar_address(&mut self, region: Region, offset: u64) -> u64 {
+        match region {
+            Region::Bar2 => self.bar2_base() + offset,
+            Region::Bar0 | Region::Config => self.bar0_base() + offset,
+        }
+    }
+
     fn region(index: u32, offset: u64, len: usize) -> io::Result<Region> {
         let (region, size) = match index {
             CONFIG_REGION => (Region::Config, CONFIG_SIZE),
             BAR0_REGION => (Region::Bar0, C::IDENTITY.bar0_size),
+            BAR2_REGION if C::IDENTITY.bar2_size != 0 => (Region::Bar2, C::IDENTITY.bar2_size),
             _ => return Err(io::Error::other(format!("no such region {index}"))),
         };
         if offset.checked_add(len as u64).is_none_or(|end| end > size) {
@@ -142,8 +174,8 @@ impl<C: Chip> ServerBackend for Backend<C> {
     fn region_read(&mut self, index: u32, offset: u64, data: &mut [u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
         match region {
-            Region::Bar0 => {
-                let addr = self.bar0_base() + offset;
+            Region::Bar0 | Region::Bar2 => {
+                let addr = self.bar_address(region, offset);
                 self.rc.mmio_read(addr, data);
             }
             Region::Config => {
@@ -166,8 +198,8 @@ impl<C: Chip> ServerBackend for Backend<C> {
     fn region_write(&mut self, index: u32, offset: u64, data: &[u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
         match region {
-            Region::Bar0 => {
-                let addr = self.bar0_base() + offset;
+            Region::Bar0 | Region::Bar2 => {
+                let addr = self.bar_address(region, offset);
                 self.rc.mmio_write(addr, data);
             }
             Region::Config => {
@@ -178,8 +210,10 @@ impl<C: Chip> ServerBackend for Backend<C> {
                     let reg = reg as u16;
                     self.rc
                         .cfg_write(reg, byte_enables(byte, n), u32::from_le_bytes(bytes));
-                    if reg == BAR0 {
-                        self.bar0 = None;
+                    match reg {
+                        BAR0 => self.bar0 = None,
+                        r if r == BAR0 + 8 || r == BAR0 + 12 => self.bar2 = None,
+                        _ => {}
                     }
                     i += n;
                 }
@@ -214,6 +248,7 @@ impl<C: Chip> ServerBackend for Backend<C> {
         info!("device reset");
         self.rc.reset();
         self.bar0 = None;
+        self.bar2 = None;
         self.msix.clear();
         Ok(())
     }
@@ -247,6 +282,7 @@ pub fn listen(socket: &Path, id: &Identity) -> Result<Server, vfio_user::Error> 
             let size = match index {
                 CONFIG_REGION => CONFIG_SIZE,
                 BAR0_REGION => id.bar0_size,
+                BAR2_REGION => id.bar2_size,
                 _ => 0,
             };
             if size != 0 {
