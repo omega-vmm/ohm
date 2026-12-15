@@ -7,7 +7,7 @@ package nvme0_pkg;
   typedef logic [2:0] fn_t;
 
   localparam int QW       = $clog2(NQ);
-  localparam int NS_WORDS = NS_BLOCKS * 128;
+  localparam int NS_BYTES = NS_BLOCKS * 512;
 
   typedef enum logic [2:0] {
     ID_CTRL,

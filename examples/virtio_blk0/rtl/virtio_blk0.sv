@@ -1,15 +1,19 @@
 // virtio_blk0: a virtio block device of RAM on the virtio PCI transport
 // (virtio_pci). BAR0 is on s_axil_*, the DMA on m_axi_*; it has no BAR2.
+// The disk is a beat to a word, a bank of spram for each DW lane.
 module virtio_blk0
   import virtio_blk0_pkg::*;
 #(
     parameter int BAR0_W = virtio_blk0_id_pkg::BAR0_W,
-    parameter int BAR2_W = 12
+    parameter int BAR2_W = 12,
+    parameter int DATA_W = 512
 ) (
 `include "pcie_axi_ports.svh"
 );
 
   localparam int REGS_W = virtio_blk0_regs_pkg::VIRTIO_BLK0_REGS_MIN_ADDR_WIDTH;
+  localparam int WORDS  = DISK_BYTES / (DATA_W / 8);
+  localparam int RAM_W  = $clog2(WORDS);
 
   logic              m_axil_awvalid, m_axil_awready, m_axil_wvalid, m_axil_wready;
   logic              m_axil_bvalid, m_axil_bready, m_axil_arvalid, m_axil_arready;
@@ -40,14 +44,16 @@ module virtio_blk0
   );
 
   axi_decerr #(
-      .ADDR_W(BAR2_W)
+      .ADDR_W(BAR2_W),
+      .DATA_W(DATA_W)
   ) u_bar2 (
       .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awaddr, .s_axi_awlen, .s_axi_awsize,
-      .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata, .s_axi_wstrb, .s_axi_wlast,
-      .s_axi_bvalid, .s_axi_bready, .s_axi_bresp, .s_axi_arvalid, .s_axi_arready,
-      .s_axi_araddr, .s_axi_arlen, .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid,
-      .s_axi_rready, .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
+      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
+      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
+      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
+      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
+      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
+      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
   assign cfg_msix_table_size = '0;
@@ -56,9 +62,10 @@ module virtio_blk0
   assign hwif_in.DEVICE.CAPACITY_HI.CAPACITY.next = '0;
   assign hwif_in.DEVICE.SEG_MAX.SEG_MAX.next      = 32'(SEG_MAX);
 
-  logic        dev_reset, chain, op_ready, op_valid, op_write, fin, op_done, op_err;
-  logic        rs_valid, ws_valid, ws_ready;
-  logic [31:0] chain_rlen, chain_wlen, op_off, op_len, rs_data, ws_data;
+  logic              dev_reset, chain, op_ready, op_valid, op_write, fin, op_done, op_err;
+  logic              rs_valid, ws_valid, ws_ready;
+  logic [31:0]       chain_rlen, chain_wlen, op_off, op_len;
+  logic [DATA_W-1:0] rs_data, ws_data;
 
   assign hwif_in.ISR.QUEUE.hwclr  = dev_reset;
   assign hwif_in.ISR.CONFIG.hwclr = dev_reset;
@@ -73,7 +80,8 @@ module virtio_blk0
       .VECTORS  (virtio_blk0_id_pkg::MSIX_VECTORS),
       .NQ       (1),
       .QSIZE    (QSIZE),
-      .FEATURES (FEATURES)
+      .FEATURES (FEATURES),
+      .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
       .common_req      (hwif_out.COMMON.req),
@@ -95,22 +103,27 @@ module virtio_blk0
       /* verilator lint_on PINCONNECTEMPTY */
   );
 
-  logic             ram_we, ram_re;
-  logic [RAM_W-1:0] ram_addr;
-  logic [31:0]      ram_wdata, ram_rdata;
+  logic              ram_we, ram_re;
+  logic [RAM_W-1:0]  ram_addr;
+  logic [DATA_W-1:0] ram_wdata, ram_rdata;
 
-  virtio_blk0_req u_req (.*);
+  virtio_blk0_req #(
+      .DATA_W(DATA_W),
+      .RAM_W (RAM_W)
+  ) u_req (.*);
 
-  spram #(
-      .WORDS(DISK_DWS)
-  ) u_ram (
-      .clk,
-      .we   (ram_we),
-      .re   (ram_re),
-      .addr (ram_addr),
-      .wdata(ram_wdata),
-      .rdata(ram_rdata)
-  );
+  for (genvar i = 0; i < DATA_W / 32; i++) begin : g_ram
+    spram #(
+        .WORDS(WORDS)
+    ) u_ram (
+        .clk,
+        .we   (ram_we),
+        .re   (ram_re),
+        .addr (ram_addr),
+        .wdata(ram_wdata[32*i+:32]),
+        .rdata(ram_rdata[32*i+:32])
+    );
+  end
 
   logic unused_fn_active;  // only the PF, which is never reset
   assign unused_fn_active = ^fn_active;

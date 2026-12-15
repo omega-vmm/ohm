@@ -43,6 +43,8 @@ pub struct RootComplex<C> {
     pub memory: Memory,
     msis: Vec<u32>,
     pub ta: TranslationAgent,
+    /// The header of each request the device sent.
+    pub requests: Vec<[u32; 4]>,
 }
 
 /// The root complex's Translation Agent: the translations it gives to
@@ -93,6 +95,7 @@ impl<C: Chip> RootComplex<C> {
             memory: Memory::default(),
             msis: Vec::new(),
             ta: TranslationAgent::default(),
+            requests: Vec::new(),
         }
     }
 
@@ -205,6 +208,7 @@ impl<C: Chip> RootComplex<C> {
             match out {
                 Some(tlp) if tlp::is_completion(&tlp) => rx.push(tlp),
                 Some(tlp) => {
+                    self.requests.push(tlp::header(&tlp));
                     let mut host = Upstream {
                         memory: &mut self.memory,
                         msis: &mut self.msis,

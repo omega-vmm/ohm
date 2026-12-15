@@ -7,7 +7,8 @@ module nvme0
   import nvme0_pkg::*;
 #(
     parameter int BAR0_W = nvme0_id_pkg::BAR0_W,
-    parameter int BAR2_W = nvme0_id_pkg::BAR2_W
+    parameter int BAR2_W = nvme0_id_pkg::BAR2_W,
+    parameter int DATA_W = 512
 ) (
 `include "pcie_axi_ports.svh"
 );
@@ -15,6 +16,7 @@ module nvme0
   localparam int REGS_W  = nvme0_regs_pkg::NVME0_REGS_MIN_ADDR_WIDTH;
   localparam int VECTORS = nvme0_id_pkg::MSIX_VECTORS;
   localparam int NC      = 1 + nvme0_id_pkg::TOTAL_VFS;
+  localparam int NS_ROWS = NS_BYTES / (DATA_W / 8);
 
   typedef logic [BAR0_W+2:0] addr_t;
   typedef addr_t bases_t[NC];
@@ -63,8 +65,8 @@ module nvme0
   logic [63:12]     asq[NC], acq[NC];
   logic [15:0]      vectors[NC];
   logic             ram_we, ram_re;
-  logic [$clog2(NC*NS_WORDS)-1:0] ram_addr;
-  logic [31:0]      ram_wdata, ram_rdata;
+  logic [$clog2(NC*NS_ROWS)-1:0] ram_addr;
+  logic [DATA_W-1:0] ram_wdata, ram_rdata;
 
   // Each controller's registers, held in reset while its function is.
   for (genvar c = 0; c < NC; c++) begin : g_ctl
@@ -121,48 +123,54 @@ module nvme0
       .VID    (nvme0_id_pkg::VENDOR_ID),
       .SSVID  (nvme0_id_pkg::SUBSYS_VENDOR_ID),
       .VECTORS(VECTORS),
-      .NC     (NC)
+      .NC     (NC),
+      .DATA_W (DATA_W)
   ) u_ctrl (
       .clk, .rst_n,
       .cc_en,
       .mqes(hwif_out[0].CAP_LO.MQES.value),
       .asqs, .acqs, .asq, .acq, .sq_tail, .cq_head, .sq_db_clr, .cq_db_clr,
       .rdy, .cfs, .ctl_rst, .vectors,
-      .m_axi_awvalid, .m_axi_awready, .m_axi_awaddr, .m_axi_awlen, .m_axi_awsize,
-      .m_axi_awburst, .m_axi_awuser, .m_axi_wvalid, .m_axi_wready, .m_axi_wdata,
-      .m_axi_wstrb, .m_axi_wlast, .m_axi_bvalid, .m_axi_bready, .m_axi_bresp,
-      .m_axi_arvalid, .m_axi_arready, .m_axi_araddr, .m_axi_arlen, .m_axi_arsize,
-      .m_axi_arburst, .m_axi_aruser, .m_axi_rvalid, .m_axi_rready, .m_axi_rdata,
-      .m_axi_rresp, .m_axi_rlast,
+      .m_axi_awvalid, .m_axi_awready, .m_axi_awid, .m_axi_awaddr, .m_axi_awlen,
+      .m_axi_awsize, .m_axi_awburst, .m_axi_awuser, .m_axi_wvalid, .m_axi_wready,
+      .m_axi_wdata, .m_axi_wstrb, .m_axi_wlast, .m_axi_bvalid, .m_axi_bready, .m_axi_bid,
+      .m_axi_bresp, .m_axi_arvalid, .m_axi_arready, .m_axi_arid, .m_axi_araddr,
+      .m_axi_arlen, .m_axi_arsize, .m_axi_arburst, .m_axi_aruser, .m_axi_rvalid,
+      .m_axi_rready, .m_axi_rid, .m_axi_rdata, .m_axi_rresp, .m_axi_rlast,
       .irq_valid, .irq_fn, .irq_vector,
       .ram_we, .ram_re, .ram_addr, .ram_wdata, .ram_rdata,
       .busy
   );
 
   nvme0_cmb #(
-      .ADDR_W(BAR2_W)
+      .ADDR_W(BAR2_W),
+      .DATA_W(DATA_W)
   ) u_cmb (
       .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awaddr, .s_axi_awlen, .s_axi_awsize,
-      .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata, .s_axi_wstrb,
-      .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bresp, .s_axi_arvalid,
-      .s_axi_arready, .s_axi_araddr, .s_axi_arlen, .s_axi_arsize, .s_axi_arburst,
-      .s_axi_rvalid, .s_axi_rready, .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
+      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
+      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
+      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
+      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
+      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
+      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
   assign cfg_ext_read_data       = '0;
   assign cfg_ext_read_data_valid = 1'b0;
 
-  spram #(
-      .WORDS(NC * NS_WORDS)
-  ) u_ram (
-      .clk  (clk),
-      .we   (ram_we),
-      .re   (ram_re),
-      .addr (ram_addr),
-      .wdata(ram_wdata),
-      .rdata(ram_rdata)
-  );
+  // The namespaces, a row of DATA_W bits at each address, a bank for each DW.
+  for (genvar k = 0; k < DATA_W / 32; k++) begin : g_ram
+    spram #(
+        .WORDS(NC * NS_ROWS)
+    ) u_ram (
+        .clk  (clk),
+        .we   (ram_we),
+        .re   (ram_re),
+        .addr (ram_addr),
+        .wdata(ram_wdata[32*k+:32]),
+        .rdata(ram_rdata[32*k+:32])
+    );
+  end
 
   logic unused;
   assign unused = ^{fn_active, cfg_ext_read_received, cfg_ext_write_received,

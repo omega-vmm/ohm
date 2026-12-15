@@ -35,6 +35,11 @@ pub struct CfgIn {
     pub flr_in_process: u8,
     /// `cfg_ats_control_enable`: ATS Enable of each function.
     pub ats_control_enable: u8,
+    /// `cfg_max_payload` and `cfg_max_read_req`: the PF's Max Payload Size
+    /// and Max Read Request Size, encoded as in Device Control: 128 bytes
+    /// shifted left by each.
+    pub max_payload: u8,
+    pub max_read_req: u8,
     /// `cfg_ext_*`: an access to the configuration registers the user
     /// keeps; a read is answered with `cfg_ext_read_data_valid`.
     pub ext_read_received: bool,
@@ -172,6 +177,8 @@ macro_rules! impl_chip {
                 self.cfg_vf_enable = i.cfg.vf_enable;
                 self.cfg_flr_in_process = i.cfg.flr_in_process;
                 self.cfg_ats_control_enable = i.cfg.ats_control_enable;
+                self.cfg_max_payload = i.cfg.max_payload;
+                self.cfg_max_read_req = i.cfg.max_read_req;
                 self.cfg_ext_read_received = i.cfg.ext_read_received;
                 self.cfg_ext_write_received = i.cfg.ext_write_received;
                 self.cfg_ext_register_number = i.cfg.ext_register_number;

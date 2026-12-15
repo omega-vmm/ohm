@@ -3,21 +3,29 @@
 //! AWS F2 shell is.
 //!
 //! A `Device` sees its BARs as AXI slaves and makes DMA as an AXI master,
-//! each through `Bus`, a burst's `user` its function. `AxiBridge` is the standard shell: `Completer` turns
-//! CQ requests into one access a DW and completes reads on CC, each
-//! completion ending at a 128-byte boundary; `Requester` turns bursts into
-//! RQ requests that end at 128-byte boundaries and reads' RC completions
-//! back into data. A custom shell is a `Chip` that uses either, or neither.
+//! each through `Bus`. `AxiBridge` is the standard shell:
 //!
+//! - `Completer` takes requests from CQ while earlier ones are in progress,
+//!   and makes their accesses in order, a read's once the writes before it
+//!   are answered, as `PCIe` orders them: a DW at a time to BAR0, an
+//!   AXI4-Lite slave, and as bursts to BAR2, an AXI4 one. It completes
+//!   reads on CC in parts that end at Max Payload Size boundaries.
+//! - `Requester` keeps many bursts in flight, each read request with a tag
+//!   of its own, and answers bursts with the same ID in order. A burst's
+//!   requests end at boundaries of the Max Payload Size for writes, of the
+//!   Max Read Request Size for reads, and around bytes a write leaves out.
+//!
+//! A custom shell is a `Chip` that uses either, or neither.
 //! `pcie_axi_bridge` is the same bridge in RTL.
 
 use crate::Identity;
 use crate::atc::{Atc, AtcRequest};
-use crate::axi::{AxiError, AxiResult, Burst, Response};
+use crate::axi::{AxiError, AxiResult, Burst, Op, Response};
 use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, req, rq_user};
 use crate::chip::{CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut};
 use crate::config::MAX_FNS;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,14 +36,14 @@ pub enum Bar {
     Bar2,
 }
 
-/// A one-DW access to a BAR.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// An access to a BAR: of one DW to BAR0, of a burst within a 1 KiB
+/// boundary to BAR2.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Access {
     pub bar: Bar,
     pub func: u8,
     pub offset: u64,
-    /// The data and strobes of a write.
-    pub write: Option<(u32, u8)>,
+    pub op: Op,
 }
 
 /// An access to configuration DW `reg` of `func` that the device keeps
@@ -54,10 +62,10 @@ pub struct ConfigAccess {
 pub struct Bus {
     rst_n: bool,
     fn_active: u8,
-    access: Option<Access>,
-    response: Option<AxiResult<u32>>,
+    accesses: VecDeque<Access>,
+    results: VecDeque<AxiResult<Vec<u32>>>,
     bursts: VecDeque<Burst>,
-    done: VecDeque<Response>,
+    responses: VecDeque<Response>,
     irq: VecDeque<(u8, u8)>,
     config: Option<ConfigAccess>,
     config_data: Option<u32>,
@@ -79,26 +87,26 @@ impl Bus {
         self.fn_active
     }
 
-    /// The BAR access the shell waits on, for `respond` to answer.
-    pub const fn access(&mut self) -> Option<Access> {
-        self.access.take()
+    /// The oldest BAR access not yet taken. Accesses are answered with
+    /// `respond` in the order they are taken.
+    pub fn access(&mut self) -> Option<Access> {
+        self.accesses.pop_front()
     }
 
-    /// Answers the last access, a read with its data.
-    pub const fn respond(&mut self, response: AxiResult<u32>) {
-        self.response = Some(response);
+    /// Answers the oldest access unanswered: a read with its data.
+    pub fn respond(&mut self, result: AxiResult<Vec<u32>>) {
+        self.results.push_back(result);
     }
 
-    /// Makes `burst` after those before it.
+    /// Makes `burst`. It stays within a 4 KiB page, or fails with SLVERR.
     pub fn burst(&mut self, burst: Burst) {
         self.bursts.push_back(burst);
     }
 
-    /// The response to the oldest burst not yet answered: a read's data, a
-    /// write's none. A write is answered once its requests are sent, so an
-    /// interrupt raised after it follows them.
+    /// A burst's response. A write is answered once its requests are sent,
+    /// so an interrupt raised after it follows them.
     pub fn completion(&mut self) -> Option<Response> {
-        self.done.pop_front()
+        self.responses.pop_front()
     }
 
     /// Raises MSI-X `vector` of `func`.
@@ -121,21 +129,20 @@ impl Bus {
     }
 
     /// Offers `access` to the device, to take with `access`.
-    pub const fn offer(&mut self, access: Access) {
-        self.access = Some(access);
+    pub fn offer(&mut self, access: Access) {
+        self.accesses.push_back(access);
     }
 
-    pub const fn take_response(&mut self) -> Option<AxiResult<u32>> {
-        self.response.take()
+    pub fn take_result(&mut self) -> Option<AxiResult<Vec<u32>>> {
+        self.results.pop_front()
     }
 
     pub fn take_burst(&mut self) -> Option<Burst> {
         self.bursts.pop_front()
     }
 
-    /// Answers the oldest burst taken.
     pub fn complete(&mut self, response: Response) {
-        self.done.push_back(response);
+        self.responses.push_back(response);
     }
 
     /// A function and vector to raise.
@@ -170,7 +177,11 @@ impl Bus {
 
     /// The device has work in progress, or the shell work of it.
     pub fn pending(&self) -> bool {
-        self.busy || !self.bursts.is_empty() || !self.done.is_empty() || !self.irq.is_empty()
+        self.busy
+            || !self.accesses.is_empty()
+            || !self.bursts.is_empty()
+            || !self.responses.is_empty()
+            || !self.irq.is_empty()
     }
 }
 
@@ -190,23 +201,30 @@ pub trait Device: std::fmt::Debug + Sized + 'static {
     fn flush_trace(&mut self) {}
 }
 
-/// Beats waiting to go out on a stream.
+/// Beats waiting to go out on a stream, and how many have gone.
 #[derive(Debug, Default)]
-struct Outbox(VecDeque<Axis>);
+struct Outbox {
+    beats: VecDeque<Axis>,
+    sent: u64,
+}
 
 impl Outbox {
     fn front(&self) -> Axis {
-        self.0.front().copied().unwrap_or_default()
+        self.beats.front().copied().unwrap_or_default()
     }
 
     fn take(&mut self, tready: bool) {
-        if tready {
-            self.0.pop_front();
+        if tready && self.beats.pop_front().is_some() {
+            self.sent += 1;
         }
+    }
+
+    fn pushed(&self) -> u64 {
+        self.sent + self.beats.len() as u64
     }
 }
 
-/// A CQ packet as it arrives.
+/// A packet as it arrives.
 #[derive(Debug, Default)]
 struct Inbox {
     dws: Vec<u32>,
@@ -225,29 +243,115 @@ impl Inbox {
     }
 }
 
+/// The 64-bit field that leads `dws`, in the byte order of the wire.
+fn wire_u64(dws: &[u32]) -> u64 {
+    let dw = |i: usize| u64::from(dws.get(i).copied().unwrap_or(0).swap_bytes());
+    dw(0) << 32 | dw(1)
+}
+
+/// The DWs of a Max Payload Size or Max Read Request Size field.
+const fn size_dws(field: u8) -> usize {
+    32 << if field > 5 { 5 } else { field }
+}
+
 /// The first byte that `be` enables, 0 for none.
 const fn first_byte(be: u8) -> u32 {
     if be == 0 { 0 } else { be.trailing_zeros() }
 }
 
-/// A memory request from CQ, one DW at a time.
-#[derive(Debug)]
+/// The part of DWs `at..end` of a request from DW `first` that ends at the
+/// next multiple of `size`.
+const fn part(first: u64, at: usize, end: usize, size: usize) -> Range<usize> {
+    let skew = ((first + at as u64) % size as u64) as usize;
+    let stop = at + size - skew;
+    at..if stop < end { stop } else { end }
+}
+
+/// The parts of `dws` DWs from DW `first` that end at multiples of `size`.
+fn parts(first: u64, dws: usize, size: usize) -> impl Iterator<Item = Range<usize>> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        (at < dws).then(|| {
+            let p = part(first, at, dws, size);
+            at = p.end;
+            p
+        })
+    })
+}
+
+/// The requests a write with strobes `strb` from DW `first` makes, of at
+/// most `size` DWs that end at its multiples: runs of DWs that a request's
+/// byte enables can take, whole but for a first that ends at byte 3 and a
+/// last that starts at byte 0. Bytes left out go in no request.
+fn writes(first: u64, strb: &[u8], size: usize) -> Vec<Range<usize>> {
+    const TO_TOP: [u8; 4] = [0x8, 0xc, 0xe, 0xf];
+    const FROM_BOTTOM: [u8; 4] = [0x1, 0x3, 0x7, 0xf];
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (i, &s) in strb.iter().enumerate().filter(|&(_, &s)| s & 0xf != 0) {
+        let joins = runs.last().is_some_and(|r| {
+            let last = strb[r.end - 1];
+            r.end == i
+                && !(first + i as u64).is_multiple_of(size as u64)
+                && (last == 0xf || r.len() == 1 && TO_TOP.contains(&last))
+                && FROM_BOTTOM.contains(&s)
+        });
+        if joins {
+            runs.last_mut().unwrap().end += 1;
+        } else {
+            runs.push(i..i + 1);
+        }
+    }
+    runs
+}
+
+/// A memory request from CQ.
+#[derive(Debug, Default)]
 struct Target {
     cq: Cq,
     first_be: u8,
     last_be: u8,
     payload: Vec<u32>,
-    dw: usize,
-    /// The first DW of the completion being gathered.
+    /// DWs an access takes, to a multiple of which it ends.
+    step: usize,
+    /// The first DW of the next access to make, and of the next to answer.
+    made: usize,
+    answered: usize,
+    /// The first DW of the completion being gathered, and the data from it.
     from: usize,
     data: Vec<u32>,
     err: bool,
-    waiting: bool,
+    /// Its last completion is sent.
+    done: bool,
 }
 
 impl Target {
     const fn dws(&self) -> usize {
         self.cq.dwords as usize
+    }
+
+    const fn write(&self) -> bool {
+        self.cq.req_type == req::MEM_WRITE
+    }
+
+    /// The access from DW `at`.
+    const fn access(&self, at: usize) -> Range<usize> {
+        part(self.cq.addr >> 2, at, self.dws(), self.step)
+    }
+
+    /// The end of the completion being gathered.
+    const fn completion_end(&self, mps: usize) -> usize {
+        part(self.cq.addr >> 2, self.from, self.dws(), mps).end
+    }
+
+    /// Whether an access is still to make: not past the completion a
+    /// failure ends.
+    const fn wants(&self, mps: usize) -> bool {
+        self.made < self.dws() && !self.done && !(self.err && self.made >= self.completion_end(mps))
+    }
+
+    /// Whether every access it makes is answered.
+    const fn finished(&self) -> bool {
+        self.answered == self.made && (self.done || self.write() && self.made == self.dws())
     }
 
     const fn strobe(&self, dw: usize) -> u8 {
@@ -268,9 +372,9 @@ impl Target {
         }
     }
 
-    /// The CC packet of DWs `from..=dw`, with their data unless the read
-    /// failed.
-    fn completion(&self) -> Vec<Axis> {
+    /// The CC packet of the `n` DWs from `from`, with their data unless
+    /// the read failed.
+    fn completion(&self, n: usize) -> Vec<Axis> {
         let first = self.from == 0;
         let skipped = first_byte(self.first_be);
         let cc = Cc {
@@ -284,7 +388,7 @@ impl Target {
             } else {
                 self.byte_count() + skipped - 4 * self.from as u32
             },
-            dwords: if self.err { 0 } else { self.data.len() as u32 },
+            dwords: if self.err { 0 } else { n as u32 },
             status: if self.err { CPL_CA } else { CPL_SC },
             requester: self.cq.requester,
             tag: self.cq.tag,
@@ -293,9 +397,29 @@ impl Target {
             attr: self.cq.attr,
             ..Default::default()
         };
-        let data = if self.err { &[][..] } else { &*self.data };
+        let data = if self.err { &[][..] } else { &self.data[..n] };
         let dws: Vec<u32> = cc.pack().into_iter().chain(data.iter().copied()).collect();
         axis::beats(&dws, |_, _| 0)
+    }
+
+    /// Takes the data of an access, and the completions it ends.
+    fn gather(&mut self, n: usize, result: AxiResult<Vec<u32>>, mps: usize) -> Vec<Axis> {
+        self.err |= result.is_err();
+        let mut data = result.unwrap_or_default();
+        data.resize(n, 0);
+        self.data.extend(data);
+        let mut cc = Vec::new();
+        while !self.done {
+            let n = self.completion_end(mps) - self.from;
+            if self.data.len() < n {
+                break;
+            }
+            cc.extend(self.completion(n));
+            self.data.drain(..n);
+            self.from += n;
+            self.done = self.err || self.from == self.dws();
+        }
+        cc
     }
 }
 
@@ -306,26 +430,36 @@ const INVALIDATE_COMPLETION: u8 = 0x02;
 const ROUTE_ID: u32 = 0b010;
 const AT_TRANSLATION_REQUEST: u32 = 0b01;
 const AT_TRANSLATED: u32 = 0b10;
-/// The tag of Translation Requests; bursts' requests take tags from 0.
+/// Requests the completer takes before it has answered the first, and
+/// accesses it makes before the first is answered.
+const CQ_DEPTH: usize = 8;
+const ACCESSES: usize = 8;
+/// DWs of a BAR2 access at most: 256 beats of a 32-bit bus.
+const BURST_DWS: usize = 256;
+/// Tags of read requests; the Translation Request's is apart.
+const TAGS: usize = 32;
 const TAG_TRANSLATION: u8 = 0x80;
+/// Bursts the requester keeps in flight.
+const FLIGHTS: usize = 16;
 const ATC_ENTRIES: usize = 4;
-/// DWs to a 128-byte boundary: the Read Completion Boundary, and where
-/// requests end so none exceeds the Max Payload Size.
-const BOUNDARY_DW: u64 = 32;
 
-/// The completer: CQ requests as BAR accesses, one DW at a time, and reads'
-/// completions on CC. A read that fails ends with a Completer Abort of the
-/// rest at the next 128-byte boundary.
+/// The completer: CQ requests as BAR accesses, and reads' completions on
+/// CC. A read that fails ends with a Completer Abort of the rest at the
+/// next Max Payload Size boundary.
 #[derive(Debug, Default)]
 pub struct Completer {
     cq: Inbox,
-    target: Option<Target>,
+    targets: VecDeque<Target>,
+    /// Accesses made and not answered, and the writes of them.
+    open: usize,
+    writes: usize,
     cc: Outbox,
+    mps: usize,
 }
 
 impl Completer {
     pub fn cq_tready(&self) -> bool {
-        self.target.is_none() && self.cc.0.is_empty()
+        self.targets.len() < CQ_DEPTH
     }
 
     pub fn cc(&self) -> Axis {
@@ -333,12 +467,13 @@ impl Completer {
     }
 
     pub fn busy(&self) -> bool {
-        self.target.is_some() || !self.cc.0.is_empty() || !self.cq.dws.is_empty()
+        !(self.targets.is_empty() && self.cc.beats.is_empty() && self.cq.dws.is_empty())
     }
 
-    /// One cycle's handshakes. Returns the message a CQ packet ends with,
-    /// and its payload.
-    pub fn take(&mut self, cq: &Axis, cc_tready: bool) -> Option<(Msg, Vec<u32>)> {
+    /// One cycle's handshakes, with the hard IP's configuration. Returns
+    /// the message a CQ packet ends with, and its payload.
+    pub fn take(&mut self, cq: &Axis, cc_tready: bool, cfg: &CfgIn) -> Option<(Msg, Vec<u32>)> {
+        self.mps = size_dws(cfg.max_payload);
         self.cc.take(cc_tready);
         if !(cq.tvalid && self.cq_tready()) {
             return None;
@@ -350,16 +485,13 @@ impl Completer {
         }
         let be = |at: u32| (user >> at & 0xf) as u8;
         if d.dwords > 0 && matches!(d.req_type, req::MEM_READ | req::MEM_WRITE) {
-            self.target = Some(Target {
+            self.targets.push_back(Target {
                 cq: d,
                 first_be: be(cq_user::FIRST_BE),
                 last_be: be(cq_user::LAST_BE),
                 payload: dws[4..].to_vec(),
-                dw: 0,
-                from: 0,
-                data: Vec::new(),
-                err: false,
-                waiting: false,
+                step: if d.bar_id == 2 { BURST_DWS } else { 1 },
+                ..Target::default()
             });
         }
         None
@@ -367,71 +499,119 @@ impl Completer {
 
     /// The next access to make.
     pub fn access(&mut self) -> Option<Access> {
-        let t = self.target.as_mut().filter(|t| !t.waiting)?;
-        t.waiting = true;
-        let mask = (1_u64 << t.cq.bar_aperture) - 1;
-        let write = t.cq.req_type == req::MEM_WRITE;
+        if self.open == ACCESSES {
+            return None;
+        }
+        let mps = self.mps;
+        let t = self.targets.iter_mut().find(|t| t.wants(mps))?;
+        if !t.write() && self.writes > 0 {
+            return None;
+        }
+        let r = t.access(t.made);
+        t.made = r.end;
+        self.open += 1;
+        let op = if t.write() {
+            self.writes += 1;
+            let data = r.clone().map(|i| t.payload.get(i).copied().unwrap_or(0));
+            Op::Write {
+                data: data.collect(),
+                strb: r.clone().map(|i| t.strobe(i)).collect(),
+            }
+        } else {
+            Op::Read(r.len())
+        };
+        let (bar, mask) = (t.cq.bar_id, (1_u64 << t.cq.bar_aperture) - 1);
         Some(Access {
-            bar: if t.cq.bar_id == 2 {
-                Bar::Bar2
-            } else {
-                Bar::Bar0
-            },
+            bar: if bar == 2 { Bar::Bar2 } else { Bar::Bar0 },
             func: t.cq.target_function,
-            offset: (t.cq.addr & mask) + 4 * t.dw as u64,
-            write: write.then(|| (t.payload.get(t.dw).copied().unwrap_or(0), t.strobe(t.dw))),
+            offset: (t.cq.addr & mask) + 4 * r.start as u64,
+            op,
         })
     }
 
-    /// The response to the last access.
-    pub fn respond(&mut self, response: AxiResult<u32>) {
-        let Some(t) = self.target.as_mut() else {
+    /// The result of the oldest access unanswered.
+    pub fn respond(&mut self, result: AxiResult<Vec<u32>>) {
+        let mps = self.mps;
+        let Some(t) = self.targets.iter_mut().find(|t| t.answered < t.made) else {
             return;
         };
-        t.waiting = false;
-        let last = t.dw + 1 == t.dws();
-        if t.cq.req_type == req::MEM_WRITE {
-            t.dw += 1;
-            if last {
-                self.target = None;
-            }
-            return;
+        let n = t.access(t.answered).len();
+        t.answered += n;
+        self.open -= 1;
+        if t.write() {
+            self.writes -= 1;
+        } else if !t.done {
+            let cc = t.gather(n, result, mps);
+            self.cc.beats.extend(cc);
         }
-        t.err |= response.is_err();
-        t.data.push(response.unwrap_or(0));
-        let boundary = ((t.cq.addr >> 2) + t.dw as u64 + 1).is_multiple_of(BOUNDARY_DW);
-        t.dw += 1;
-        if last || boundary {
-            self.cc.0.extend(t.completion());
-            t.from = t.dw;
-            t.data.clear();
-            if last || t.err {
-                self.target = None;
-            }
+        while self.targets.front().is_some_and(Target::finished) {
+            self.targets.pop_front();
         }
     }
 }
 
-/// A burst in flight: a read's data, which tag fills which beats.
+/// A burst in flight, answered once it is done, and every earlier one in
+/// flight of its kind and ID answered.
 #[derive(Debug)]
 struct Flight {
-    write: bool,
-    data: Vec<u32>,
-    /// Each tag's next beat and end, and whether it is complete.
-    tags: Vec<(usize, usize, bool)>,
+    seq: u64,
+    id: u16,
+    wait: Wait,
     err: bool,
 }
 
+/// What a burst in flight waits for.
+#[derive(Debug)]
+enum Wait {
+    /// A write: RQ to have sent this many beats, its requests' among them.
+    Sent(u64),
+    /// A read: its requests still open to complete, which fill `data`.
+    Reads { open: usize, data: Vec<u32> },
+}
+
+impl Flight {
+    const fn write(&self) -> bool {
+        matches!(self.wait, Wait::Sent(_))
+    }
+
+    const fn done(&self, sent: u64) -> bool {
+        match self.wait {
+            Wait::Sent(end) => sent >= end,
+            Wait::Reads { open, .. } => open == 0,
+        }
+    }
+
+    fn response(self) -> Response {
+        let (id, write) = (self.id, self.write());
+        let result = match self.wait {
+            _ if self.err => Err(AxiError::Slave),
+            Wait::Sent(_) => Ok(Vec::new()),
+            Wait::Reads { data, .. } => Ok(data),
+        };
+        Response { id, write, result }
+    }
+}
+
+/// A read request: the DWs of its burst it fills.
+#[derive(Clone, Copy, Debug)]
+struct Tag {
+    flight: u64,
+    next: usize,
+    end: usize,
+}
+
 /// The requester: bursts as RQ requests through the `Atc`, and the
-/// completions of reads from RC. Bursts go one at a time, and fail with
-/// SLVERR while their function's Bus Master Enable is clear.
+/// completions of reads from RC. A burst of a function whose Bus Master
+/// Enable is clear, or across a 4 KiB page, fails with SLVERR.
 #[derive(Debug)]
 pub struct Requester {
     rq: Outbox,
     rc: Inbox,
     atc: Atc,
-    burst: Option<Burst>,
-    flight: Option<Flight>,
+    queue: VecDeque<Burst>,
+    flights: VecDeque<Flight>,
+    tags: [Option<Tag>; TAGS],
+    seq: u64,
     done: VecDeque<Response>,
 }
 
@@ -441,8 +621,10 @@ impl Default for Requester {
             rq: Outbox::default(),
             rc: Inbox::default(),
             atc: Atc::new(ATC_ENTRIES),
-            burst: None,
-            flight: None,
+            queue: VecDeque::new(),
+            flights: VecDeque::new(),
+            tags: [None; TAGS],
+            seq: 0,
             done: VecDeque::new(),
         }
     }
@@ -453,33 +635,31 @@ impl Requester {
         self.rq.front()
     }
 
-    pub const fn idle(&self) -> bool {
-        self.burst.is_none() && self.flight.is_none()
-    }
-
     pub fn busy(&self) -> bool {
-        !self.idle() || !self.rq.0.is_empty() || !self.rc.dws.is_empty() || self.atc.busy()
+        !(self.queue.is_empty()
+            && self.flights.is_empty()
+            && self.rq.beats.is_empty()
+            && self.rc.dws.is_empty())
+            || self.atc.busy()
     }
 
-    /// The response to the oldest burst not yet answered.
+    /// A burst's response.
     pub fn completion(&mut self) -> Option<Response> {
         self.done.pop_front()
     }
 
-    /// Starts `burst`, when `idle`.
+    /// Makes `burst`, after those before it.
     pub fn start(&mut self, burst: Burst) {
-        self.burst = Some(burst);
+        self.queue.push_back(burst);
     }
 
     /// An Invalidate Request, from its CQ descriptor and payload.
     pub fn invalidate(&mut self, m: &Msg, payload: &[u32]) {
-        let wire = |i: usize| u64::from(payload.get(i).copied().unwrap_or(0).swap_bytes());
         let func = (m.header[0] >> 16) as u8;
-        self.atc
-            .invalidate(func, m.requester, m.tag, wire(0) << 32 | wire(1));
+        (self.atc).invalidate(func, m.requester, m.tag, wire_u64(payload));
     }
 
-    /// One cycle's handshakes, with the hard IP's configuration status.
+    /// One cycle's handshakes, with the hard IP's configuration.
     pub fn take(&mut self, rq_tready: bool, rc: &Axis, cfg: &CfgIn) {
         self.rq.take(rq_tready);
         if rc.tvalid
@@ -491,86 +671,114 @@ impl Requester {
             all | u8::from(cfg.function_status >> (4 * f + 2) & 1 != 0) << f
         });
         self.atc.update(cfg.ats_control_enable, bus_master);
-        if let Some(request) = self.atc.request(self.flight.is_some(), bus_master) {
+        if let Some(request) = self.atc.request(!self.flights.is_empty(), bus_master) {
             self.atc.sent(request);
             self.send_atc(request);
         }
-        if self.flight.is_none()
-            && let Some(burst) = self.burst.take()
+        let (mps, mrrs) = (size_dws(cfg.max_payload), size_dws(cfg.max_read_req));
+        while self.flights.len() < FLIGHTS
+            && let Some(b) = self.queue.front()
         {
-            let (user, addr, write) = match &burst {
-                Burst::Read { user, addr, .. } => (*user, *addr, false),
-                Burst::Write { user, addr, .. } => (*user, *addr, true),
-            };
-            if bus_master >> user & 1 == 0 {
-                self.done.push_back(Err(AxiError::Slave));
-            } else if let Some((addr, translated)) =
-                self.atc
-                    .translate(user, write, addr, cfg.ats_control_enable, bus_master)
-            {
-                self.send_burst(burst, addr, translated);
-            } else {
-                self.burst = Some(burst);
+            let in_page = (b.addr & 0xfff) as usize + 4 * b.op.dws() <= 0x1000;
+            if bus_master >> b.user & 1 == 0 || !in_page {
+                let b = self.queue.pop_front().unwrap();
+                self.fail(&b);
+                continue;
             }
+            let write = b.op.is_write();
+            let free = || self.tags.iter().filter(|t| t.is_none()).count();
+            if !write && parts(b.addr >> 2, b.op.dws(), mrrs).count() > free() {
+                break;
+            }
+            let ats = cfg.ats_control_enable;
+            let Some((addr, translated)) =
+                self.atc.translate(b.user, write, b.addr, ats, bus_master)
+            else {
+                break;
+            };
+            let b = self.queue.pop_front().unwrap();
+            self.send_burst(&b, addr, translated, if write { mps } else { mrrs });
         }
-        if let Some(f) = &self.flight
-            && (f.write && self.rq.0.is_empty() || !f.write && f.tags.iter().all(|t| t.2))
-        {
-            let f = self.flight.take().unwrap();
-            self.done.push_back(if f.err {
-                Err(AxiError::Slave)
-            } else if f.write {
-                Ok(Vec::new())
+        self.answer();
+    }
+
+    fn fly(&mut self, id: u16, wait: Wait, err: bool) {
+        let seq = self.seq;
+        self.seq += 1;
+        self.flights.push_back(Flight { seq, id, wait, err });
+    }
+
+    /// Fails `burst` without a request.
+    fn fail(&mut self, burst: &Burst) {
+        let wait = if burst.op.is_write() {
+            Wait::Sent(0)
+        } else {
+            Wait::Reads {
+                open: 0,
+                data: Vec::new(),
+            }
+        };
+        self.fly(burst.id, wait, true);
+    }
+
+    /// Answers the bursts done that no earlier burst of the same kind and
+    /// ID in flight holds back.
+    fn answer(&mut self) {
+        let sent = self.rq.sent;
+        let mut held = Vec::new();
+        let mut i = 0;
+        while let Some(f) = self.flights.get(i) {
+            let key = (f.write(), f.id);
+            if f.done(sent) && !held.contains(&key) {
+                let f = self.flights.remove(i).unwrap();
+                self.done.push_back(f.response());
             } else {
-                Ok(f.data)
-            });
+                held.push(key);
+                i += 1;
+            }
         }
     }
 
-    /// `burst`'s requests, to `addr`.
-    fn send_burst(&mut self, burst: Burst, addr: u64, translated: bool) {
-        let (func, beats, data, strb) = match burst {
-            Burst::Read { user, beats, .. } => (user, beats, None, None),
-            Burst::Write {
-                user, data, strb, ..
-            } => (user, data.len(), Some(data), Some(strb)),
+    /// `burst`'s requests, to `addr`, each of at most `size` DWs.
+    fn send_burst(&mut self, burst: &Burst, addr: u64, translated: bool, size: usize) {
+        let first = addr >> 2;
+        let rq = |n: usize, at: usize, req_type, tag| Rq {
+            at: if translated { AT_TRANSLATED } else { 0 },
+            addr: (addr & !3) + 4 * at as u64,
+            dwords: n as u32,
+            req_type,
+            requester: u16::from(burst.user),
+            tag,
+            ..Rq::default()
         };
-        let mut tags = Vec::new();
-        let mut at = 0;
-        while at < beats {
-            let a = (addr & !3) + 4 * at as u64;
-            let n = (beats - at).min((BOUNDARY_DW - (a >> 2) % BOUNDARY_DW) as usize);
-            let be = |i: usize| strb.as_ref().map_or(0xf, |s| s[i]);
-            let rq = Rq {
-                at: if translated { AT_TRANSLATED } else { 0 },
-                addr: a,
-                dwords: n as u32,
-                req_type: if data.is_some() {
-                    req::MEM_WRITE
-                } else {
-                    req::MEM_READ
-                },
-                requester: u16::from(func),
-                tag: tags.len() as u8,
-                ..Rq::default()
-            };
-            let payload = data.as_ref().map_or(&[][..], |d| &d[at..at + n]);
-            self.send(
-                &rq.pack(),
-                payload,
-                be(at),
-                if n == 1 { 0 } else { be(at + n - 1) },
-            );
-            tags.push((at, at + n, false));
-            at += n;
-        }
-        let write = data.is_some();
-        self.flight = Some(Flight {
-            write,
-            data: vec![0; beats],
-            tags,
-            err: false,
-        });
+        let wait = match &burst.op {
+            Op::Read(dws) => {
+                let mut open = 0;
+                for part in parts(first, *dws, size) {
+                    let tag = self.tags.iter().position(Option::is_none).unwrap();
+                    self.tags[tag] = Some(Tag {
+                        flight: self.seq,
+                        next: part.start,
+                        end: part.end,
+                    });
+                    let n = part.len();
+                    let desc = rq(n, part.start, req::MEM_READ, tag as u8).pack();
+                    self.send(&desc, &[], 0xf, if n == 1 { 0 } else { 0xf });
+                    open += 1;
+                }
+                let data = vec![0; *dws];
+                Wait::Reads { open, data }
+            }
+            Op::Write { data, strb } => {
+                for r in writes(first, strb, size) {
+                    let last = if r.len() == 1 { 0 } else { strb[r.end - 1] };
+                    let desc = rq(r.len(), r.start, req::MEM_WRITE, 0).pack();
+                    self.send(&desc, &data[r.clone()], strb[r.start], last);
+                }
+                Wait::Sent(self.rq.pushed())
+            }
+        };
+        self.fly(burst.id, wait, false);
     }
 
     fn send_atc(&mut self, request: AtcRequest) {
@@ -605,9 +813,7 @@ impl Requester {
         let dws: Vec<u32> = desc.iter().chain(payload).copied().collect();
         let user =
             u128::from(first_be) << rq_user::FIRST_BE | u128::from(last_be) << rq_user::LAST_BE;
-        self.rq
-            .0
-            .extend(axis::beats(&dws, |at, _| if at == 0 { user } else { 0 }));
+        (self.rq.beats).extend(axis::beats(&dws, |at, _| if at == 0 { user } else { 0 }));
     }
 
     fn receive(&mut self, dws: &[u32], ats_enable: u8) {
@@ -622,22 +828,27 @@ impl Requester {
             } else {
                 d.status
             };
-            let wire = |i: usize| u64::from(data.get(i).copied().unwrap_or(0).swap_bytes());
-            self.atc
-                .complete(status, wire(0) << 32 | wire(1), ats_enable);
+            self.atc.complete(status, wire_u64(data), ats_enable);
             return;
         }
-        let Some(f) = self.flight.as_mut().filter(|f| !f.write) else {
+        let tag = usize::from(d.tag);
+        let Some(t) = self.tags.get_mut(tag).and_then(Option::as_mut) else {
             return;
         };
-        let Some((next, end, complete)) = f.tags.get_mut(usize::from(d.tag)) else {
+        let Some(f) = self.flights.iter_mut().find(|f| f.seq == t.flight) else {
             return;
         };
-        let n = data.len().min(*end - *next);
-        f.data[*next..*next + n].copy_from_slice(&data[..n]);
-        *next += n;
+        let Wait::Reads { open, data: into } = &mut f.wait else {
+            return;
+        };
+        let n = data.len().min(t.end - t.next);
+        into[t.next..t.next + n].copy_from_slice(&data[..n]);
+        t.next += n;
         f.err |= d.error_code != axis::rc_error::NORMAL;
-        *complete |= d.request_completed;
+        if d.request_completed {
+            self.tags[tag] = None;
+            *open -= 1;
+        }
     }
 }
 
@@ -651,7 +862,6 @@ pub struct AxiBridge<D> {
     bus: Bus,
     completer: Completer,
     requester: Requester,
-    waiting: bool,
 }
 
 impl<D: Device> AxiBridge<D> {
@@ -660,7 +870,6 @@ impl<D: Device> AxiBridge<D> {
         self.bus.eth_in = bus.eth_in;
         self.completer = Completer::default();
         self.requester = Requester::default();
-        self.waiting = false;
     }
 }
 
@@ -674,7 +883,6 @@ impl<D: Device> Chip for AxiBridge<D> {
             bus: Bus::default(),
             completer: Completer::default(),
             requester: Requester::default(),
-            waiting: false,
         }
     }
 
@@ -688,13 +896,10 @@ impl<D: Device> Chip for AxiBridge<D> {
         self.bus.eth_in = input.eth;
         self.bus.config_in(&input.cfg);
         self.device.cycle(&mut self.bus);
-        if let Some(response) = self.bus.take_response() {
-            self.completer.respond(response);
-            self.waiting = false;
+        while let Some(result) = self.bus.take_result() {
+            self.completer.respond(result);
         }
-        if self.requester.idle()
-            && let Some(burst) = self.bus.take_burst()
-        {
+        while let Some(burst) = self.bus.take_burst() {
             self.requester.start(burst);
         }
 
@@ -716,7 +921,7 @@ impl<D: Device> Chip for AxiBridge<D> {
         };
         self.bus.config_out(&mut out.cfg);
 
-        if let Some((m, payload)) = self.completer.take(&input.cq, input.cc_tready)
+        if let Some((m, payload)) = self.completer.take(&input.cq, input.cc_tready, &input.cfg)
             && m.code == INVALIDATE_REQUEST
         {
             self.requester.invalidate(&m, &payload);
@@ -725,11 +930,8 @@ impl<D: Device> Chip for AxiBridge<D> {
         while let Some(response) = self.requester.completion() {
             self.bus.complete(response);
         }
-        if !self.waiting
-            && let Some(access) = self.completer.access()
-        {
+        while let Some(access) = self.completer.access() {
             self.bus.offer(access);
-            self.waiting = true;
         }
         out.clkreq =
             self.bus.pending() || self.completer.busy() || self.requester.busy() || irq.is_some();
@@ -738,5 +940,43 @@ impl<D: Device> Chip for AxiBridge<D> {
 
     fn flush_trace(&mut self) {
         self.device.flush_trace();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parts_end_at_multiples_of_their_size() {
+        let p: Vec<_> = parts(30, 40, 32).collect();
+        assert_eq!(p, [0..2, 2..34, 34..40]);
+        assert_eq!(parts(0, 0, 32).count(), 0);
+    }
+
+    #[test]
+    fn writes_go_around_bytes_left_out() {
+        assert_eq!(writes(0, &[0xf; 4], 32), vec![0..4]);
+        assert_eq!(
+            writes(0, &[0xc, 0xf, 0x1], 32),
+            vec![0..3],
+            "ends byte enables take"
+        );
+        assert_eq!(
+            writes(0, &[0xf, 0x6, 0xf], 32),
+            [0..1, 1..2, 2..3],
+            "a hole"
+        );
+        assert_eq!(writes(0, &[0, 0xf, 0xf, 0], 32), vec![1..3], "DWs left out");
+        assert_eq!(
+            writes(0, &[0x3, 0xf], 32),
+            [0..1, 1..2],
+            "a first that ends below byte 3"
+        );
+        assert_eq!(
+            writes(30, &[0xf; 4], 32),
+            [0..2, 2..4],
+            "at the size's multiples"
+        );
     }
 }

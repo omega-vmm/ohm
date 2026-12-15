@@ -3,7 +3,8 @@
 // configuration registers of its own.
 module accel0 #(
     parameter int BAR0_W = accel0_id_pkg::BAR0_W,
-    parameter int BAR2_W = 12
+    parameter int BAR2_W = 12,
+    parameter int DATA_W = 512
 ) (
 `include "pcie_axi_ports.svh"
 );
@@ -63,20 +64,23 @@ module accel0 #(
   assign hwif_in.SUM.value.next    = hwif_out.OP_A.value.value + hwif_out.OP_B.value.value;
 
   axi_decerr #(
-      .ADDR_W(BAR2_W)
+      .ADDR_W(BAR2_W),
+      .DATA_W(DATA_W)
   ) u_bar2 (
       .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awaddr, .s_axi_awlen, .s_axi_awsize,
-      .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata, .s_axi_wstrb,
-      .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bresp, .s_axi_arvalid,
-      .s_axi_arready, .s_axi_araddr, .s_axi_arlen, .s_axi_arsize, .s_axi_arburst,
-      .s_axi_rvalid, .s_axi_rready, .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
+      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
+      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
+      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
+      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
+      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
+      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
   assign {m_axi_awvalid, m_axi_wvalid, m_axi_arvalid} = '0;
-  assign {m_axi_awaddr, m_axi_awlen, m_axi_awsize, m_axi_awburst, m_axi_awuser} = '0;
-  assign {m_axi_wdata, m_axi_wstrb, m_axi_wlast} = '0;
-  assign {m_axi_araddr, m_axi_arlen, m_axi_arsize, m_axi_arburst, m_axi_aruser} = '0;
+  assign {m_axi_awid, m_axi_awaddr, m_axi_awlen, m_axi_awsize, m_axi_awburst} = '0;
+  assign {m_axi_awuser, m_axi_wdata, m_axi_wstrb, m_axi_wlast} = '0;
+  assign {m_axi_arid, m_axi_araddr, m_axi_arlen, m_axi_arsize, m_axi_arburst} = '0;
+  assign m_axi_aruser = '0;
   assign {m_axi_bready, m_axi_rready} = '1;
   assign {irq_valid, irq_fn, irq_vector} = '0;
   assign {cfg_ext_read_data, cfg_ext_read_data_valid, cfg_msix_table_size} = '0;
@@ -84,8 +88,8 @@ module accel0 #(
 
   logic unused;
   assign unused = ^{s_axil_awaddr[BAR0_W+:3], s_axil_araddr[BAR0_W+:3], m_axi_awready,
-                    m_axi_wready, m_axi_bvalid, m_axi_bresp, m_axi_arready, m_axi_rvalid,
-                    m_axi_rdata, m_axi_rresp, m_axi_rlast, fn_active, cfg_ext_read_received,
+                    m_axi_wready, m_axi_bvalid, m_axi_bid, m_axi_bresp, m_axi_arready,
+                    m_axi_rvalid, m_axi_rid, m_axi_rdata, m_axi_rresp, m_axi_rlast, fn_active, cfg_ext_read_received,
                     cfg_ext_write_received, cfg_ext_register_number, cfg_ext_function_number,
                     cfg_ext_write_data, cfg_ext_write_byte_enable};
 

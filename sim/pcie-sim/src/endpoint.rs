@@ -8,7 +8,7 @@
 //!   configuration space or, for the chip's own capabilities, through
 //!   `cfg_ext`. A Configuration Write captures the bus number.
 //! - A `MRd` or `MWr` in a BAR of a function goes on CQ, unless in the MSI-X
-//!   page, which it serves itself. A `MWr` holds up to `MPS_DW` DWs, a
+//!   page, which it serves itself. A `MWr` holds up to the Max Payload Size, a
 //!   request stays within a 4 KiB page, and a read of more than one DW
 //!   is completed in parts that end at 128-byte boundaries.
 //! - With ATS, an Invalidate Request to a present function goes on CQ.
@@ -25,10 +25,6 @@ use crate::chip::{CfgIn, CfgOut, Chip, ChipIn};
 use crate::config::{Config, MAX_FNS};
 use crate::eth;
 use std::collections::VecDeque;
-
-/// `Max_Payload_Size`, 128 bytes: the longest `MWr` the endpoint takes, and the
-/// most data in one of its completions.
-pub const MPS_DW: usize = 32;
 
 const TYPE_MEM: u32 = 0b00000;
 const TYPE_CFG0: u32 = 0b00100;
@@ -346,6 +342,8 @@ impl<C: Chip> Endpoint<C> {
             vf_enable: bits(|c, f| f != 0 && c.is_present(f)),
             flr_in_process: bits(Config::flr),
             ats_control_enable: bits(Config::ats_enable),
+            max_payload: self.config.max_payload(),
+            max_read_req: self.config.max_read_req(),
             ..CfgIn::default()
         }
     }
@@ -389,7 +387,8 @@ impl<C: Chip> Endpoint<C> {
         let is_cpl = h.ty == TYPE_CPL;
         let is_mem = h.ty == TYPE_MEM;
         let hdr = h.header_dws();
-        let overflow = tlp.len() > 4 + MPS_DW;
+        let mps = 32 << self.config.max_payload();
+        let overflow = tlp.len() > 4 + mps;
         if prefix {
             return;
         }
@@ -403,7 +402,7 @@ impl<C: Chip> Endpoint<C> {
         let addr = u64::from(addr_hi) << 32 | u64::from(addr_lo & !3);
         let n = h.dws();
         let data_dws = if h.has_data() { n } else { 0 };
-        let mem_len_ok = (!h.has_data() || n <= MPS_DW)
+        let mem_len_ok = (!h.has_data() || n <= mps)
             && (n == 1) == (h.last_be == 0)
             && (n == 1 || h.first_be != 0)
             && (addr_lo >> 2 & 0x3ff) as usize + n <= 1024;

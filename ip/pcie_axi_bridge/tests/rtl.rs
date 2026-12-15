@@ -6,5 +6,7 @@ type Ep = pcie_axi_bridge::Rtl<pcie_sim::testing::App>;
 mod ats;
 #[path = "suite/endpoint.rs"]
 mod endpoint;
+#[path = "suite/flow.rs"]
+mod flow;
 #[path = "suite/sriov.rs"]
 mod sriov;

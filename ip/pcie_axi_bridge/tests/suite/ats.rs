@@ -48,7 +48,7 @@ fn write(rc: &mut RootComplex<Ep>, addr: u64, data: &[u32]) {
     rc.run();
 }
 
-fn read(rc: &mut RootComplex<Ep>, addr: u64, len: u8) -> Option<Vec<u32>> {
+fn read(rc: &mut RootComplex<Ep>, addr: u64, len: usize) -> Option<Vec<u32>> {
     rc.chip().device.dma.push_back(Dma::Read { addr, len });
     rc.run();
     rc.chip().device.reads.pop().expect("the read ends")
@@ -69,6 +69,17 @@ fn invalidate(rc: &mut RootComplex<Ep>, device: Bdf, itag: u8, addr: u64, size: 
     });
 }
 
+/// A read of `len` bytes at `addr`, or more of its page: a read on a bus
+/// wider than it takes whole beats.
+fn assert_covers(access: (Bdf, u64, usize, bool), addr: u64, len: usize) {
+    let (bdf, at, n, write) = access;
+    let in_page = (at & 0xfff) as usize + n <= 0x1000;
+    assert!(
+        bdf == EP_BDF && !write && at == addr && n >= len && in_page,
+        "{access:x?}"
+    );
+}
+
 #[test]
 fn requests_use_the_translation_they_cached() {
     let mut rc = ats();
@@ -77,11 +88,9 @@ fn requests_use_the_translation_they_cached() {
     assert_eq!(host(&mut rc, HOST + 0x2014), 0x2222);
     assert_eq!(read(&mut rc, HIGH + 0x10, 2), Some(vec![0x1111, 0x2222]));
     assert_eq!(rc.ta.requests, [(EP_BDF, HIGH, true)], "one miss");
-    let accesses = [
-        (EP_BDF, HOST + 0x2010, 8, true),
-        (EP_BDF, HOST + 0x2010, 8, false),
-    ];
-    assert_eq!(rc.ta.accesses, accesses);
+    assert_eq!(rc.ta.accesses.len(), 2);
+    assert_eq!(rc.ta.accesses[0], (EP_BDF, HOST + 0x2010, 8, true));
+    assert_covers(rc.ta.accesses[1], HOST + 0x2010, 8);
 }
 
 #[test]
@@ -131,7 +140,8 @@ fn requests_a_translation_does_not_allow_go_untranslated() {
     assert_eq!(read(&mut rc, HIGH, 1), None, "no translation");
     assert_eq!(read(&mut rc, HIGH, 1), None);
     assert_eq!(rc.ta.requests.len(), 4, "none is cached");
-    assert_eq!(rc.ta.accesses, [(EP_BDF, HOST + 0x2000, 4, false)]);
+    assert_eq!(rc.ta.accesses.len(), 1);
+    assert_covers(rc.ta.accesses[0], HOST + 0x2000, 4);
 }
 
 #[test]

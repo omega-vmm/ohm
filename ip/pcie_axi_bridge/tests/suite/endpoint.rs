@@ -442,7 +442,7 @@ fn config_registers_keep_only_writable_bits() {
         (spec::CAP_PTR, u32::from(PCIE_CAP), 0),
         (spec::INTERRUPT, 0, 0x0000_00ff),
         (PCIE_CAP, 0x0002_8010, 0),
-        (PCIE_CAP + spec::pcie::DEVCAP, 0x0000_8000, 0),
+        (PCIE_CAP + spec::pcie::DEVCAP, 0x0000_8002, 0),
         (PCIE_CAP + spec::pcie::DEVCTL, 0x0000_2810, 0x0000_79ff),
         (PCIE_CAP + spec::pcie::LINKCAP, 0x0000_0011, 0),
         (PCIE_CAP + spec::pcie::LINKCTL, 0x0011_0000, 0x0000_00cb),

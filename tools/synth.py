@@ -32,12 +32,11 @@ def sources(core: str, build_root: Path) -> tuple[str, list[Path]]:
     # FuseSoC names the work root after the core, version included.
     edam_path = next(build_root.glob(f"{core.replace(':', '_')}_*/lint/*.eda.yml"))
     edam = yaml.safe_load(edam_path.read_text())
-    files = [
-        (edam_path.parent / f["name"]).resolve()
-        for f in edam["files"]
-        if f["file_type"] == "systemVerilogSource"
-    ]
-    return edam["toplevel"], files
+    sv = [f for f in edam["files"] if f["file_type"] == "systemVerilogSource"]
+    path = lambda f: (edam_path.parent / f["name"]).resolve()
+    files = [path(f) for f in sv if not f.get("is_include_file")]
+    includes = sorted({path(f).parent for f in sv if f.get("is_include_file")})
+    return edam["toplevel"], files, includes
 
 
 def main():
@@ -50,12 +49,15 @@ def main():
     )
     args = parser.parse_args()
 
-    top, files = sources(args.core, args.build_root)
+    top, files, includes = sources(args.core, args.build_root)
     args.out.mkdir(parents=True, exist_ok=True)
     stat, ltp = args.out / "synth-stat.json", args.out / "synth-ltp.txt"
     script = "; ".join(
         [
-            f"read_slang --top {top} " + " ".join(map(str, files)),
+            f"read_slang --top {top} "
+            + " ".join(f"-I {d}" for d in includes)
+            + " "
+            + " ".join(map(str, files)),
             # synth, but RAMs marked (* ram_block *) stay memories: macros.
             f"synth -flatten -top {top} -run :fine",
             "opt -fast -full",

@@ -4,7 +4,7 @@
 
 use pci_host::{BAR0, Function, HOST, enable_msix};
 use pcie_sim::Identity;
-use pcie_sim::axi::Burst;
+use pcie_sim::axi::{Burst, Op};
 use pcie_sim::bridge::{AxiBridge, Bus, Device};
 use pcie_sim::rc::RootComplex;
 use std::path::Path;
@@ -57,39 +57,38 @@ impl Device for Copier {
             *self = Self::default();
             return;
         }
-        if let Some(a) = bus.access() {
+        while let Some(a) = bus.access() {
             let r = (a.offset / 4) as usize;
-            match a.write {
-                Some((data, _)) if a.offset == CTRL && self.status & STATUS_BUSY == 0 => {
-                    let (addr, beats) = (self.addr(SRC), self.regs[4] as usize);
-                    bus.burst(Burst::Read {
+            match &a.op {
+                Op::Write { data, .. } if a.offset == CTRL && self.status & STATUS_BUSY == 0 => {
+                    let (addr, dws) = (self.addr(SRC), self.regs[4] as usize);
+                    bus.burst(Burst {
+                        id: 0,
                         user: 0,
                         addr,
-                        beats,
+                        op: Op::Read(dws),
                     });
                     self.status = STATUS_BUSY;
-                    self.regs[r] = data;
+                    self.regs[r] = data[0];
                 }
-                Some((data, 0xf)) if r < 5 => self.regs[r] = data,
-                _ => {}
+                Op::Write { data, strb } if r < 5 && strb[0] == 0xf => self.regs[r] = data[0],
+                Op::Read(_) | Op::Write { .. } => {}
             }
-            bus.respond(Ok(if a.offset == CTRL {
+            let read = if a.offset == CTRL {
                 self.status
             } else {
                 self.regs.get(r).copied().unwrap_or(0)
-            }));
+            };
+            bus.respond(Ok(vec![read]));
         }
-        if let Some(response) = bus.completion() {
-            match response {
-                Ok(data) if !data.is_empty() => {
-                    let strb = vec![0xf; data.len()];
-                    bus.burst(Burst::Write {
-                        user: 0,
-                        addr: self.addr(DST),
-                        data,
-                        strb,
-                    });
-                }
+        while let Some(response) = bus.completion() {
+            match response.result {
+                Ok(data) if !response.write => bus.burst(Burst {
+                    id: 0,
+                    user: 0,
+                    addr: self.addr(DST),
+                    op: Op::write(data),
+                }),
                 Ok(_) => {
                     self.status = 0;
                     bus.interrupt(0, 0);

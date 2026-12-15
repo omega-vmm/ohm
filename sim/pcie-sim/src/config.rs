@@ -27,6 +27,8 @@ pub const MAX_FNS: usize = 8;
 
 const COMMAND_RW: u32 = 0x0000_0546;
 const DEVCTL_RW: u32 = 0x0000_79ff;
+/// Device Capabilities' Max Payload Size Supported: 512 bytes.
+const MPSS_512: u32 = 0b010;
 const LINKCTL_RW: u32 = 0x0000_00cb;
 const SRIOV_CTL_RW: u32 = 0x0000_0019;
 const COMMAND_IO: u32 = 1 << 0;
@@ -243,6 +245,22 @@ impl Config {
         self.fns[f].ats_enable
     }
 
+    /// `cfg_max_payload`: Device Control's Max Payload Size, up to what
+    /// Device Capabilities supports.
+    pub const fn max_payload(&self) -> u8 {
+        let mps = (self.devctl >> 5 & 7) as u8;
+        if mps > MPSS_512 as u8 {
+            MPSS_512 as u8
+        } else {
+            mps
+        }
+    }
+
+    /// `cfg_max_read_req`: Device Control's Max Read Request Size.
+    pub const fn max_read_req(&self) -> u8 {
+        (self.devctl >> 12 & 7) as u8
+    }
+
     pub const fn flr(&self, f: usize) -> bool {
         self.fns[f].flr
     }
@@ -327,7 +345,7 @@ impl Config {
             13 => u32::from(PCIE_CAP),
             15 => u32::from(self.intline),
             0x10 => 0x0002_0000 | if msix { u32::from(MSIX_CAP) } else { caps_next } << 8 | 0x10,
-            0x11 => 0x0000_8000,
+            0x11 => 0x0000_8000 | MPSS_512,
             0x12 => self.devctl,
             0x13 => 0x0000_0011,
             0x14 => 0x0011_0000 | self.linkctl,

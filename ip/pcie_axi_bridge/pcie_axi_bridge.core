@@ -5,6 +5,7 @@ filesets:
   rtl:
     files:
       - rtl/pcie_axis_pkg.sv
+      - rtl/pcie_dw_fifo.sv
       - rtl/pcie_atc.sv
       - rtl/pcie_axi_completer.sv
       - rtl/pcie_axi_requester.sv

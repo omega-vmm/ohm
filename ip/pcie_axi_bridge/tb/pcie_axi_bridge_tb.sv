@@ -1,45 +1,54 @@
 // The bridge as the pcie_axi_bridge tests drive it: BAR0 and BAR2 of
-// 64 KiB, ATS on. IDENTITY in src/lib.rs matches.
+// 64 KiB, AXI4 ports of 512 bits, ATS on. IDENTITY in src/lib.rs matches.
 module pcie_axi_bridge_tb
   import pcie_axis_pkg::*;
 #(
     parameter int BAR0_W = 16,
-    parameter int BAR2_W = 16
+    parameter int BAR2_W = 16,
+    parameter int DATA_W = 512
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
+
     input  logic [63:0]          m_axis_cq_tdata,
     input  logic [1:0]           m_axis_cq_tkeep,
     input  logic                 m_axis_cq_tlast,
     input  logic [CQ_USER_W-1:0] m_axis_cq_tuser,
     input  logic                 m_axis_cq_tvalid,
     output logic                 m_axis_cq_tready,
+
     output logic [63:0]          s_axis_cc_tdata,
     output logic [1:0]           s_axis_cc_tkeep,
     output logic                 s_axis_cc_tlast,
     output logic [CC_USER_W-1:0] s_axis_cc_tuser,
     output logic                 s_axis_cc_tvalid,
     input  logic                 s_axis_cc_tready,
+
     output logic [63:0]          s_axis_rq_tdata,
     output logic [1:0]           s_axis_rq_tkeep,
     output logic                 s_axis_rq_tlast,
     output logic [RQ_USER_W-1:0] s_axis_rq_tuser,
     output logic                 s_axis_rq_tvalid,
     input  logic                 s_axis_rq_tready,
+
     input  logic [63:0]          m_axis_rc_tdata,
     input  logic [1:0]           m_axis_rc_tkeep,
     input  logic                 m_axis_rc_tlast,
     input  logic [RC_USER_W-1:0] m_axis_rc_tuser,
     input  logic                 m_axis_rc_tvalid,
     output logic                 m_axis_rc_tready,
+
     input  logic [4*MAX_FNS-1:0] cfg_function_status,
     input  logic [MAX_FNS-1:0]   cfg_vf_enable,
     input  logic [MAX_FNS-1:0]   cfg_flr_in_process,
     output logic [MAX_FNS-1:0]   cfg_flr_done,
     input  logic [MAX_FNS-1:0]   cfg_ats_control_enable,
+    input  logic [1:0]           cfg_max_payload,
+    input  logic [2:0]           cfg_max_read_req,
     output logic                 cfg_interrupt_msix_int,
     output logic [7:0]           cfg_interrupt_msi_function_number,
     output logic [31:0]          cfg_interrupt_msix_data,
+
     output logic                 m_axil_awvalid,
     input  logic                 m_axil_awready,
     output logic [BAR0_W+2:0]    m_axil_awaddr,
@@ -59,33 +68,40 @@ module pcie_axi_bridge_tb
     output logic                 m_axil_rready,
     input  logic [31:0]          m_axil_rdata,
     input  logic [1:0]           m_axil_rresp,
+
     output logic                 m_axi_awvalid,
     input  logic                 m_axi_awready,
+    output logic [15:0]          m_axi_awid,
     output logic [BAR2_W-1:0]    m_axi_awaddr,
     output logic [7:0]           m_axi_awlen,
     output logic [2:0]           m_axi_awsize,
     output logic [1:0]           m_axi_awburst,
     output logic                 m_axi_wvalid,
     input  logic                 m_axi_wready,
-    output logic [31:0]          m_axi_wdata,
-    output logic [3:0]           m_axi_wstrb,
+    output logic [DATA_W-1:0]    m_axi_wdata,
+    output logic [DATA_W/8-1:0]  m_axi_wstrb,
     output logic                 m_axi_wlast,
     input  logic                 m_axi_bvalid,
     output logic                 m_axi_bready,
+    input  logic [15:0]          m_axi_bid,
     input  logic [1:0]           m_axi_bresp,
     output logic                 m_axi_arvalid,
     input  logic                 m_axi_arready,
+    output logic [15:0]          m_axi_arid,
     output logic [BAR2_W-1:0]    m_axi_araddr,
     output logic [7:0]           m_axi_arlen,
     output logic [2:0]           m_axi_arsize,
     output logic [1:0]           m_axi_arburst,
     input  logic                 m_axi_rvalid,
     output logic                 m_axi_rready,
-    input  logic [31:0]          m_axi_rdata,
+    input  logic [15:0]          m_axi_rid,
+    input  logic [DATA_W-1:0]    m_axi_rdata,
     input  logic [1:0]           m_axi_rresp,
     input  logic                 m_axi_rlast,
+
     input  logic                 s_axi_awvalid,
     output logic                 s_axi_awready,
+    input  logic [15:0]          s_axi_awid,
     input  logic [63:0]          s_axi_awaddr,
     input  logic [7:0]           s_axi_awlen,
     input  logic [2:0]           s_axi_awsize,
@@ -93,14 +109,16 @@ module pcie_axi_bridge_tb
     input  fn_t                  s_axi_awuser,
     input  logic                 s_axi_wvalid,
     output logic                 s_axi_wready,
-    input  logic [31:0]          s_axi_wdata,
-    input  logic [3:0]           s_axi_wstrb,
+    input  logic [DATA_W-1:0]    s_axi_wdata,
+    input  logic [DATA_W/8-1:0]  s_axi_wstrb,
     input  logic                 s_axi_wlast,
     output logic                 s_axi_bvalid,
     input  logic                 s_axi_bready,
+    output logic [15:0]          s_axi_bid,
     output logic [1:0]           s_axi_bresp,
     input  logic                 s_axi_arvalid,
     output logic                 s_axi_arready,
+    input  logic [15:0]          s_axi_arid,
     input  logic [63:0]          s_axi_araddr,
     input  logic [7:0]           s_axi_arlen,
     input  logic [2:0]           s_axi_arsize,
@@ -108,12 +126,15 @@ module pcie_axi_bridge_tb
     input  fn_t                  s_axi_aruser,
     output logic                 s_axi_rvalid,
     input  logic                 s_axi_rready,
-    output logic [31:0]          s_axi_rdata,
+    output logic [15:0]          s_axi_rid,
+    output logic [DATA_W-1:0]    s_axi_rdata,
     output logic [1:0]           s_axi_rresp,
     output logic                 s_axi_rlast,
+
     input  logic                 irq_valid,
     input  fn_t                  irq_fn,
     input  logic [4:0]           irq_vector,
+
     output logic [MAX_FNS-1:0]   fn_active,
     output logic                 busy
 );
@@ -121,6 +142,7 @@ module pcie_axi_bridge_tb
   pcie_axi_bridge #(
       .BAR0_W(BAR0_W),
       .BAR2_W(BAR2_W),
+      .DATA_W(DATA_W),
       .ATS   (1'b1)
   ) u_bridge (.*);
 

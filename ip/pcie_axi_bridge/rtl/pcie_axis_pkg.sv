@@ -30,8 +30,28 @@ package pcie_axis_pkg;
   localparam logic [7:0] MSG_INVALIDATE_COMPLETION = 8'h02;
   localparam logic [2:0] MSG_ROUTE_ID              = 3'b010;
 
-  // Max_Payload_Size, 128 bytes.
-  localparam int MPS_DW = 32;
+  // The DWs of a Max_Payload_Size or Max_Read_Request_Size field: 128
+  // bytes shifted left by it, up to 4 KiB.
+  function automatic logic [10:0] size_dws(input logic [2:0] field);
+    return 11'd32 << (field > 3'd5 ? 3'd5 : field);
+  endfunction
+
+  function automatic logic [10:0] min_dws(input logic [10:0] a, input logic [10:0] b);
+    return a < b ? a : b;
+  endfunction
+
+  // Of the DWs from first + from to first + dws, those up to the next
+  // multiple of size, a power of two up to 1024.
+  function automatic logic [10:0] part_dws(input logic [9:0] first, input logic [10:0] from,
+                                           input logic [10:0] dws, input logic [10:0] size);
+    return min_dws(dws - from, size - ((11'(first) + from) & (size - 11'd1)));
+  endfunction
+
+  // The index of the lowest bit set in v, 0 if none.
+  function automatic logic [4:0] lowest_set(input logic [31:0] v);
+    lowest_set = '0;
+    for (int i = 31; i >= 0; i--) if (v[i]) lowest_set = 5'(i);
+  endfunction
 
   typedef struct packed {
     logic        rsvd1;

@@ -129,3 +129,18 @@ unseparated_literal_suffix = "warn"
 unused_result_ok = "warn"
 verbose_file_reads = "warn"
 wildcard_enum_match_arm = "warn"
+
+# The simulator, and the chips its macros expand in, run millions of
+# cycles a test: optimize them even in tests.
+[profile.dev.package.pcie-sim]
+opt-level = 2
+[profile.dev.package.pcie-axi-bridge]
+opt-level = 2
+[profile.dev.package.accel0]
+opt-level = 2
+[profile.dev.package.nvme0]
+opt-level = 2
+[profile.dev.package.virtio_blk0]
+opt-level = 2
+[profile.dev.package.virtio_net0]
+opt-level = 2

@@ -5,7 +5,8 @@ module virtio_net0
   import virtio_net0_pkg::*;
 #(
     parameter int BAR0_W = virtio_net0_id_pkg::BAR0_W,
-    parameter int BAR2_W = 12
+    parameter int BAR2_W = 12,
+    parameter int DATA_W = 512
 ) (
 `include "pcie_axi_ports.svh",
 
@@ -21,6 +22,9 @@ module virtio_net0
 );
 
   localparam int REGS_W = virtio_net0_regs_pkg::VIRTIO_NET0_REGS_MIN_ADDR_WIDTH;
+  localparam int DWS    = DATA_W / 32;
+  localparam int WORDS  = (BUF_DWS + DWS - 1) / DWS;
+  localparam int RAM_W  = $clog2(WORDS);
 
   logic              m_axil_awvalid, m_axil_awready, m_axil_wvalid, m_axil_wready;
   logic              m_axil_bvalid, m_axil_bready, m_axil_arvalid, m_axil_arready;
@@ -51,23 +55,26 @@ module virtio_net0
   );
 
   axi_decerr #(
-      .ADDR_W(BAR2_W)
+      .ADDR_W(BAR2_W),
+      .DATA_W(DATA_W)
   ) u_bar2 (
       .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awaddr, .s_axi_awlen, .s_axi_awsize,
-      .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata, .s_axi_wstrb, .s_axi_wlast,
-      .s_axi_bvalid, .s_axi_bready, .s_axi_bresp, .s_axi_arvalid, .s_axi_arready,
-      .s_axi_araddr, .s_axi_arlen, .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid,
-      .s_axi_rready, .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
+      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
+      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
+      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
+      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
+      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
+      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
   assign cfg_msix_table_size = '0;
 
-  logic        dev_reset, eth_busy, chain, op_ready, op_valid, op_write, fin, op_done, op_err;
-  logic        rs_valid, ws_valid, ws_ready;
-  logic [1:0]  want;
-  logic [15:0] chain_queue;
-  logic [31:0] chain_rlen, chain_wlen, op_off, op_len, rs_data, ws_data;
+  logic              dev_reset, eth_busy, chain, op_ready, op_valid, op_write, fin, op_done;
+  logic              op_err, rs_valid, ws_valid, ws_ready;
+  logic [1:0]        want;
+  logic [15:0]       chain_queue;
+  logic [31:0]       chain_rlen, chain_wlen, op_off, op_len;
+  logic [DATA_W-1:0] rs_data, ws_data;
 
   assign hwif_in.ISR.QUEUE.hwclr  = dev_reset;
   assign hwif_in.ISR.CONFIG.hwclr = dev_reset;
@@ -82,7 +89,8 @@ module virtio_net0
       .VECTORS  (virtio_net0_id_pkg::MSIX_VECTORS),
       .NQ       (2),
       .QSIZE    (QSIZE),
-      .FEATURES (FEATURES)
+      .FEATURES (FEATURES),
+      .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
       .common_req      (hwif_out.COMMON.req),
@@ -102,36 +110,43 @@ module virtio_net0
       .chain_queue     (chain_queue)
   );
 
-  logic             txb_we, txb_re, rxb_we, rxb_re;
-  logic [RAM_W-1:0] txb_addr, rxb_addr;
-  logic [31:0]      txb_wdata, txb_rdata, rxb_wdata, rxb_rdata;
+  logic              txb_we, txb_re, rxb_re;
+  logic [DWS-1:0]    rxb_we;
+  logic [RAM_W-1:0]  txb_addr, rxb_addr;
+  logic [31:0]       rxb_wdata;
+  logic [DATA_W-1:0] txb_wdata, txb_rdata, rxb_rdata;
 
-  virtio_net0_eth u_eth (
+  virtio_net0_eth #(
+      .DATA_W(DATA_W),
+      .RAM_W (RAM_W)
+  ) u_eth (
       .*,
       .busy(eth_busy)
   );
 
-  spram #(
-      .WORDS(FRAME_DWS)
-  ) u_txb (
-      .clk,
-      .we   (txb_we),
-      .re   (txb_re),
-      .addr (txb_addr),
-      .wdata(txb_wdata),
-      .rdata(txb_rdata)
-  );
+  for (genvar i = 0; i < DWS; i++) begin : g_buf
+    spram #(
+        .WORDS(WORDS)
+    ) u_txb (
+        .clk,
+        .we   (txb_we),
+        .re   (txb_re),
+        .addr (txb_addr),
+        .wdata(txb_wdata[32*i+:32]),
+        .rdata(txb_rdata[32*i+:32])
+    );
 
-  spram #(
-      .WORDS(FRAME_DWS)
-  ) u_rxb (
-      .clk,
-      .we   (rxb_we),
-      .re   (rxb_re),
-      .addr (rxb_addr),
-      .wdata(rxb_wdata),
-      .rdata(rxb_rdata)
-  );
+    spram #(
+        .WORDS(WORDS)
+    ) u_rxb (
+        .clk,
+        .we   (rxb_we[i]),
+        .re   (rxb_re),
+        .addr (rxb_addr),
+        .wdata(rxb_wdata),
+        .rdata(rxb_rdata[32*i+:32])
+    );
+  end
 
   logic unused_fn_active;  // only the PF, which is never reset
   assign unused_fn_active = ^fn_active;

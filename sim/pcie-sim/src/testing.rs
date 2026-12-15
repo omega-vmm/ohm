@@ -2,7 +2,7 @@
 //! device that tests of the bridges drive.
 
 use crate::Identity;
-use crate::axi::{AxiError, Burst};
+use crate::axi::{AxiError, Burst, Op};
 use crate::bridge::{Access, Bar, Bus, Device};
 use crate::chip::Chip;
 use crate::config::{CAPS, MAX_FNS};
@@ -70,9 +70,9 @@ pub struct AppReq {
 pub enum Dma {
     Read {
         addr: u64,
-        len: u8,
+        len: usize,
     },
-    /// `be` gives the strobes of the first and last beat.
+    /// `be` gives the strobes of the first and last DW.
     Write {
         addr: u64,
         data: Vec<u32>,
@@ -83,20 +83,29 @@ pub enum Dma {
 /// `IDENTITY`'s device.
 #[derive(Debug)]
 pub struct App {
-    /// BAR0 of every function, which answers after `latency` cycles, with
-    /// SLVERR if `err`.
+    /// BAR0 of every function, which answers each access in turn after
+    /// `latency` cycles, with SLVERR if `err`.
     pub mem: Vec<u32>,
     pub latency: u32,
     pub err: bool,
     pub requests: Vec<AppReq>,
-    pending: Option<(Access, u32)>,
-    /// BAR2, which answers each access at once.
+    /// The accesses unanswered as each arrived.
+    pub depths: Vec<usize>,
+    pending: VecDeque<(Access, u32)>,
+    /// BAR2, which answers each access as it comes to it.
     pub bar2: Vec<u32>,
-    /// Bursts to make, one at a time, from `func`.
+    /// The offset and DWs of each access to BAR2, and whether a write.
+    pub bar2_accesses: Vec<(u64, usize, bool)>,
+    /// Bursts to make, all at once, from `func`, with IDs that go round
+    /// `ids` of them.
     pub dma: VecDeque<Dma>,
-    started: bool,
+    pub ids: u16,
+    made: u16,
+    in_flight: usize,
     /// Each read burst's data, None if any beat failed.
     pub reads: Vec<Option<Vec<u32>>>,
+    /// The ID of each burst answered, and whether a write, in turn.
+    pub responses: Vec<(u16, bool)>,
     /// Vectors to raise, one a cycle, of `func`.
     pub msix: VecDeque<u8>,
     pub func: u8,
@@ -122,6 +131,44 @@ const fn merge(old: u32, data: u32, strb: u8) -> u32 {
     old & !mask(strb) | data & mask(strb)
 }
 
+/// `op` on `mem` from DW `dw`: a read's data.
+fn access(mem: &mut [u32], dw: usize, op: &Op) -> Vec<u32> {
+    match op {
+        Op::Read(n) => mem[dw..dw + n].to_vec(),
+        Op::Write { data, strb } => {
+            for (i, (&d, &s)) in data.iter().zip(strb).enumerate() {
+                mem[dw + i] = merge(mem[dw + i], d, s);
+            }
+            Vec::new()
+        }
+    }
+}
+
+impl App {
+    fn burst(&self, dma: &Dma) -> Burst {
+        let id = self.made % self.ids.max(1);
+        let (addr, op) = match dma {
+            Dma::Read { addr, len } => (*addr, Op::Read(*len)),
+            Dma::Write { addr, data, be } => {
+                let n = data.len();
+                let strb = (0..n).map(|i| match i {
+                    0 => be[0],
+                    _ if i == n - 1 => be[1],
+                    _ => 0xf,
+                });
+                let (data, strb) = (data.clone(), strb.collect());
+                (*addr, Op::Write { data, strb })
+            }
+        };
+        Burst {
+            id,
+            user: self.func,
+            addr,
+            op,
+        }
+    }
+}
+
 impl Device for App {
     const IDENTITY: Identity = IDENTITY;
 
@@ -131,11 +178,16 @@ impl Device for App {
             latency: 0,
             err: false,
             requests: Vec::new(),
-            pending: None,
+            depths: Vec::new(),
+            pending: VecDeque::new(),
             bar2: vec![0; IDENTITY.bar2_size as usize / 4],
+            bar2_accesses: Vec::new(),
             dma: VecDeque::new(),
-            started: false,
+            ids: 1,
+            made: 0,
+            in_flight: 0,
             reads: Vec::new(),
+            responses: Vec::new(),
             msix: VecDeque::new(),
             func: 0,
             active: 0,
@@ -145,86 +197,54 @@ impl Device for App {
 
     fn cycle(&mut self, bus: &mut Bus) {
         if bus.in_reset() {
-            self.pending = None;
+            self.pending.clear();
         }
-        if self.pending.is_none()
-            && let Some(access) = bus.access()
-        {
-            let dw = (access.offset / 4) as usize;
-            match access.bar {
-                Bar::Bar0 => {
-                    let (data, strb) = access.write.unwrap_or_default();
-                    self.requests.push(AppReq {
-                        func: access.func,
-                        write: access.write.is_some(),
-                        addr: access.offset as u16,
-                        data,
-                        biten: mask(strb),
-                    });
-                    self.pending = Some((access, self.latency));
-                }
-                Bar::Bar2 => {
-                    if let Some((data, strb)) = access.write {
-                        self.bar2[dw] = merge(self.bar2[dw], data, strb);
-                    }
-                    bus.respond(Ok(self.bar2[dw]));
-                }
-            }
-        }
-        match self.pending {
-            Some((access, 0)) => {
-                self.pending = None;
-                let dw = (access.offset / 4) as usize;
-                if let Some((data, strb)) = access.write
-                    && !self.err
-                {
-                    self.mem[dw] = merge(self.mem[dw], data, strb);
-                }
-                bus.respond(if self.err {
-                    Err(AxiError::Slave)
-                } else {
-                    Ok(self.mem[dw])
+        while let Some(a) = bus.access() {
+            self.depths.push(self.pending.len());
+            if a.bar == Bar::Bar0 {
+                let (data, strb) = match &a.op {
+                    Op::Write { data, strb } => (data[0], strb[0]),
+                    Op::Read(_) => (0, 0),
+                };
+                self.requests.push(AppReq {
+                    func: a.func,
+                    write: a.op.is_write(),
+                    addr: a.offset as u16,
+                    data,
+                    biten: mask(strb),
                 });
+            } else {
+                self.bar2_accesses
+                    .push((a.offset, a.op.dws(), a.op.is_write()));
             }
-            Some((access, n)) => self.pending = Some((access, n - 1)),
-            None => {}
+            let latency = if a.bar == Bar::Bar0 { self.latency } else { 0 };
+            self.pending.push_back((a, latency));
+        }
+        while let Some((_, left)) = self.pending.front_mut() {
+            if *left > 0 {
+                *left -= 1;
+                break;
+            }
+            let (a, _) = self.pending.pop_front().unwrap();
+            let dw = (a.offset / 4) as usize;
+            bus.respond(match a.bar {
+                Bar::Bar0 if self.err => Err(AxiError::Slave),
+                Bar::Bar0 => Ok(access(&mut self.mem, dw, &a.op)),
+                Bar::Bar2 => Ok(access(&mut self.bar2, dw, &a.op)),
+            });
         }
 
-        if let Some(response) = bus.completion() {
-            if let Some(Dma::Read { .. }) = self.dma.pop_front() {
-                self.reads.push(response.ok());
+        while let Some(r) = bus.completion() {
+            if !r.write {
+                self.reads.push(r.result.ok());
             }
-            self.started = false;
+            self.responses.push((r.id, r.write));
+            self.in_flight -= 1;
         }
-        if !self.started
-            && let Some(dma) = self.dma.front()
-        {
-            bus.burst(match dma {
-                Dma::Read { addr, len } => Burst::Read {
-                    user: self.func,
-                    addr: *addr,
-                    beats: usize::from(*len),
-                },
-                Dma::Write { addr, data, be } => {
-                    let n = data.len();
-                    let strb = (0..n).map(|i| {
-                        if i == 0 {
-                            be[0]
-                        } else if i == n - 1 {
-                            be[1]
-                        } else {
-                            0xf
-                        }
-                    });
-                    Burst::Write {
-                        user: self.func,
-                        addr: *addr,
-                        data: data.clone(),
-                        strb: strb.collect(),
-                    }
-                }
-            });
-            self.started = true;
+        while let Some(dma) = self.dma.pop_front() {
+            bus.burst(self.burst(&dma));
+            self.made = self.made.wrapping_add(1);
+            self.in_flight += 1;
         }
         if let Some(vector) = self.msix.pop_front() {
             bus.interrupt(self.func, vector);
@@ -238,6 +258,6 @@ impl Device for App {
         }
         self.active = bus.fn_active();
         bus.msix_table_size = self.vectors;
-        bus.busy = self.pending.is_some() || !self.dma.is_empty() || !self.msix.is_empty();
+        bus.busy = !self.pending.is_empty() || self.in_flight > 0 || !self.msix.is_empty();
     }
 }

@@ -8,7 +8,8 @@ package virtio_net0_pkg;
 
   localparam int HDR_LEN   = 12;  // struct virtio_net_hdr_mrg_rxbuf
   localparam int FRAME_MAX = 1514;
-  localparam int FRAME_DWS = (FRAME_MAX + 3) / 4;
-  localparam int RAM_W     = $clog2(FRAME_DWS);
+  // A buffer's DWs: a received frame follows the place of its header.
+  localparam int BUF_DWS   = (HDR_LEN + FRAME_MAX + 3) / 4;
+  localparam int DW_W      = $clog2(BUF_DWS);
 
 endpackage
