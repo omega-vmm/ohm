@@ -12,14 +12,14 @@ use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
 
 #[derive(Parser)]
 #[command(
-    about = "Serve an RTL PCIe device on a TLP link or over vfio-user",
+    about = "Serve an RTL PCIe device on a PCIe link or over vfio-user",
     version = option_env!("OMEGA_VERSION").unwrap_or("dev"),
-    group(ArgGroup::new("listen").required(true).args(["tlp", "vfio_user"]))
+    group(ArgGroup::new("listen").required(true).args(["pcie_link", "vfio_user"]))
 )]
 struct Args {
-    /// Serve a TLP link on unix:PATH or tcp:HOST:PORT
+    /// Serve a PCI Express link on unix:PATH or tcp:HOST:PORT
     #[arg(long, value_name = "ADDR")]
-    tlp: Option<Addr>,
+    pcie_link: Option<Addr>,
     /// Serve vfio-user on this Unix socket
     #[arg(long, value_name = "PATH")]
     vfio_user: Option<PathBuf>,
@@ -47,7 +47,7 @@ pub fn run<C: Chip>(name: &'static str) -> Result<()> {
         None => None,
     };
     let chip = C::new(args.trace.as_deref());
-    if let Some(addr) = args.tlp {
+    if let Some(addr) = args.pcie_link {
         let listener = addr.listen().with_context(|| addr.to_string())?;
         info!("listening on {addr}");
         let stream = listener.accept().context("accept")?;

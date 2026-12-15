@@ -1,6 +1,6 @@
 //! A chip's server, and a client of it, for tests: `TestServer` over
-//! vfio-user and `Tlp` on a TLP link, both also `Function`s, and the tests
-//! every chip's server passes.
+//! vfio-user and `PcieLink` on a PCI Express link, both also `Function`s,
+//! and the tests every chip's server passes.
 
 use crate::backend::{self, BAR0_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ};
 use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW, enable_bar0};
@@ -273,14 +273,14 @@ pub fn regions<C: Chip>() {
     assert_eq!(u64::from_le_bytes(q), u64::from(hi) << 32 | u64::from(lo));
 }
 
-/// Chip `C` on a TLP link, served on a thread of its own, and the port
-/// above it.
+/// Chip `C` on a PCI Express link, served on a thread of its own, and the
+/// port above it.
 ///
 /// RAM is at `HOST`, which the chip reaches at `IOVA`, beside the MSI
 /// window. A posted write returns before the chip has acted on it, so a
 /// test polls for what the write starts.
 #[derive(Debug)]
-pub struct Tlp {
+pub struct PcieLink {
     port: Option<DownstreamPort>,
     host: Arc<Ram>,
     thread: Option<JoinHandle<()>>,
@@ -327,9 +327,9 @@ impl Host for Upstream {
     }
 }
 
-impl Tlp {
+impl PcieLink {
     pub fn unix<C: Chip>() -> Self {
-        let sock = temp_socket("tlp");
+        let sock = temp_socket("pcie-link");
         let mut t = Self::on::<C>(&Addr::Unix(sock.clone()));
         t.sock = Some(sock);
         t
@@ -388,7 +388,7 @@ impl Tlp {
     }
 }
 
-impl Function for Tlp {
+impl Function for PcieLink {
     fn cfg_read(&mut self, reg: u16) -> u32 {
         self.read(Request::CfgRd {
             bdf: EP_BDF,
@@ -431,7 +431,7 @@ impl Function for Tlp {
     }
 }
 
-impl Drop for Tlp {
+impl Drop for PcieLink {
     fn drop(&mut self) {
         drop(self.port.take());
         let joined = self.thread.take().map(JoinHandle::join);
@@ -444,12 +444,12 @@ impl Drop for Tlp {
     }
 }
 
-/// Across a TLP link, on a Unix socket and on TCP, the chip completes
-/// configuration requests as the bus it is on, decodes BAR0 once memory is
-/// enabled, and comes out of reset as it went in.
-pub fn tlp_link<C: Chip>() {
+/// Across a PCI Express link, on a Unix socket and on TCP, the chip
+/// completes configuration requests as the bus it is on, decodes BAR0 once
+/// memory is enabled, and comes out of reset as it went in.
+pub fn pcie_link<C: Chip>() {
     let id = &C::IDENTITY;
-    for mut t in [Tlp::unix::<C>(), Tlp::tcp::<C>()] {
+    for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
         let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
         assert_eq!(t.cfg_read(0), ids);
         t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);
@@ -478,8 +478,8 @@ macro_rules! conformance {
             }
 
             #[test]
-            fn tlp_link() {
-                $crate::testing::tlp_link::<$chip>();
+            fn pcie_link() {
+                $crate::testing::pcie_link::<$chip>();
             }
         }
     };

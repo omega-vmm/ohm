@@ -4,7 +4,7 @@ mod driver;
 mod virt;
 
 use chip_server::backend::BAR0_REGION;
-use chip_server::testing::{TestServer, Tlp};
+use chip_server::testing::{PcieLink, TestServer};
 use driver::*;
 use nvme_spec::cns;
 use nvme0::Nvme0Top;
@@ -430,11 +430,11 @@ fn over_vfio_user() {
 }
 
 #[test]
-fn over_tlp_link() {
-    let mut t = Tlp::unix::<Nvme0Top>();
+fn over_pcie_link() {
+    let mut t = PcieLink::unix::<Nvme0Top>();
     enable_master(&mut t);
     enable_msix(&mut t);
-    let reg = |t: &mut Tlp, r| t.mem_read(BAR0 + r, 0xf);
+    let reg = |t: &mut PcieLink, r| t.mem_read(BAR0 + r, 0xf);
     t.mem_write(BAR0 + AQA, 0xf, 0x0003_0003);
     t.mem_write(BAR0 + ASQ_LO, 0xf, iova(HOST) as u32);
     t.mem_write(BAR0 + ASQ_HI, 0xf, (iova(HOST) >> 32) as u32);

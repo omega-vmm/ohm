@@ -24,7 +24,7 @@ virtio-spec = { path = "crates/virtio-spec" }
 chip-server = { path = "servers/chip-server" }
 vmm-api = { path = "vmm/api" }
 vmm-pci = { path = "vmm/pci" }
-vmm-tlp = { path = "vmm/tlp" }
+vmm-pcie-link = { path = "vmm/pcie-link" }
 vmm-vfio = { path = "vmm/vfio" }
 vmm-virtio = { path = "vmm/virtio" }
 anyhow = "1.0.105"
