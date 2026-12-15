@@ -41,13 +41,8 @@ fn registers() {
 fn unmapped_bar0_offsets_read_zero() {
     let mut rc = rc();
     rc.mem_write(BAR0 + 0x800, 0xf, 0xffff_ffff);
-    let cpl = rc
-        .request(Request::MemRd {
-            addr: BAR0 + 0x800,
-            be: 0xf,
-        })
-        .unwrap();
+    let cpl = rc.request(&Request::mem_rd(BAR0 + 0x800, 0xf)).unwrap();
     assert_eq!(cpl.status, CplStatus::Success);
-    assert_eq!(cpl.data, Some(0));
+    assert_eq!(cpl.data, [0]);
     assert_eq!(rc.mem_read(BAR0 + SIZE.next_power_of_two(), 0xf), 0);
 }

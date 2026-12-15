@@ -121,10 +121,10 @@ pub fn completer_id_is_captured_from_config_write<C: Chip>() {
         reg: spec::ID,
         be: 0xf,
     };
-    let cpl = rc.request(read_id).unwrap();
+    let cpl = rc.request(&read_id).unwrap();
     assert_eq!(cpl.completer, ROOT, "not captured yet: zero");
     rc.cfg_write(spec::COMMAND, 0x1, 0);
-    let cpl = rc.request(read_id).unwrap();
+    let cpl = rc.request(&read_id).unwrap();
     assert_eq!(cpl.completer, EP_BDF);
 }
 
@@ -132,14 +132,14 @@ pub fn other_functions_are_unsupported<C: Chip>() {
     let rc = &mut rc::<C>();
     let bdf = Bdf::new(1, 0, 1);
     let cpl = rc
-        .request(Request::CfgRd {
+        .request(&Request::CfgRd {
             bdf,
             reg: spec::ID,
             be: 0xf,
         })
         .unwrap();
     assert_eq!(cpl.status, CplStatus::UnsupportedRequest);
-    assert!(cpl.data.is_none());
+    assert!(cpl.data.is_empty());
 }
 
 pub fn nonzero_last_be_is_unsupported<C: Chip>() {
@@ -165,10 +165,10 @@ pub fn unexpected_completions_are_dropped<C: Chip>() {
         requester: EP_BDF,
         tag: 0,
         lower_addr: 0,
-        data: Some(0),
+        data: vec![0],
     };
     assert_eq!(rc.send_tlp(&cpld.encode()), None, "no reply");
-    let ids = rc.request(Request::CfgRd {
+    let ids = rc.request(&Request::CfgRd {
         bdf: EP_BDF,
         reg: spec::ID,
         be: 0xf,
@@ -178,15 +178,12 @@ pub fn unexpected_completions_are_dropped<C: Chip>() {
 
 pub fn mmio_requires_memory_space_enable<C: Chip>() {
     let rc = &mut rc::<C>();
-    let read = Request::MemRd {
-        addr: BAR0,
-        be: 0xf,
-    };
+    let read = Request::mem_rd(BAR0, 0xf);
     rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32);
-    let cpl = rc.request(read).unwrap();
+    let cpl = rc.request(&read).unwrap();
     assert_eq!(cpl.status, CplStatus::UnsupportedRequest);
     enable_bar0(rc);
-    let cpl = rc.request(read).unwrap();
+    let cpl = rc.request(&read).unwrap();
     assert_eq!(cpl.status, CplStatus::Success);
 }
 
@@ -198,7 +195,7 @@ pub fn mmio_outside_bar_is_unsupported<C: Chip>() {
         (BAR0 + id.bar0_size, "past BAR0"),
         (BAR0 | 1 << 32, "64-bit"),
     ] {
-        let cpl = rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
+        let cpl = rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
         assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{what}");
     }
 }
@@ -206,12 +203,7 @@ pub fn mmio_outside_bar_is_unsupported<C: Chip>() {
 pub fn partial_read_completion_fields<C: Chip>() {
     let rc = &mut rc::<C>();
     enable_bar0(rc);
-    let cpl = rc
-        .request(Request::MemRd {
-            addr: BAR0,
-            be: 0b1100,
-        })
-        .unwrap();
+    let cpl = rc.request(&Request::mem_rd(BAR0, 0b1100)).unwrap();
     assert_eq!(cpl.status, CplStatus::Success);
     assert_eq!(cpl.byte_count, 2);
     assert_eq!(cpl.lower_addr, 0x02);

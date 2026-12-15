@@ -18,11 +18,7 @@ fn rc() -> RootComplex<Ep> {
 }
 
 fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
-    rc.request(Request::MemRd {
-        addr: BAR0 + offset,
-        be,
-    })
-    .unwrap()
+    rc.request(&Request::mem_rd(BAR0 + offset, be)).unwrap()
 }
 
 const fn read_id(bdf: Bdf) -> Request {
@@ -34,7 +30,7 @@ const fn read_id(bdf: Bdf) -> Request {
 }
 
 fn assert_alive(rc: &mut RootComplex<Ep>) {
-    let cpl = rc.request(read_id(EP_BDF)).unwrap();
+    let cpl = rc.request(&read_id(EP_BDF)).unwrap();
     assert_eq!(cpl.status, CplStatus::Success);
 }
 
@@ -63,7 +59,7 @@ fn mrd_completes_with_app_rdata() {
     rc.chip().app.mem[0x10 / 4] = 0xdead_beef;
     let cpl = mem_rd(&mut rc, 0x10, 0xf);
     assert_eq!(cpl.status, CplStatus::Success);
-    assert_eq!(cpl.data, Some(0xdead_beef));
+    assert_eq!(cpl.data, [0xdead_beef]);
     assert_eq!((cpl.byte_count, cpl.lower_addr), (4, 0x10));
     assert_eq!(
         rc.chip().app.requests,
@@ -100,7 +96,7 @@ fn completion_fields_follow_byte_enables() {
         assert_eq!(cpl.lower_addr, 0x7c | first, "be {be:04b}");
     }
     let cpl = rc
-        .request(Request::CfgRd {
+        .request(&Request::CfgRd {
             bdf: EP_BDF,
             reg: spec::ID,
             be: 0b0010,
@@ -114,7 +110,7 @@ fn slow_app_is_waited_for_and_asked_once() {
     let mut rc = rc();
     rc.chip().app.latency = 20;
     rc.mem_write(BAR0 + 8, 0xf, 7);
-    assert_eq!(mem_rd(&mut rc, 8, 0xf).data, Some(7));
+    assert_eq!(mem_rd(&mut rc, 8, 0xf).data, [7]);
     assert_eq!(rc.chip().app.requests.len(), 2);
 }
 
@@ -124,25 +120,101 @@ fn app_err_completes_reads_with_completer_abort() {
     rc.chip().app.err = true;
     let cpl = mem_rd(&mut rc, 0, 0xf);
     assert_eq!(cpl.status, CplStatus::CompleterAbort);
-    assert_eq!(cpl.data, None);
+    assert!(cpl.data.is_empty());
 
-    let write = Request::MemWr {
-        addr: BAR0,
-        be: 0xf,
-        data: 1,
-    };
+    let write = Request::mem_wr(BAR0, 0xf, 1);
     assert_eq!(rc.send_tlp(&write.encode(ROOT, 0)), None);
     assert_alive(&mut rc);
+}
+
+/// An app access, as `AppReq` records it.
+const fn app(write: bool, addr: u16, data: u32, biten: u32) -> AppReq {
+    AppReq {
+        func: 0,
+        write,
+        addr,
+        data,
+        biten,
+    }
+}
+
+#[test]
+fn a_longer_write_is_an_app_write_for_each_dw() {
+    let mut rc = rc();
+    rc.mmio_write(BAR0 + 0x22, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_alive(&mut rc);
+    assert_eq!(
+        rc.chip().app.requests[..3],
+        [
+            app(true, 0x20, 0x0201_0000, 0xffff_0000),
+            app(true, 0x24, 0x0605_0403, !0),
+            app(true, 0x28, 0x0000_0807, 0x0000_ffff),
+        ]
+    );
+}
+
+#[test]
+fn a_longer_read_is_one_completion() {
+    let mut rc = rc();
+    for (i, v) in [0x1111_1111, 0x2222_2222, 0x3333_3333]
+        .into_iter()
+        .enumerate()
+    {
+        rc.chip().app.mem[0x40 / 4 + i] = v;
+    }
+    let cpl = rc.request(&Request::read(BAR0 + 0x41, 10)).unwrap();
+    assert_eq!(cpl.status, CplStatus::Success);
+    assert_eq!(cpl.data, [0x1111_1111, 0x2222_2222, 0x3333_3333]);
+    assert_eq!((cpl.byte_count, cpl.lower_addr), (10, 0x41));
+    let read = |addr| app(false, addr, 0, 0);
+    assert_eq!(rc.chip().app.requests, [read(0x40), read(0x44), read(0x48)]);
+
+    let mut b = [0; 32];
+    rc.mmio_read(BAR0 + 0x40, &mut b);
+    assert_eq!(
+        b[..12],
+        [
+            0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x33, 0x33, 0x33, 0x33
+        ]
+    );
+}
+
+#[test]
+fn a_failed_dw_aborts_the_whole_read() {
+    let mut rc = rc();
+    rc.chip().app.err = true;
+    let cpl = rc.request(&Request::read(BAR0, 8)).unwrap();
+    assert_eq!(cpl.status, CplStatus::CompleterAbort);
+    assert!(cpl.data.is_empty());
+    assert_eq!(rc.chip().app.requests.len(), 2, "each DW asked");
+}
+
+#[test]
+fn requests_past_their_bounds_are_unsupported() {
+    let mut rc = rc();
+    let read = |addr, len, first_be| Request::MemRd {
+        addr,
+        len,
+        first_be,
+        last_be: 0xf,
+    };
+    for (req, what) in [
+        (read(BAR0, 9, 0xf), "more DWs than the endpoint takes"),
+        (read(BAR0 + 0xfffc, 2, 0xf), "past the end of BAR0"),
+        (read(BAR0 + 0xffc, 2, 0xf), "across a 4 KiB page"),
+        (read(BAR0, 2, 0), "no first DW byte enables"),
+    ] {
+        let cpl = rc.request(&req).unwrap();
+        assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{what}");
+        assert_alive(&mut rc);
+    }
+    assert!(rc.chip().app.requests.is_empty());
 }
 
 #[test]
 fn completions_copy_traffic_class_and_attributes() {
     let mut rc = rc();
-    let mut tlp = Request::MemRd {
-        addr: BAR0,
-        be: 0xf,
-    }
-    .encode(ROOT, 0x5a);
+    let mut tlp = Request::mem_rd(BAR0, 0xf).encode(ROOT, 0x5a);
     tlp[0] |= 0b101 << 20 | 0b11 << 12; // TC 5, Attr: relaxed ordering, no snoop
     let rx = rc.send_tlp(&tlp).unwrap();
     assert_eq!(rx[0] >> 20 & 0x7, 0b101, "TC");
@@ -156,7 +228,7 @@ fn completer_id_comes_from_config_writes_only() {
     let mut rc = rc();
     let elsewhere = Bdf { bus: 5, ..EP_BDF };
     for _ in 0..2 {
-        let cpl = rc.request(read_id(elsewhere)).unwrap();
+        let cpl = rc.request(&read_id(elsewhere)).unwrap();
         assert_eq!(cpl.completer, EP_BDF);
     }
 }
@@ -164,11 +236,7 @@ fn completer_id_comes_from_config_writes_only() {
 #[test]
 fn malformed_requests_are_unsupported() {
     let mut rc = rc();
-    let read = Request::MemRd {
-        addr: BAR0,
-        be: 0xf,
-    }
-    .encode(ROOT, 0);
+    let read = Request::mem_rd(BAR0, 0xf).encode(ROOT, 0);
     let with = |f: fn(&mut Vec<u32>)| {
         let mut tlp = read.clone();
         f(&mut tlp);
@@ -196,12 +264,7 @@ fn malformed_requests_are_unsupported() {
 #[test]
 fn malformed_writes_are_dropped() {
     let mut rc = rc();
-    let write = Request::MemWr {
-        addr: BAR0,
-        be: 0xf,
-        data: 1,
-    }
-    .encode(ROOT, 0);
+    let write = Request::mem_wr(BAR0, 0xf, 1).encode(ROOT, 0);
     let mut two_dw = write.clone();
     two_dw[0] = two_dw[0] & !0x3ff | 2;
     two_dw.push(2);
@@ -220,11 +283,7 @@ fn messages_completions_and_prefixed_tlps_are_dropped() {
     let requester = u32::from(ROOT.id()) << 16;
     let msg = |routing: u32| [0b001 << 29 | (0b10000 | routing) << 24, requester, 0, 0];
     let cpl = [0b01010 << 24, requester | 4, u32::from(EP_BDF.id()) << 16];
-    let read = Request::MemRd {
-        addr: BAR0,
-        be: 0xf,
-    }
-    .encode(ROOT, 0);
+    let read = Request::mem_rd(BAR0, 0xf).encode(ROOT, 0);
     let prefixed = [&[0b100 << 29][..], &read].concat();
     // Messages routed to the root complex, broadcast and local.
     for tlp in [&msg(0b000)[..], &msg(0b011), &msg(0b100), &cpl, &prefixed] {
@@ -250,17 +309,8 @@ fn back_to_back_requests_each_complete() {
 
 #[test]
 fn stream_stalls_lose_nothing() {
-    let write = Request::MemWr {
-        addr: BAR0 + 8,
-        be: 0xf,
-        data: 0x1234_5678,
-    }
-    .encode(ROOT, 0);
-    let read = Request::MemRd {
-        addr: BAR0 + 8,
-        be: 0xf,
-    }
-    .encode(ROOT, 1);
+    let write = Request::mem_wr(BAR0 + 8, 0xf, 0x1234_5678).encode(ROOT, 0);
+    let read = Request::mem_rd(BAR0 + 8, 0xf).encode(ROOT, 1);
     let run = |stalls: fn(u64) -> bool| {
         let mut rc = rc();
         rc.chip().app.latency = 5;
@@ -269,7 +319,7 @@ fn stream_stalls_lose_nothing() {
     };
     let steady = run(|_| false);
     let cpl = Completion::decode(&steady[0]).unwrap();
-    assert_eq!(cpl.data, Some(0x1234_5678));
+    assert_eq!(cpl.data, [0x1234_5678]);
     assert_eq!(run(|cycle| cycle % 3 != 0), steady);
 }
 
@@ -278,7 +328,7 @@ fn bar0_moves_with_its_register() {
     let mut rc = rc();
     let moved = BAR0 + IDENTITY.bar0_size;
     rc.cfg_write(spec::BAR0, 0xf, moved as u32);
-    let mut at = |addr| rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
+    let mut at = |addr| rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
     assert_eq!(at(BAR0).status, CplStatus::UnsupportedRequest);
     assert_eq!(at(moved + 4).status, CplStatus::Success);
     assert_eq!(rc.chip().app.requests[0].addr, 4);
@@ -528,7 +578,7 @@ fn completions_and_dma_share_the_link() {
             len: 32,
         });
         for _ in 0..4 {
-            assert_eq!(mem_rd(&mut rc, 8, 0xf).data, Some(0x1234_5678));
+            assert_eq!(mem_rd(&mut rc, 8, 0xf).data, [0x1234_5678]);
         }
         rc.run();
         let reads = std::mem::take(&mut rc.chip().app.reads);
@@ -579,6 +629,19 @@ fn msix_table_holds_only_its_bits() {
         rc.chip().app.requests.is_empty(),
         "the app never sees the page"
     );
+}
+
+#[test]
+fn an_msix_entry_is_one_access() {
+    let mut rc = master();
+    let entry: Vec<u8> = [0xfee0_1000_u32, 1, 0x42, 1]
+        .iter()
+        .flat_map(|d| d.to_le_bytes())
+        .collect();
+    rc.mmio_write(TABLE + 16, &entry);
+    let mut b = [0; 16];
+    rc.mmio_read(TABLE + 16, &mut b);
+    assert_eq!(b[..], entry);
 }
 
 #[test]

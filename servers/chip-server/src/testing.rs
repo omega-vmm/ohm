@@ -370,10 +370,10 @@ impl PcieLink {
     }
 
     /// All ones unless the request completes successfully.
-    fn read(&self, req: Request) -> u32 {
+    fn read(&self, req: &Request) -> u32 {
         let cpl = self.port().request(req).unwrap();
-        match (cpl.status, cpl.data) {
-            (CplStatus::Success, Some(d)) => d,
+        match (cpl.status, cpl.data.as_slice()) {
+            (CplStatus::Success, &[d]) => d,
             _ => !0,
         }
     }
@@ -390,7 +390,7 @@ impl PcieLink {
 
 impl Function for PcieLink {
     fn cfg_read(&mut self, reg: u16) -> u32 {
-        self.read(Request::CfgRd {
+        self.read(&Request::CfgRd {
             bdf: EP_BDF,
             reg,
             be: 0xf,
@@ -404,16 +404,16 @@ impl Function for PcieLink {
             be,
             data,
         };
-        let cpl = self.port().request(req).unwrap();
+        let cpl = self.port().request(&req).unwrap();
         assert_eq!(cpl.status, CplStatus::Success, "{req}");
     }
 
     fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
-        self.read(Request::MemRd { addr, be })
+        self.read(&Request::mem_rd(addr, be))
     }
 
     fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
-        self.port().post(Request::MemWr { addr, be, data }).unwrap();
+        self.port().post(&Request::mem_wr(addr, be, data)).unwrap();
     }
 
     fn ram_read(&mut self, addr: u64, data: &mut [u8]) {

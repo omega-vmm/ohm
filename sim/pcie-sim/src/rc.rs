@@ -74,7 +74,7 @@ impl<C: Chip> RootComplex<C> {
         debug!("endpoint reset");
     }
 
-    pub fn post(&mut self, req: Request) {
+    pub fn post(&mut self, req: &Request) {
         assert!(req.is_posted(), "{req} expects a completion");
         let tag = self.next_tag();
         let tx = req.encode(ROOT, tag);
@@ -82,7 +82,7 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&[&tx], 0);
     }
 
-    pub fn request(&mut self, req: Request) -> Result<Completion, RcError> {
+    pub fn request(&mut self, req: &Request) -> Result<Completion, RcError> {
         assert!(!req.is_posted(), "{req} gets no completion");
         let tag = self.next_tag();
         let tx = req.encode(ROOT, tag);
@@ -168,16 +168,37 @@ impl<C: Chip> RootComplex<C> {
         self.exchange(&[], 0);
     }
 
+    /// Reads `data` from memory at `addr`, a request for each 4 KiB page;
+    /// all ones where one fails.
+    pub fn mmio_read(&mut self, addr: u64, data: &mut [u8]) {
+        for (at, bytes) in tlp::pages(addr, data.len()) {
+            let n = bytes.len();
+            let cpl = self.request(&Request::read(at, n));
+            let cpl = cpl.ok().filter(|c| c.status == CplStatus::Success);
+            match cpl.and_then(|c| c.bytes(at, n)) {
+                Some(read) => data[bytes].copy_from_slice(&read),
+                None => data[bytes].fill(0xff),
+            }
+        }
+    }
+
+    /// Writes `data` to memory at `addr`, a request for each 4 KiB page.
+    pub fn mmio_write(&mut self, addr: u64, data: &[u8]) {
+        for (at, bytes) in tlp::pages(addr, data.len()) {
+            self.post(&Request::write(at, &data[bytes]));
+        }
+    }
+
     /// All ones if the read fails.
     pub fn cfg_read_of(&mut self, f: u8, reg: u16) -> u32 {
         let bdf = Bdf { devfn: f, ..EP_BDF };
-        self.read(Request::CfgRd { bdf, reg, be: 0xf })
+        self.read(&Request::CfgRd { bdf, reg, be: 0xf })
     }
 
     pub fn cfg_write_of(&mut self, f: u8, reg: u16, be: u8, data: u32) {
         let bdf = Bdf { devfn: f, ..EP_BDF };
         let req = Request::CfgWr { bdf, reg, be, data };
-        match self.request(req) {
+        match self.request(&req) {
             Ok(cpl) if cpl.status != CplStatus::Success => {
                 debug!("{req} failed: {:?}", cpl.status);
             }
@@ -186,13 +207,13 @@ impl<C: Chip> RootComplex<C> {
         }
     }
 
-    fn read(&mut self, req: Request) -> u32 {
+    fn read(&mut self, req: &Request) -> u32 {
         match self.request(req) {
             Ok(Completion {
                 status: CplStatus::Success,
-                data: Some(d),
+                data,
                 ..
-            }) => d,
+            }) if data.len() == 1 => data[0],
             Ok(cpl) => {
                 debug!("{req} failed: {:?}", cpl.status);
                 !0
@@ -246,11 +267,11 @@ impl<C: Chip> Function for RootComplex<C> {
     }
 
     fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
-        self.read(Request::MemRd { addr, be })
+        self.read(&Request::mem_rd(addr, be))
     }
 
     fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
-        self.post(Request::MemWr { addr, be, data });
+        self.post(&Request::mem_wr(addr, be, data));
     }
 
     fn ram_read(&mut self, addr: u64, data: &mut [u8]) {

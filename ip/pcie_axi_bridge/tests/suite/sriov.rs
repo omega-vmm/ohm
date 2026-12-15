@@ -11,7 +11,7 @@ const fn vf(n: u8) -> Bdf {
 }
 
 fn cfg_rd(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16) -> Completion {
-    rc.request(Request::CfgRd {
+    rc.request(&Request::CfgRd {
         bdf: f,
         reg,
         be: 0xf,
@@ -21,7 +21,7 @@ fn cfg_rd(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16) -> Completion {
 
 fn cfg_wr(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16, data: u32) {
     let cpl = rc
-        .request(Request::CfgWr {
+        .request(&Request::CfgWr {
             bdf: f,
             reg,
             be: 0xf,
@@ -34,7 +34,7 @@ fn cfg_wr(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16, data: u32) {
 fn read(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16) -> u32 {
     let cpl = cfg_rd(rc, f, reg);
     assert_eq!(cpl.status, CplStatus::Success, "read {reg:#x} of {f}");
-    cpl.data.unwrap()
+    cpl.data[0]
 }
 
 /// The PF with BAR0 and bus mastering on, and `n` VFs enabled with their
@@ -124,8 +124,8 @@ fn each_vf_decodes_its_slice_of_the_vf_bar() {
         (VF_BAR0 + 0x10, 1),
         (VF_BAR0 + SIZE + 0x10, 2),
     ] {
-        let cpl = rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
-        assert_eq!(cpl.data, Some(0x1234_5678), "{addr:#x}");
+        let cpl = rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
+        assert_eq!(cpl.data, [0x1234_5678], "{addr:#x}");
         let req = rc.chip().app.requests.pop().unwrap();
         assert_eq!(
             req,
@@ -140,16 +140,11 @@ fn each_vf_decodes_its_slice_of_the_vf_bar() {
         assert_eq!(cpl.completer, Bdf::new(EP_BDF.bus, 0, func));
     }
     for addr in [VF_BAR0 + 2 * SIZE, VF_BAR0 - 4] {
-        let cpl = rc.request(Request::MemRd { addr, be: 0xf }).unwrap();
+        let cpl = rc.request(&Request::mem_rd(addr, 0xf)).unwrap();
         assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "{addr:#x}");
     }
     cfg_wr(&mut rc, EP_BDF, SRIOV_CAP + sriov::CTRL, sriov::VF_ENABLE);
-    let cpl = rc
-        .request(Request::MemRd {
-            addr: VF_BAR0,
-            be: 0xf,
-        })
-        .unwrap();
+    let cpl = rc.request(&Request::mem_rd(VF_BAR0, 0xf)).unwrap();
     assert_eq!(cpl.status, CplStatus::UnsupportedRequest, "VF MSE clear");
 }
 

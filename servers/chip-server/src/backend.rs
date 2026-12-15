@@ -141,18 +141,22 @@ impl<C: Chip> Backend<C> {
 impl<C: Chip> ServerBackend for Backend<C> {
     fn region_read(&mut self, index: u32, offset: u64, data: &mut [u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
-        let mut i = 0;
-        for (dw_off, byte, n) in dws(offset, data.len()) {
-            let value = match region {
-                Region::Config if dw_off >= EXT_CAPS => 0,
-                Region::Config => self.rc.cfg_read(dw_off as u16),
-                Region::Bar0 => {
-                    let addr = self.bar0_base() + dw_off;
-                    self.rc.mem_read(addr, byte_enables(byte, n))
+        match region {
+            Region::Bar0 => {
+                let addr = self.bar0_base() + offset;
+                self.rc.mmio_read(addr, data);
+            }
+            Region::Config => {
+                let mut i = 0;
+                for (reg, byte, n) in dws(offset, data.len()) {
+                    let value = match reg {
+                        EXT_CAPS.. => 0,
+                        _ => self.rc.cfg_read(reg as u16),
+                    };
+                    data[i..i + n].copy_from_slice(&value.to_le_bytes()[byte..byte + n]);
+                    i += n;
                 }
-            };
-            data[i..i + n].copy_from_slice(&value.to_le_bytes()[byte..byte + n]);
-            i += n;
+            }
         }
         log_access("read  ->", region, offset, data);
         self.deliver_msis();
@@ -161,27 +165,25 @@ impl<C: Chip> ServerBackend for Backend<C> {
 
     fn region_write(&mut self, index: u32, offset: u64, data: &[u8]) -> io::Result<()> {
         let region = Self::region(index, offset, data.len())?;
-        let mut i = 0;
-        for (dw_off, byte, n) in dws(offset, data.len()) {
-            let mut bytes = [0_u8; 4];
-            bytes[byte..byte + n].copy_from_slice(&data[i..i + n]);
-            let value = u32::from_le_bytes(bytes);
-            let be = byte_enables(byte, n);
-            match region {
-                Region::Config if dw_off >= EXT_CAPS => {}
-                Region::Config => {
-                    let reg = dw_off as u16;
-                    self.rc.cfg_write(reg, be, value);
+        match region {
+            Region::Bar0 => {
+                let addr = self.bar0_base() + offset;
+                self.rc.mmio_write(addr, data);
+            }
+            Region::Config => {
+                let mut i = 0;
+                for (reg, byte, n) in dws(offset, data.len()).filter(|&(reg, ..)| reg < EXT_CAPS) {
+                    let mut bytes = [0_u8; 4];
+                    bytes[byte..byte + n].copy_from_slice(&data[i..i + n]);
+                    let reg = reg as u16;
+                    self.rc
+                        .cfg_write(reg, byte_enables(byte, n), u32::from_le_bytes(bytes));
                     if reg == BAR0 {
                         self.bar0 = None;
                     }
-                }
-                Region::Bar0 => {
-                    let addr = self.bar0_base() + dw_off;
-                    self.rc.mem_write(addr, be, value);
+                    i += n;
                 }
             }
-            i += n;
         }
         log_access("write <-", region, offset, data);
         self.deliver_msis();
