@@ -1,3 +1,3 @@
 fn main() {
-    verilate::build(&["omega:chip:accel0"]);
+    chip_build::build();
 }

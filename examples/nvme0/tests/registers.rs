@@ -1,15 +1,12 @@
-use nvme0::Nvme0Top;
+use nvme0::Top;
 use nvme0::regs::*;
 use pci_host::{BAR0, Function};
 use pcie_sim::rc::RootComplex;
 
-pcie_sim::endpoint_conformance!(Nvme0Top);
-chip_server::conformance!(Nvme0Top);
-
 #[test]
 fn registers() {
-    let mut rc = pcie_sim::testing::endpoint::<Nvme0Top>();
-    let read = |rc: &mut RootComplex<Nvme0Top>, reg| rc.mem_read(BAR0 + reg, 0xf);
+    let mut rc = pcie_sim::testing::endpoint::<Top>();
+    let read = |rc: &mut RootComplex<Top>, reg| rc.mem_read(BAR0 + reg, 0xf);
     for (reg, value) in [
         (CAP_LO, CAP_LO_RESET),
         (CAP_HI, CAP_HI_RESET),

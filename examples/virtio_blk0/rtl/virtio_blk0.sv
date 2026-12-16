@@ -1,14 +1,20 @@
+`include "pcie_core.svh"
+
 // virtio_blk0: a virtio block device of RAM on the virtio PCI transport
-// (virtio_pci). BAR0 is on s_axil_*, the DMA on m_axi_*; it has no BAR2.
-// The disk is a beat to a word, a bank of spram for each DW lane.
+// (virtio_pci). The disk is a beat to a word, a bank of spram for each DW lane.
 module virtio_blk0
   import virtio_blk0_pkg::*;
 #(
-    parameter int BAR0_W = virtio_blk0_id_pkg::BAR0_W,
-    parameter int BAR2_W = 12,
+    parameter int BAR0_W = virtio_blk0_pcie_pkg::BAR0_W,
     parameter int DATA_W = 512
 ) (
-`include "pcie_axi_ports.svh"
+    input  logic clk,
+    input  logic rst_n,
+    output logic busy,
+    `PCIE_BAR0,
+    `PCIE_DMA,
+    `PCIE_MSIX,
+    `PCIE_CFG_EXT
 );
 
   localparam int REGS_W = virtio_blk0_regs_pkg::VIRTIO_BLK0_REGS_MIN_ADDR_WIDTH;
@@ -43,21 +49,6 @@ module virtio_blk0
       .hwif_out
   );
 
-  axi_decerr #(
-      .ADDR_W(BAR2_W),
-      .DATA_W(DATA_W)
-  ) u_bar2 (
-      .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
-      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
-      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
-      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
-      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
-      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
-  );
-
-  assign cfg_msix_table_size = '0;
-
   assign hwif_in.DEVICE.CAPACITY_LO.CAPACITY.next = 32'(SECTORS);
   assign hwif_in.DEVICE.CAPACITY_HI.CAPACITY.next = '0;
   assign hwif_in.DEVICE.SEG_MAX.SEG_MAX.next      = 32'(SEG_MAX);
@@ -73,11 +64,11 @@ module virtio_blk0
   virtio_pci #(
       .BAR0_W   (BAR0_W),
       .REGS_W   (REGS_W),
-      .CAPS_DW  (virtio_blk0_id_pkg::CAPS_DW),
-      .CAPS_DWS (virtio_blk0_id_pkg::CAPS_DWS),
-      .WINDOW_DW(virtio_blk0_id_pkg::WINDOW_DW),
-      .CAPS     (virtio_blk0_id_pkg::CAPS),
-      .VECTORS  (virtio_blk0_id_pkg::MSIX_VECTORS),
+      .CAPS_DW  (virtio_blk0_pcie_pkg::CAPS_DW),
+      .CAPS_DWS (virtio_blk0_pcie_pkg::CAPS_DWS),
+      .WINDOW_DW(virtio_blk0_pcie_pkg::WINDOW_DW),
+      .CAPS     (virtio_blk0_pcie_pkg::CAPS),
+      .VECTORS  (virtio_blk0_pcie_pkg::MSIX_VECTORS),
       .NQ       (1),
       .QSIZE    (QSIZE),
       .FEATURES (FEATURES),
@@ -124,8 +115,5 @@ module virtio_blk0
         .rdata(ram_rdata[32*i+:32])
     );
   end
-
-  logic unused_fn_active;  // only the PF, which is never reset
-  assign unused_fn_active = ^fn_active;
 
 endmodule

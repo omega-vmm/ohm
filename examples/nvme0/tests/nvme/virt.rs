@@ -4,6 +4,7 @@
 use super::driver::*;
 use super::{le16, le32, pattern};
 use nvme_spec::cns;
+use nvme0::IDENTITY;
 use nvme0::regs::*;
 use pci_host::{BAR0, Function, VF_BAR0};
 use pci_spec as spec;

@@ -7,12 +7,13 @@ use pcie_sim::chip::Chip;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::mpsc;
 use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
 
 #[derive(Parser)]
 #[command(
-    about = "Serve an RTL PCIe device on a PCIe link or over vfio-user",
+    about = "Serve a chip on a PCIe link or over vfio-user",
     version = option_env!("OMEGA_VERSION").unwrap_or("dev"),
     group(ArgGroup::new("listen").required(true).args(["pcie_link", "vfio_user"]))
 )]
@@ -42,10 +43,24 @@ fn plusarg(arg: &str) -> Result<String, &'static str> {
     }
 }
 
-pub fn run<C: Chip>(name: &'static str) -> Result<()> {
+/// Serves chip `C` as its command line says: a chip's `main`.
+pub fn main<C: Chip>() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let args = Args::from_arg_matches(&Args::command().name(name).get_matches())
+    let argv0 = std::env::args_os().next().map(PathBuf::from);
+    let name = argv0.as_deref().and_then(Path::file_name);
+    let name = name.map_or_else(|| "chip".into(), |n| n.to_string_lossy().into_owned());
+    let args = Args::from_arg_matches(&Args::command().bin_name(&name).get_matches())
         .unwrap_or_else(|e| e.exit());
+    match serve::<C>(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{name}: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve<C: Chip>(args: Args) -> Result<()> {
     let tap = match args.tap {
         Some(name) if C::ETH => {
             info!("Ethernet port on tap {name}");

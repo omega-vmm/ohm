@@ -5,7 +5,6 @@
 #include <linux/pci.h>
 #include <linux/stddef.h>
 
-#include "gen/accel0_id.h"
 #include "gen/accel0_regs.h"
 
 #define DRV_NAME "accel"
@@ -135,7 +134,7 @@ static void accel_remove(struct pci_dev *pdev)
 }
 
 static const struct pci_device_id accel_ids[] = {
-	{ PCI_DEVICE(ACCEL0_PCI_VENDOR_ID, ACCEL0_PCI_DEVICE_ID) },
+	{ PCI_DEVICE(0x1234, 0xbeef) },
 	{ }
 };
 MODULE_DEVICE_TABLE(pci, accel_ids);

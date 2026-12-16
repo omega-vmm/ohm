@@ -1,24 +1,21 @@
+`include "pcie_core.svh"
+
 // virtio_net0: a virtio network device on the virtio PCI transport
-// (virtio_pci), its frames on eth_*. BAR0 is on s_axil_*, the DMA on
-// m_axi_*; it has no BAR2.
+// (virtio_pci), its frames on eth_*.
 module virtio_net0
   import virtio_net0_pkg::*;
 #(
-    parameter int BAR0_W = virtio_net0_id_pkg::BAR0_W,
-    parameter int BAR2_W = 12,
+    parameter int BAR0_W = virtio_net0_pcie_pkg::BAR0_W,
     parameter int DATA_W = 512
 ) (
-`include "pcie_axi_ports.svh",
-
-    input  logic              eth_rx_valid,
-    input  logic              eth_rx_last,
-    input  logic [2:0]        eth_rx_bytes,
-    input  logic [31:0]       eth_rx_data,
-    output logic              eth_rx_ready,
-    output logic              eth_tx_valid,
-    output logic              eth_tx_last,
-    output logic [2:0]        eth_tx_bytes,
-    output logic [31:0]       eth_tx_data
+    input  logic clk,
+    input  logic rst_n,
+    output logic busy,
+    `PCIE_BAR0,
+    `PCIE_DMA,
+    `PCIE_MSIX,
+    `PCIE_CFG_EXT,
+    `PCIE_ETH
 );
 
   localparam int REGS_W = virtio_net0_regs_pkg::VIRTIO_NET0_REGS_MIN_ADDR_WIDTH;
@@ -54,21 +51,6 @@ module virtio_net0
       .hwif_out
   );
 
-  axi_decerr #(
-      .ADDR_W(BAR2_W),
-      .DATA_W(DATA_W)
-  ) u_bar2 (
-      .clk, .rst_n,
-      .s_axi_awvalid, .s_axi_awready, .s_axi_awid, .s_axi_awaddr, .s_axi_awlen,
-      .s_axi_awsize, .s_axi_awburst, .s_axi_wvalid, .s_axi_wready, .s_axi_wdata,
-      .s_axi_wstrb, .s_axi_wlast, .s_axi_bvalid, .s_axi_bready, .s_axi_bid, .s_axi_bresp,
-      .s_axi_arvalid, .s_axi_arready, .s_axi_arid, .s_axi_araddr, .s_axi_arlen,
-      .s_axi_arsize, .s_axi_arburst, .s_axi_rvalid, .s_axi_rready, .s_axi_rid,
-      .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
-  );
-
-  assign cfg_msix_table_size = '0;
-
   logic              dev_reset, eth_busy, chain, op_ready, op_valid, op_write, fin, op_done;
   logic              op_err, rs_valid, ws_valid, ws_ready;
   logic [1:0]        want;
@@ -82,11 +64,11 @@ module virtio_net0
   virtio_pci #(
       .BAR0_W   (BAR0_W),
       .REGS_W   (REGS_W),
-      .CAPS_DW  (virtio_net0_id_pkg::CAPS_DW),
-      .CAPS_DWS (virtio_net0_id_pkg::CAPS_DWS),
-      .WINDOW_DW(virtio_net0_id_pkg::WINDOW_DW),
-      .CAPS     (virtio_net0_id_pkg::CAPS),
-      .VECTORS  (virtio_net0_id_pkg::MSIX_VECTORS),
+      .CAPS_DW  (virtio_net0_pcie_pkg::CAPS_DW),
+      .CAPS_DWS (virtio_net0_pcie_pkg::CAPS_DWS),
+      .WINDOW_DW(virtio_net0_pcie_pkg::WINDOW_DW),
+      .CAPS     (virtio_net0_pcie_pkg::CAPS),
+      .VECTORS  (virtio_net0_pcie_pkg::MSIX_VECTORS),
       .NQ       (2),
       .QSIZE    (QSIZE),
       .FEATURES (FEATURES),
@@ -147,8 +129,5 @@ module virtio_net0
         .rdata(rxb_rdata[32*i+:32])
     );
   end
-
-  logic unused_fn_active;  // only the PF, which is never reset
-  assign unused_fn_active = ^fn_active;
 
 endmodule

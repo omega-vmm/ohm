@@ -1,21 +1,4 @@
-`include "pcie.rdl"
-
 addrmap nvme0_regs {
-    pci_vendor_id        = 0x1234;
-    pci_device_id        = 0x0e01;
-    pci_revision         = 0x01;
-    pci_class_code       = 0x010802;
-    pci_subsys_vendor_id = 0x1234;
-    pci_subsys_id        = 0x0e01;
-    pci_bar0_size        = 0x4000;
-    pci_msix_vectors     = 4;
-    pci_msix_offset      = 0x2000;
-    pci_total_vfs        = 2;
-    pci_vf_device_id     = 0x0e11;
-    pci_ats              = true;
-    // The Controller Memory Buffer, of the PF's controller alone.
-    pci_bar2_size        = 0x200000;
-
     default regwidth = 32;
     default accesswidth = 32;
     default sw = r;

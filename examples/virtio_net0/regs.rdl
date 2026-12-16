@@ -1,17 +1,5 @@
-`include "pcie.rdl"
 `include "virtio_pci.rdl"
-
 addrmap virtio_net0_regs {
-    pci_vendor_id        = 0x1af4;
-    pci_device_id        = 0x1041;
-    pci_revision         = 0x01;
-    pci_class_code       = 0x020000;
-    pci_subsys_vendor_id = 0x1234;
-    pci_subsys_id        = 0x1041;
-    pci_bar0_size        = 0x2000;
-    pci_msix_vectors     = 3;
-    pci_msix_offset      = 0x1000;
-
     default regwidth = 32;
     default accesswidth = 32;
     default sw = r;

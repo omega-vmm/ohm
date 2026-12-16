@@ -1,0 +1,403 @@
+//! `cargo chip`: designs, tests and runs a chip, in this checkout or out of
+//! it. A chip is named, given by its directory, or the one the current
+//! directory is in.
+
+mod new;
+
+use anyhow::{Context, Result, bail, ensure};
+use chip_build::{Chip, Kit};
+use clap::{Args, Parser, Subcommand};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+
+/// What `tools/tap-pair.sh` makes.
+const TAP: &str = "omega-tap0";
+
+#[derive(Parser)]
+#[command(name = "cargo", bin_name = "cargo")]
+enum Cargo {
+    Chip {
+        #[command(subcommand)]
+        command: Cmd,
+    },
+}
+
+#[derive(Subcommand)]
+#[command(about = "Design, test and run a chip", version)]
+enum Cmd {
+    /// A new chip at PATH, which builds and passes its test: chips/NAME
+    /// here, or out of this checkout, a package of its own that uses it
+    New { path: PathBuf },
+    /// Boot a guest with the chip on root port rp0, and give its shell;
+    /// Ctrl-A x quits
+    Run {
+        #[command(flatten)]
+        chip: Which,
+        #[command(flatten)]
+        server: Server,
+        /// Record a VCD waveform of the chip
+        #[arg(long)]
+        trace: bool,
+        /// For the chip's server, such as plusargs: +serial=0002
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Boot a guest and run its check of the chip, chip.toml's e2e
+    E2e {
+        #[command(flatten)]
+        chip: Which,
+        #[command(flatten)]
+        server: Server,
+        /// The chip's server to test, such as a release build, rather than
+        /// one built now
+        #[arg(long, value_name = "PROGRAM")]
+        bin: Option<PathBuf>,
+    },
+    /// Lint the RTL with Verilator -Wall
+    Lint {
+        #[command(flatten)]
+        chip: Which,
+    },
+    /// Synthesize to generic gates; fail on latches or unsynthesizable RTL
+    Synth {
+        #[command(flatten)]
+        chip: Which,
+    },
+    /// HTML documentation of the chip's registers
+    Docs {
+        #[command(flatten)]
+        chip: Which,
+    },
+    /// Lint and synthesize the RTL, clippy and test the chip, and run its e2e
+    Check {
+        #[command(flatten)]
+        chip: Which,
+    },
+}
+
+#[derive(Args)]
+struct Which {
+    /// A chip of this checkout's chips/, or a chip's directory
+    #[arg(value_name = "CHIP")]
+    name: Option<String>,
+}
+
+#[derive(Args)]
+struct Server {
+    /// The tap a chip with an Ethernet port is connected to
+    #[arg(long, default_value = TAP)]
+    tap: String,
+}
+
+fn main() -> ExitCode {
+    let Cargo::Chip { command } = Cargo::parse();
+    match run(command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Cmd) -> Result<()> {
+    let kit = Kit::here();
+    match command {
+        Cmd::New { path } => new::chip(&kit, &path),
+        Cmd::Run {
+            chip,
+            server,
+            trace,
+            args,
+        } => boot(&kit, &Ctx::new(&kit, &chip)?, &server, trace, &args),
+        Cmd::E2e { chip, server, bin } => e2e(&kit, &Ctx::new(&kit, &chip)?, &server, bin),
+        Cmd::Lint { chip } => lint(&kit, &Ctx::new(&kit, &chip)?),
+        Cmd::Synth { chip } => synth(&kit, &Ctx::new(&kit, &chip)?),
+        Cmd::Docs { chip } => docs(&kit, &Ctx::new(&kit, &chip)?),
+        Cmd::Check { chip } => check(&kit, &Ctx::new(&kit, &chip)?),
+    }
+}
+
+/// A chip, and where what is built of it goes.
+struct Ctx {
+    chip: Chip,
+    /// Cargo's target directory.
+    target: PathBuf,
+    /// `target/chip/<chip>`.
+    out: PathBuf,
+}
+
+impl Ctx {
+    fn new(kit: &Kit, which: &Which) -> Result<Self> {
+        let dir = find(kit, which.name.as_deref())?;
+        let chip = Chip::open(&dir)?;
+        let target = target_dir(&dir)?;
+        let out = target.join("chip").join(&chip.name);
+        std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
+        Ok(Self { chip, target, out })
+    }
+
+    fn manifest(&self) -> PathBuf {
+        self.chip.dir.join("Cargo.toml")
+    }
+
+    /// Generates the chip's RTL, for the tools that take its `FuseSoC` core.
+    fn generate(&self, kit: &Kit) -> Result<PathBuf> {
+        Ok(self.chip.generate(kit, &self.out)?.library)
+    }
+
+    /// Builds the chip's server, for release.
+    fn server(&self) -> Result<PathBuf> {
+        cargo(&["build", "--release", "--manifest-path"], &self.manifest())?;
+        Ok(self.target.join("release").join(&self.chip.name))
+    }
+
+    /// The server's arguments for its Ethernet port, if it has one.
+    fn tap<'a>(&self, server: &'a Server) -> Vec<&'a str> {
+        if self.chip.manifest.ethernet {
+            vec!["--tap", &server.tap]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The IOMMU in front of the chip: VT-d for one with Address
+    /// Translation Services, which virtio-iommu lacks.
+    const fn iommu(&self) -> &'static str {
+        if self.chip.manifest.pcie.ats {
+            "intel"
+        } else {
+            "virtio"
+        }
+    }
+}
+
+/// The directory of chip `name`: one of `chips/`, a directory, or the one
+/// the current directory is in.
+fn find(kit: &Kit, name: Option<&str>) -> Result<PathBuf> {
+    let is_chip = |d: &Path| d.join("chip.toml").is_file();
+    let Some(name) = name else {
+        let cwd = std::env::current_dir()?;
+        let dir = cwd.ancestors().find(|d| is_chip(d));
+        return dir
+            .map(Path::to_path_buf)
+            .context("not in a chip's directory: name a chip");
+    };
+    let chips = kit.root.join("chips");
+    for dir in [PathBuf::from(name), chips.join(name)] {
+        if is_chip(&dir) {
+            return Ok(dir.canonicalize()?);
+        }
+    }
+    let mut names: Vec<_> = (std::fs::read_dir(&chips)?)
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|d| is_chip(d))
+        .filter_map(|d| Some(d.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    bail!("no chip {name}; chips: {}", names.join(", "))
+}
+
+fn target_dir(dir: &Path) -> Result<PathBuf> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        target_directory: PathBuf,
+    }
+    let out = Command::new(cargo_bin())
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+        ])
+        .arg(dir.join("Cargo.toml"))
+        .stderr(Stdio::inherit())
+        .output()?;
+    ensure!(out.status.success(), "cargo metadata failed");
+    let metadata: Metadata = serde_json::from_slice(&out.stdout)?;
+    Ok(metadata.target_directory)
+}
+
+fn cargo_bin() -> PathBuf {
+    std::env::var_os("CARGO").map_or_else(|| "cargo".into(), PathBuf::from)
+}
+
+fn cargo(args: &[&str], manifest: &Path) -> Result<()> {
+    status(Command::new(cargo_bin()).args(args).arg(manifest))
+}
+
+fn status(command: &mut Command) -> Result<()> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let status = command.status().with_context(|| program.clone())?;
+    ensure!(status.success(), "{command:?} failed ({status})");
+    Ok(())
+}
+
+/// Runs `make` targets of the kit, such as the tools its build takes.
+fn make(kit: &Kit, targets: &[&str]) -> Result<()> {
+    status(
+        Command::new("make")
+            .arg("-s")
+            .arg("-C")
+            .arg(&kit.root)
+            .args(targets),
+    )
+}
+
+/// `PATH`, with the kit's tools first.
+fn path(kit: &Kit) -> std::ffi::OsString {
+    let dirs = [kit.root.join("build/bin"), kit.root.join(".venv/bin")];
+    let rest = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&rest))).unwrap()
+}
+
+/// Starts the chip's server on a `PCIe` link at `socket`, logging to
+/// `server.log`.
+fn serve(ctx: &Ctx, program: &Path, socket: &Path, args: &[&OsStr]) -> Result<Child> {
+    let log = ctx.out.join("server.log");
+    let child = Command::new(program)
+        .arg("--pcie-link")
+        .arg(format!("unix:{}", socket.display()))
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(std::fs::File::create(&log)?)
+        .spawn()
+        .with_context(|| program.display().to_string())?;
+    eprintln!(
+        "{} on {}, logging to {}",
+        ctx.chip.name,
+        socket.display(),
+        log.display()
+    );
+    Ok(child)
+}
+
+fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> Result<()> {
+    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
+    let program = ctx.server()?;
+    let socket =
+        std::env::temp_dir().join(format!("{}-{}.sock", ctx.chip.name, std::process::id()));
+    let trace = trace.then(|| ctx.out.join("trace.vcd"));
+    let mut server_args: Vec<&OsStr> = ctx.tap(server).into_iter().map(OsStr::new).collect();
+    if let Some(trace) = &trace {
+        server_args.extend([OsStr::new("--trace"), trace.as_os_str()]);
+    }
+    server_args.extend(args.iter().map(OsStr::new));
+    let mut child = serve(ctx, &program, &socket, &server_args)?;
+    let build = kit.root.join("build");
+    let vm = Command::new(kit.root.join("target/release/omega-vmm"))
+        .arg("--kernel")
+        .arg(build.join("vmlinuz"))
+        .arg("--initramfs")
+        .arg(build.join("guest.cpio"))
+        .args([
+            "--iommu",
+            ctx.iommu(),
+            "--root-port",
+            "id=rp0,iommu=on",
+            "--pcie-link",
+        ])
+        .arg(format!("addr=unix:{},bus=rp0", socket.display()))
+        .status();
+    drop(child.kill());
+    drop(child.wait());
+    drop(std::fs::remove_file(&socket));
+    if let Some(trace) = trace {
+        eprintln!("waveform: {}", trace.display());
+    }
+    ensure!(vm?.success(), "omega-vmm failed");
+    Ok(())
+}
+
+fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()> {
+    let Some(check) = &ctx.chip.manifest.e2e else {
+        bail!(
+            "{}: no e2e, the guest's check of the chip",
+            ctx.chip.dir.join("chip.toml").display()
+        );
+    };
+    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
+    let program = match bin {
+        Some(bin) => bin,
+        None => ctx.server()?,
+    };
+    status(
+        Command::new(kit.root.join("target/release/e2e"))
+            .args(["chip", "--iommu", ctx.iommu(), "--check", check, "--"])
+            .arg(program)
+            .args(ctx.tap(server)),
+    )
+}
+
+fn lint(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    make(kit, &["fetch-cad", "venv"])?;
+    let library = ctx.generate(kit)?;
+    status(
+        Command::new(kit.root.join(".venv/bin/fusesoc"))
+            .arg("--config")
+            .arg(kit.root.join("fusesoc.conf"))
+            .arg("--cores-root")
+            .arg(library)
+            .args(["run", "--no-export", "--target", "lint", "--build-root"])
+            .arg(ctx.out.join("fusesoc/lint"))
+            .arg(ctx.chip.core())
+            .current_dir(&kit.root)
+            .env("PATH", path(kit)),
+    )
+}
+
+fn synth(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    make(kit, &["fetch-cad", "venv"])?;
+    let library = ctx.generate(kit)?;
+    status(
+        Command::new(kit.root.join(".venv/bin/python"))
+            .arg(kit.root.join("tools/synth.py"))
+            .arg(ctx.chip.core())
+            .arg("--library")
+            .arg(library)
+            .arg("--yosys")
+            .arg(kit.root.join("build/oss-cad-suite/bin/yosys"))
+            .arg("--build-root")
+            .arg(ctx.out.join("fusesoc/synth"))
+            .arg("--out")
+            .arg(&ctx.out)
+            .current_dir(&kit.root)
+            .env("PATH", path(kit)),
+    )
+}
+
+fn docs(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    make(kit, &["venv"])?;
+    let docs = ctx.out.join("docs");
+    let mut peakrdl = Command::new(kit.root.join(".venv/bin/peakrdl"));
+    peakrdl
+        .arg("html")
+        .arg(ctx.chip.dir.join("regs.rdl"))
+        .arg("-o")
+        .arg(&docs);
+    for dir in kit.ip_dirs()? {
+        peakrdl.arg("-I").arg(dir);
+    }
+    status(&mut peakrdl)?;
+    eprintln!("{}", docs.join("index.html").display());
+    Ok(())
+}
+
+fn check(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    lint(kit, ctx)?;
+    synth(kit, ctx)?;
+    status(
+        Command::new(cargo_bin())
+            .args(["clippy", "--all-targets", "--manifest-path"])
+            .arg(ctx.manifest())
+            .args(["--", "-D", "warnings"]),
+    )?;
+    make(kit, &["fetch-cad", "venv"])?;
+    cargo(&["test", "--manifest-path"], &ctx.manifest())?;
+    if ctx.chip.manifest.e2e.is_some() {
+        e2e(kit, ctx, &Server { tap: TAP.into() }, None)?;
+    }
+    Ok(())
+}

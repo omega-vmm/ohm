@@ -3,8 +3,8 @@
 //! Controller n is function n: the PF's, then a VF's each.
 
 pub(crate) use nvme_spec::{admin::*, io::*, status::*, virt::*};
-use nvme0::Nvme0Top;
 use nvme0::regs::*;
+use nvme0::{IDENTITY, Top};
 use pci_host::{
     BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_msix, enable_vfs,
     set_msix_entry,
@@ -84,7 +84,7 @@ impl Controller {
 
 /// The methods drive controller `at`.
 pub(crate) struct Host {
-    pub(crate) rc: RootComplex<Nvme0Top>,
+    pub(crate) rc: RootComplex<Top>,
     pub(crate) next: u64,
     pub(crate) ctrls: Vec<Controller>,
     pub(crate) at: usize,

@@ -1,21 +1,30 @@
+`include "pcie_core.svh"
+
 // nvme0: an NVMe controller for each function, the PF's primary and each
 // VF's secondary (see nvme0_ctrl), each with a private namespace in RAM.
 //
-// BAR2 is the PF's Controller Memory Buffer; it has no configuration
-// registers of its own.
+// BAR2 is the PF's Controller Memory Buffer.
 module nvme0
   import nvme0_pkg::*;
 #(
-    parameter int BAR0_W = nvme0_id_pkg::BAR0_W,
-    parameter int BAR2_W = nvme0_id_pkg::BAR2_W,
+    parameter int BAR0_W = nvme0_pcie_pkg::BAR0_W,
+    parameter int BAR2_W = nvme0_pcie_pkg::BAR2_W,
     parameter int DATA_W = 512
 ) (
-`include "pcie_axi_ports.svh"
+    input  logic        clk,
+    input  logic        rst_n,
+    input  logic [7:0]  fn_active,
+    output logic [47:0] cfg_msix_table_size,
+    output logic        busy,
+    `PCIE_BAR0,
+    `PCIE_BAR2,
+    `PCIE_DMA,
+    `PCIE_MSIX
 );
 
   localparam int REGS_W  = nvme0_regs_pkg::NVME0_REGS_MIN_ADDR_WIDTH;
-  localparam int VECTORS = nvme0_id_pkg::MSIX_VECTORS;
-  localparam int NC      = 1 + nvme0_id_pkg::TOTAL_VFS;
+  localparam int VECTORS = nvme0_pcie_pkg::MSIX_VECTORS;
+  localparam int NC      = 1 + nvme0_pcie_pkg::TOTAL_VFS;
   localparam int NS_ROWS = NS_BYTES / (DATA_W / 8);
 
   typedef logic [BAR0_W+2:0] addr_t;
@@ -120,8 +129,8 @@ module nvme0
   end
 
   nvme0_ctrl #(
-      .VID    (nvme0_id_pkg::VENDOR_ID),
-      .SSVID  (nvme0_id_pkg::SUBSYS_VENDOR_ID),
+      .VID    (nvme0_pcie_pkg::VENDOR_ID),
+      .SSVID  (nvme0_pcie_pkg::SUBSYS_VENDOR_ID),
       .VECTORS(VECTORS),
       .NC     (NC),
       .DATA_W (DATA_W)
@@ -155,9 +164,6 @@ module nvme0
       .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
-  assign cfg_ext_read_data       = '0;
-  assign cfg_ext_read_data_valid = 1'b0;
-
   // The namespaces, a row of DATA_W bits at each address, a bank for each DW.
   for (genvar k = 0; k < DATA_W / 32; k++) begin : g_ram
     spram #(
@@ -173,8 +179,6 @@ module nvme0
   end
 
   logic unused;
-  assign unused = ^{fn_active, cfg_ext_read_received, cfg_ext_write_received,
-                    cfg_ext_register_number, cfg_ext_function_number, cfg_ext_write_data,
-                    cfg_ext_write_byte_enable};
+  assign unused = ^fn_active[7:NC];
 
 endmodule

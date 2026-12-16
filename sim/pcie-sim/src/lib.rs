@@ -3,9 +3,9 @@
 //! `Endpoint`, the `PCIe` hard IP, clocks a `Chip` on its user interface
 //! (`axis`). A chip is RTL with those ports (`impl_chip!`), or a shell with
 //! a `Device` on its AXI ports: `bridge::AxiBridge`, or a shell of its own.
-//! A device is Rust, or an RTL `rtl::Core` (`impl_core!`). `RootComplex`
-//! drives the endpoint with TLPs and serves its DMA from `Memory`; `Link`
-//! carries the frames of the chip's Ethernet port.
+//! A device is Rust, or an RTL `rtl::Core`, which `chip-build` builds.
+//! `RootComplex` drives the endpoint with TLPs and serves its DMA from
+//! `Memory`; `Link` carries the frames of the chip's Ethernet port.
 
 pub mod atc;
 pub mod axi;

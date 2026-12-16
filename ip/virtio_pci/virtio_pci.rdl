@@ -1,4 +1,5 @@
-// Needs pcie.rdl first.
+// Gives the node a virtio PCI capability of this cfg_type.
+property virtio_pci_cap { type = longint unsigned; component = addrmap | regfile | reg; };
 
 regfile virtio_common_cfg {
     virtio_pci_cap = 1;

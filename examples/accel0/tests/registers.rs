@@ -1,13 +1,10 @@
-use accel0::Accel0Top;
+use accel0::Top;
 use accel0::regs::*;
 use pci_host::{BAR0, Function};
 use pcie_link::tlp::{CplStatus, Request};
 use pcie_sim::rc::RootComplex;
 
-pcie_sim::endpoint_conformance!(Accel0Top);
-chip_server::conformance!(Accel0Top);
-
-fn rc() -> RootComplex<Accel0Top> {
+fn rc() -> RootComplex<Top> {
     pcie_sim::testing::endpoint()
 }
 

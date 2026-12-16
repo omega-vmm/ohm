@@ -1,7 +1,8 @@
 `verilator_config
-lint_off -rule UNUSEDPARAM  -file "*/rtl/gen/*_regs_pkg.sv"
-lint_off -rule UNUSEDSIGNAL -file "*/rtl/gen/*_regs.sv"
-lint_off -rule MULTIDRIVEN  -file "*/rtl/gen/*_regs.sv"
-lint_off -rule GENUNNAMED   -file "*/rtl/gen/*_regs.sv"
-lint_off -rule UNSIGNED     -file "*/rtl/gen/*_regs.sv"
-lint_off -rule UNUSEDPARAM  -file "*/rtl/gen/*_id_pkg.sv"
+// For the register blocks PeakRDL generates and the packages chip-build does.
+lint_off -rule UNUSEDPARAM  -file "*/gen/*_regs_pkg.sv"
+lint_off -rule UNUSEDSIGNAL -file "*/gen/*_regs.sv"
+lint_off -rule MULTIDRIVEN  -file "*/gen/*_regs.sv"
+lint_off -rule GENUNNAMED   -file "*/gen/*_regs.sv"
+lint_off -rule UNSIGNED     -file "*/gen/*_regs.sv"
+lint_off -rule UNUSEDPARAM  -file "*/gen/*_pcie_pkg.sv"

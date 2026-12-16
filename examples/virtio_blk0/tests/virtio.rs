@@ -3,7 +3,7 @@ use pci_host::NOWHERE;
 use pcie_sim::testing::function;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
-use virtio_blk0::VirtioBlk0Top;
+use virtio_blk0::Top;
 use virtio_pci::driver::blk::{Blk, SECTOR};
 use virtio_pci::suite::blk::{self, Disk, FEATURES};
 use virtio_pci::{Buf, Driver, Virtio};
@@ -13,13 +13,13 @@ const QSIZE: u16 = 128;
 const SECTORS: u64 = 2048;
 const SERIAL: &[u8] = b"0001";
 
-const DISK: Disk<pcie_sim::rc::RootComplex<VirtioBlk0Top>> = Disk {
+const DISK: Disk<pcie_sim::rc::RootComplex<Top>> = Disk {
     new: function,
     sectors: SECTORS,
     serial: SERIAL,
 };
 
-const VIRTIO: Virtio<pcie_sim::rc::RootComplex<VirtioBlk0Top>> = Virtio {
+const VIRTIO: Virtio<pcie_sim::rc::RootComplex<Top>> = Virtio {
     new: function,
     id: VIRTIO_ID_BLOCK as u16,
     features: FEATURES,
@@ -34,7 +34,7 @@ virtio_pci::virtio_blk_tests!(DISK);
 
 #[test]
 fn writes_to_nowhere_are_posted() {
-    let mut d = Driver::ready(function::<VirtioBlk0Top>(), FEATURES);
+    let mut d = Driver::ready(function::<Top>(), FEATURES);
     let nowhere = Buf {
         addr: NOWHERE,
         len: SECTOR as u32,
@@ -49,13 +49,13 @@ mod over_vfio_user {
     use super::*;
 
     const DISK: Disk<TestServer> = Disk {
-        new: TestServer::function::<VirtioBlk0Top>,
+        new: TestServer::function::<Top>,
         sectors: SECTORS,
         serial: SERIAL,
     };
 
     const VIRTIO: Virtio<TestServer> = Virtio {
-        new: TestServer::function::<VirtioBlk0Top>,
+        new: TestServer::function::<Top>,
         id: VIRTIO_ID_BLOCK as u16,
         features: FEATURES,
         sizes: &[QSIZE],

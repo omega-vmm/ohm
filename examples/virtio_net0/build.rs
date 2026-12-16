@@ -1,3 +1,3 @@
 fn main() {
-    verilate::build(&["omega:chip:virtio_net0"]);
+    chip_build::build();
 }

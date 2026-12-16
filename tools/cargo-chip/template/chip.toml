@@ -1,0 +1,6 @@
+[pcie]
+vendor-id = 0x1234
+device-id = 0x0001
+revision-id = 0x01
+class-code = 0xff0000
+bar0 = 0x1000

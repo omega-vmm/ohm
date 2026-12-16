@@ -7,8 +7,8 @@ use chip_server::backend::BAR0_REGION;
 use chip_server::testing::{PcieLink, TestServer};
 use driver::*;
 use nvme_spec::cns;
-use nvme0::Nvme0Top;
 use nvme0::regs::*;
+use nvme0::{IDENTITY, Top};
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
 use std::os::unix::fs::FileExt;
 
@@ -401,7 +401,7 @@ fn shutdown_reports_complete() {
 
 #[test]
 fn over_vfio_user() {
-    let mut s = TestServer::new::<Nvme0Top>();
+    let mut s = TestServer::new::<Top>();
     s.enable();
     let mem = s.map_memory(HOST, 3 * PAGE);
     s.enable_msix();
@@ -431,7 +431,7 @@ fn over_vfio_user() {
 
 #[test]
 fn over_pcie_link() {
-    let mut t = PcieLink::unix::<Nvme0Top>();
+    let mut t = PcieLink::unix::<Top>();
     enable_master(&mut t);
     enable_msix(&mut t);
     let reg = |t: &mut PcieLink, r| t.mem_read(BAR0 + r, 0xf);

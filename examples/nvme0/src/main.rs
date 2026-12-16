@@ -1,3 +1,3 @@
-fn main() -> anyhow::Result<()> {
-    chip_server::server::run::<nvme0::Nvme0Top>(env!("CARGO_BIN_NAME"))
+fn main() -> std::process::ExitCode {
+    chip_server::main::<nvme0::Top>()
 }

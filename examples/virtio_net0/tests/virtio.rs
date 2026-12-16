@@ -2,12 +2,12 @@ use pci_host::pattern;
 use pcie_sim::rc::RootComplex;
 use pcie_sim::testing::function;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
-use virtio_net0::VirtioNet0Top;
+use virtio_net0::Top;
 use virtio_pci::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
 use virtio_pci::suite::net::{self, FEATURES};
 use virtio_pci::{Driver, Virtio};
 
-type Chip = RootComplex<VirtioNet0Top>;
+type Chip = RootComplex<Top>;
 
 const VIRTIO: Virtio<Chip> = Virtio {
     new: function,
@@ -20,7 +20,7 @@ const VIRTIO: Virtio<Chip> = Virtio {
 };
 
 virtio_pci::virtio_conformance!(VIRTIO);
-virtio_pci::virtio_net_tests!(function::<VirtioNet0Top>);
+virtio_pci::virtio_net_tests!(function::<Top>);
 
 fn net() -> Net<Chip> {
     Net::new(function())
@@ -28,7 +28,7 @@ fn net() -> Net<Chip> {
 
 #[test]
 fn device_configuration_is_zero() {
-    let mut d = Driver::new(function::<VirtioNet0Top>());
+    let mut d = Driver::new(function::<Top>());
     assert_eq!(d.device_cfg(0, 8), 0);
 }
 

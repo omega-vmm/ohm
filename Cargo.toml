@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "sim/*", "ip/pcie_axi_bridge", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*"]
+members = ["crates/*", "sim/*", "ip/pcie_axi_bridge", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*", "tools/cargo-chip"]
 
 [workspace.package]
 edition = "2024"
@@ -21,6 +21,7 @@ tap = { path = "crates/tap" }
 verilate = { path = "sim/verilate" }
 virtio-pci = { path = "ip/virtio_pci" }
 virtio-spec = { path = "crates/virtio-spec" }
+chip-build = { path = "sim/chip-build" }
 chip-server = { path = "servers/chip-server" }
 vmm-api = { path = "vmm/api" }
 vmm-pci = { path = "vmm/pci" }
@@ -38,6 +39,7 @@ libc = "0.2.191"
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+toml = "1.2.3"
 vfio-bindings = "0.7.0"
 vfio-ioctls = { version = "0.11.0", default-features = false, features = ["vfio_cdev"] }
 vfio_user = "0.1.8"

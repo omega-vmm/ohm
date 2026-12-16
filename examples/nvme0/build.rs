@@ -1,3 +1,3 @@
 fn main() {
-    verilate::build(&["omega:chip:nvme0"]);
+    chip_build::build();
 }

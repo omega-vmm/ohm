@@ -1,0 +1,11 @@
+ip = ["spram", "virtio_pci"]
+e2e = "virtio-blk --serial 0001 --sectors 2048"
+
+[pcie]
+vendor-id = 0x1af4
+device-id = 0x1042
+revision-id = 0x01
+class-code = 0x018000
+subsystem-vendor-id = 0x1234
+bar0 = 0x2000
+msix = { vectors = 2, table-offset = 0x1000 }

@@ -1,19 +1,20 @@
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::port::Port;
-use crate::{Error, output, read, run};
+use crate::{BuildError, output, read, run};
 
 pub(crate) struct Verilator {
     bin: PathBuf,
 }
 
 impl Verilator {
-    pub(crate) fn pinned(root: &Path) -> Result<Self, Error> {
+    pub(crate) fn pinned(root: &Path) -> Result<Self, BuildError> {
         let bin = root.join("build/bin/verilator");
         if !bin.exists() {
-            return Err(Error::Missing {
+            return Err(BuildError::Missing {
                 tool: bin,
                 setup: "make fetch-cad",
             });
@@ -21,12 +22,17 @@ impl Verilator {
         Ok(Self { bin })
     }
 
-    pub(crate) fn include_dir(&self) -> Result<PathBuf, Error> {
+    pub(crate) fn include_dir(&self) -> Result<PathBuf, BuildError> {
         let root = output(Command::new(&self.bin).args(["--getenv", "VERILATOR_ROOT"]))?;
         Ok(Path::new(&root).join("include"))
     }
 
-    pub(crate) fn build(&self, prefix: &str, obj_dir: &Path, args: &[String]) -> Result<(), Error> {
+    pub(crate) fn build(
+        &self,
+        prefix: &str,
+        obj_dir: &Path,
+        args: &[String],
+    ) -> Result<(), BuildError> {
         // From scratch: make's dependency files in a previous build would
         // point into whichever Verilator made it.
         drop(std::fs::remove_dir_all(obj_dir));
@@ -43,16 +49,16 @@ impl Verilator {
     }
 }
 
-pub(crate) fn inputs(obj_dir: &Path, prefix: &str) -> Result<BTreeSet<String>, Error> {
+pub(crate) fn inputs(obj_dir: &Path, prefix: &str) -> Result<BTreeSet<String>, BuildError> {
     let path = obj_dir.join(format!("{prefix}__ver.d"));
     let depfile = read(&path)?;
-    let (_, inputs) = depfile
-        .split_once(" : ")
-        .ok_or_else(|| Error::Unsupported(format!("{}: no ` : ` separator", path.display())))?;
+    let (_, inputs) = depfile.split_once(" : ").ok_or_else(|| {
+        BuildError::Unsupported(format!("{}: no ` : ` separator", path.display()))
+    })?;
     Ok(inputs.split_whitespace().map(str::to_owned).collect())
 }
 
-pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
+pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, BuildError> {
     let header = read(&obj_dir.join(format!("{prefix}.h")))?;
     let mut ports = Vec::new();
     for line in header.lines().map(str::trim) {
@@ -60,7 +66,7 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
             continue;
         };
         let input = if dir.starts_with("VL_INOUT") {
-            return Err(Error::Unsupported(format!("inout port: {line}")));
+            return Err(BuildError::Unsupported(format!("inout port: {line}")));
         } else if dir.starts_with("VL_IN") {
             true
         } else if dir.starts_with("VL_OUT") {
@@ -68,14 +74,14 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
         } else {
             continue;
         };
-        let unexpected = || Error::Unsupported(format!("unexpected port declaration: {line}"));
+        let unexpected = || BuildError::Unsupported(format!("unexpected port declaration: {line}"));
         let mut fields = rest.trim_end_matches(");").split(',');
         let (Some(name), Some(msb), Some(lsb)) = (fields.next(), fields.next(), fields.next())
         else {
             return Err(unexpected());
         };
         if ["raw", "self", "Self", "super", "crate"].contains(&name) {
-            return Err(Error::Unsupported(format!(
+            return Err(BuildError::Unsupported(format!(
                 "port name `{name}` is reserved"
             )));
         }
@@ -87,4 +93,22 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, Error> {
         });
     }
     Ok(ports)
+}
+
+/// What a build of `prefix` in `obj_dir` depends on: its arguments, and the
+/// size and modification time of each input it read.
+pub(crate) fn stamp(obj_dir: &Path, prefix: &str, args: &[String]) -> Result<String, BuildError> {
+    let mut stamp = args.join(" ");
+    for path in inputs(obj_dir, prefix)? {
+        let meta = std::fs::metadata(&path).map_err(|source| BuildError::Io {
+            path: path.clone().into(),
+            source,
+        })?;
+        let modified = meta.modified().map_err(|source| BuildError::Io {
+            path: path.clone().into(),
+            source,
+        })?;
+        write!(stamp, "\n{path} {} {modified:?}", meta.len()).unwrap();
+    }
+    Ok(stamp)
 }

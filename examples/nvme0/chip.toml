@@ -1,0 +1,13 @@
+ip = ["spram"]
+e2e = "nvme --model 'omega nvme0' --serial 0001 --sectors 2048 --vfs 2"
+
+[pcie]
+vendor-id = 0x1234
+device-id = 0x0e01
+revision-id = 0x01
+class-code = 0x010802
+bar0 = 0x4000
+bar2 = 0x200000  # the Controller Memory Buffer
+msix = { vectors = 4, table-offset = 0x2000 }
+sriov = { total-vfs = 2, vf-device-id = 0x0e11 }
+ats = true

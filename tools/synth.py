@@ -11,12 +11,13 @@ from pathlib import Path
 import yaml
 
 
-def sources(core: str, build_root: Path) -> tuple[str, list[Path]]:
+def sources(core: str, libraries: list[Path], build_root: Path) -> tuple[str, list[Path]]:
     subprocess.run(
         [
             "fusesoc",
             "--config",
-            "fusesoc.conf",
+            Path(__file__).parent.parent / "fusesoc.conf",
+            *(arg for lib in libraries for arg in ("--cores-root", lib)),
             "run",
             "--no-export",
             "--setup",
@@ -42,6 +43,9 @@ def sources(core: str, build_root: Path) -> tuple[str, list[Path]]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("core", help="FuseSoC core, e.g. omega:chip:accel0")
+    parser.add_argument(
+        "--library", type=Path, action="append", default=[], help="another FuseSoC library"
+    )
     parser.add_argument("--yosys", required=True, type=Path)
     parser.add_argument("--build-root", required=True, type=Path)
     parser.add_argument(
@@ -49,7 +53,7 @@ def main():
     )
     args = parser.parse_args()
 
-    top, files, includes = sources(args.core, args.build_root)
+    top, files, includes = sources(args.core, args.library, args.build_root)
     args.out.mkdir(parents=True, exist_ok=True)
     stat, ltp = args.out / "synth-stat.json", args.out / "synth-ltp.txt"
     script = "; ".join(

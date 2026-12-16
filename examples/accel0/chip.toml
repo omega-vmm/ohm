@@ -1,0 +1,8 @@
+e2e = "accel"
+
+[pcie]
+vendor-id = 0x1234
+device-id = 0xbeef
+revision-id = 0x01
+class-code = 0x120000
+bar0 = 0x1000

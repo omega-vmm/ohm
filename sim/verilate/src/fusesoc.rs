@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{Error, read, run};
+use crate::{BuildError, read, run};
 
 pub(crate) struct Core {
     pub top: String,
@@ -9,18 +9,27 @@ pub(crate) struct Core {
     pub files: Vec<PathBuf>,
 }
 
-pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, Error> {
-    run(Command::new(fusesoc(root)?)
-        .arg("--config")
-        .arg(root.join("fusesoc.conf"))
+pub(crate) fn setup(
+    root: &Path,
+    libraries: &[PathBuf],
+    core: &str,
+    build_root: &Path,
+) -> Result<Core, BuildError> {
+    let mut command = Command::new(fusesoc(root)?);
+    command.arg("--config").arg(root.join("fusesoc.conf"));
+    for dir in libraries {
+        command.arg("--cores-root").arg(dir);
+    }
+    run(command
         .args(["run", "--no-export", "--setup", "--target", "sim"])
         .arg("--build-root")
         .arg(build_root)
         .arg(core)
         .current_dir(root))?;
 
-    let vc = find_vc(build_root)
-        .ok_or_else(|| Error::Unsupported(format!("no .vc file under {}", build_root.display())))?;
+    let vc = find_vc(build_root).ok_or_else(|| {
+        BuildError::Unsupported(format!("no .vc file under {}", build_root.display()))
+    })?;
     let dir = vc.parent().unwrap();
 
     let mut top = None;
@@ -35,7 +44,10 @@ pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, 
             }
             "--top-module" => {
                 let name = tokens.next().ok_or_else(|| {
-                    Error::Unsupported(format!("{}: --top-module without a value", vc.display()))
+                    BuildError::Unsupported(format!(
+                        "{}: --top-module without a value",
+                        vc.display()
+                    ))
                 })?;
                 verilator_args.extend([tok.to_owned(), name.to_owned()]);
                 top = Some(name.to_owned());
@@ -48,7 +60,7 @@ pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, 
             src => verilator_args.push(dir.join(src).display().to_string()),
         }
     }
-    let top = top.ok_or_else(|| Error::Unsupported(format!("{core} has no toplevel")))?;
+    let top = top.ok_or_else(|| BuildError::Unsupported(format!("{core} has no toplevel")))?;
 
     let files = read(&vc.with_extension("eda.yml"))?
         .lines()
@@ -63,10 +75,10 @@ pub(crate) fn setup(root: &Path, core: &str, build_root: &Path) -> Result<Core, 
     })
 }
 
-fn fusesoc(root: &Path) -> Result<PathBuf, Error> {
+fn fusesoc(root: &Path) -> Result<PathBuf, BuildError> {
     let bin = root.join(".venv/bin/fusesoc");
     if !bin.exists() {
-        return Err(Error::Missing {
+        return Err(BuildError::Missing {
             tool: bin,
             setup: "make venv",
         });

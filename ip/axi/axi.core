@@ -7,11 +7,9 @@ filesets:
       - rtl/axi_decerr.sv
       - rtl/axil_arb.sv
       - rtl/axil_demux.sv
-      - rtl/pcie_axi_ports.svh: {is_include_file: true}
+      - rtl/pcie_core.svh: {is_include_file: true}
     file_type: systemVerilogSource
 
-  # For the register blocks PeakRDL generates and the packages rdlgen does,
-  # which the cores on these ports have.
   waivers:
     files: [regblock.vlt]
     file_type: vlt

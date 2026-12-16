@@ -3,7 +3,9 @@ use std::io;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 
-pub(crate) enum Error {
+/// Why a model could not be built.
+#[derive(Debug)]
+pub enum BuildError {
     NotCargo(&'static str),
     Missing { tool: PathBuf, setup: &'static str },
     Spawn { command: String, source: io::Error },
@@ -13,7 +15,7 @@ pub(crate) enum Error {
     Unsupported(String),
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotCargo(var) => write!(f, "{var} is not set: run from a Cargo build script"),
@@ -31,3 +33,5 @@ impl fmt::Display for Error {
         }
     }
 }
+
+impl std::error::Error for BuildError {}
