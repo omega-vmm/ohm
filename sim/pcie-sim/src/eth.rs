@@ -1,4 +1,4 @@
-use crate::chip::{EthIn, EthOut};
+use crate::chip::{ETH_BEAT, EthIn, EthOut};
 use log::debug;
 use std::collections::VecDeque;
 
@@ -36,14 +36,21 @@ impl Link {
         let Some(frame) = self.inbound.front() else {
             return EthIn::default();
         };
-        let n = (frame.len() - self.at).min(4);
-        let mut dw = [0; 4];
-        dw[..n].copy_from_slice(&frame[self.at..self.at + n]);
+        let n = (frame.len() - self.at).min(ETH_BEAT);
+        let mut rx_data = [0; ETH_BEAT / 4];
+        for (dw, b) in rx_data
+            .iter_mut()
+            .zip(frame[self.at..self.at + n].chunks(4))
+        {
+            let mut le = [0; 4];
+            le[..b.len()].copy_from_slice(b);
+            *dw = u32::from_le_bytes(le);
+        }
         EthIn {
             rx_valid: true,
             rx_last: self.at + n == frame.len(),
             rx_bytes: n as u8,
-            rx_data: u32::from_le_bytes(dw),
+            rx_data,
         }
     }
 
@@ -59,8 +66,9 @@ impl Link {
             self.inbound.pop_front();
         }
         if out.tx_valid {
-            let n = usize::from(out.tx_bytes).min(4);
-            self.partial.extend(&out.tx_data.to_le_bytes()[..n]);
+            let n = usize::from(out.tx_bytes).min(ETH_BEAT);
+            let bytes = out.tx_data.iter().flat_map(|dw| dw.to_le_bytes());
+            self.partial.extend(bytes.take(n));
             if out.tx_last {
                 self.outbound.push(std::mem::take(&mut self.partial));
             }

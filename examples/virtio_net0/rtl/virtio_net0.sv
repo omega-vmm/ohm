@@ -53,14 +53,17 @@ module virtio_net0
   );
 
   virtio_net #(
-      .NP     (1),
-      .TAG_LEN(0),
-      .DATA_W (DATA_W)
+      .NP    (1),
+      .TAG   (1'b0),
+      .DATA_W(DATA_W)
   ) u_net (
       .*,
       .eth_rx_pair (3'd0),
+      .eth_rx_tag  ('0),
       /* verilator lint_off PINCONNECTEMPTY */
+      .eth_rx_room (),
       .eth_tx_pair (),
+      .eth_tx_tag  (),
       /* verilator lint_on PINCONNECTEMPTY */
       .eth_tx_ready(1'b1),
       .busy        (eth_busy)

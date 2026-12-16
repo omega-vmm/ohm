@@ -3,6 +3,7 @@
 //! port; and a clock request.
 
 use crate::Identity;
+use crate::axi::{Beat, MAX_DWS};
 use crate::axis::Axis;
 use crate::config::MAX_FNS;
 use std::path::Path;
@@ -106,17 +107,17 @@ pub fn msix_table_sizes(packed: u64) -> [u8; MAX_FNS] {
     std::array::from_fn(|f| (packed >> (6 * f) & 0x3f) as u8)
 }
 
-/// An Ethernet port: frames as streams of DWs.
+/// An Ethernet port: frames as streams of beats.
 ///
-/// The first byte is in bits 7:0, each DW carries `bytes` (1 to 4) of them,
-/// and the last DW has `last`. The receive side has a ready; the transmit
-/// side is always taken.
+/// The first byte is in bits 7:0, each beat carries `bytes` (1 to
+/// `ETH_BEAT`) of them, and the last beat has `last`. The receive side has
+/// a ready; the transmit side is always taken.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EthIn {
     pub rx_valid: bool,
     pub rx_last: bool,
     pub rx_bytes: u8,
-    pub rx_data: u32,
+    pub rx_data: Beat,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -125,8 +126,11 @@ pub struct EthOut {
     pub tx_valid: bool,
     pub tx_last: bool,
     pub tx_bytes: u8,
-    pub tx_data: u32,
+    pub tx_data: Beat,
 }
+
+/// The bytes of an Ethernet port's beat.
+pub const ETH_BEAT: usize = 4 * MAX_DWS;
 
 pub trait Chip: std::fmt::Debug + Sized + 'static {
     /// Link 0's function.

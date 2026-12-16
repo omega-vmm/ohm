@@ -21,7 +21,8 @@
 //
 // PCIE_MSIX raises MSI-X vectors; PCIE_CFG_EXT serves configuration
 // registers past the hard IP's; PCIE_ETH is an Ethernet port, frames as
-// streams of DWs. A core may also have:
+// streams of 512-bit beats, each with its bytes, 1 to 64, the first in
+// bits 7:0. A core may also have:
 //
 //   input  logic [7:0]  fn_active            the functions out of reset and FLR
 //   output logic [47:0] cfg_msix_table_size  each function's MSI-X Table Size,
@@ -137,13 +138,13 @@
 `define PCIE_ETH \
     input  logic              eth_rx_valid, \
     input  logic              eth_rx_last,  \
-    input  logic [2:0]        eth_rx_bytes, \
-    input  logic [31:0]       eth_rx_data,  \
+    input  logic [6:0]        eth_rx_bytes, \
+    input  logic [511:0]      eth_rx_data,  \
     output logic              eth_rx_ready, \
     output logic              eth_tx_valid, \
     output logic              eth_tx_last,  \
-    output logic [2:0]        eth_tx_bytes, \
-    output logic [31:0]       eth_tx_data
+    output logic [6:0]        eth_tx_bytes, \
+    output logic [511:0]      eth_tx_data
 
 `define PCIE_BAR0 `PCIE_BAR0_OF(, BAR0_W)
 `define PCIE_BAR2 `PCIE_BAR2_OF(, BAR2_W)

@@ -239,7 +239,8 @@ impl Cycle {
         let name = &port.name;
         let field = field.strip_prefix(bus.prefix).unwrap_or(field);
         let path = format!("{at}{}{field}", bus.path);
-        let beat = bus.prefix.contains("axi") && matches!(field, "wdata" | "rdata");
+        let beat = (bus.prefix.contains("axi") && matches!(field, "wdata" | "rdata"))
+            || (bus.prefix == "eth_" && matches!(field, "rx_data" | "tx_data"));
         let wire = |v: String| {
             if port.width() == 1 {
                 v

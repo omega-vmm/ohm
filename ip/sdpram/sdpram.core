@@ -1,0 +1,11 @@
+CAPI=2:
+name: omega:ip:sdpram
+
+filesets:
+  rtl:
+    files: [rtl/sdpram.sv]
+    file_type: systemVerilogSource
+
+targets:
+  default:
+    filesets: [rtl]
