@@ -5,7 +5,7 @@
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
-use chip_build::{Chip, Kit};
+use chip_build::{Chip, Kit, Os};
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -354,8 +354,13 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
             bail!("link {name} has no e2e, the check of the guest on it");
         };
         runner.arg("--link").arg(format!("{name}={check}"));
+        if link.os == Os::Ubuntu {
+            runner.args(["--ubuntu", name]);
+        }
     }
-    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
+    let ubuntu = ctx.chip.manifest.link.values().any(|l| l.os == Os::Ubuntu);
+    let fetch = if ubuntu { "fetch-ubuntu" } else { "fetch" };
+    make(kit, &["fetch-cad", "venv", "vmm", "guest", fetch])?;
     let program = match bin {
         Some(bin) => bin,
         None => ctx.server()?,

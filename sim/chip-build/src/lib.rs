@@ -14,7 +14,7 @@ mod rdl;
 mod rust;
 mod sv;
 
-pub use manifest::{Link, Manifest, Msix, Pcie, Sriov};
+pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
 
 use std::fmt;
 use std::path::{Path, PathBuf};

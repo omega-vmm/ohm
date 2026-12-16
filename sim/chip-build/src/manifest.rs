@@ -28,7 +28,22 @@ pub struct Manifest {
 pub struct Link {
     /// The check of the guest on the link, which boots before link 0's.
     pub e2e: Option<String>,
+    /// The guest's OS.
+    #[serde(default)]
+    pub os: Os,
     pub pcie: Pcie,
+}
+
+/// The OS of a guest.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Os {
+    /// The guest image's: Linux, busybox and `e2e-guest`.
+    #[default]
+    Guest,
+    /// Ubuntu's cloud image, from `tools/fetch.sh ubuntu`, with the out-of-tree
+    /// drivers and `e2e-guest` from a seed disk.
+    Ubuntu,
 }
 
 /// A PCI Express function of the chip, as its configuration space presents
