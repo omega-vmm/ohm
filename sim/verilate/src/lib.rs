@@ -3,6 +3,7 @@ mod error;
 mod fusesoc;
 mod port;
 mod rust;
+mod tool;
 mod verilator;
 
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::process::Command;
 
 pub use error::BuildError;
 pub use port::Port;
+pub use tool::Tool;
 use verilator::Verilator;
 
 #[macro_export]
@@ -40,6 +42,11 @@ pub struct Model {
 }
 
 impl Model {
+    /// The name of its Rust type: its top module's, in upper camel case.
+    pub fn type_name(&self) -> String {
+        rust::type_name(&self.top)
+    }
+
     pub fn port(&self, name: &str) -> Option<&Port> {
         self.ports.iter().find(|p| p.name == name)
     }

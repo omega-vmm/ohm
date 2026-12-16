@@ -1,17 +1,15 @@
 `include "virtio_pci.rdl"
 // DEVICE values come from virtio_blk0_pkg.
 addrmap virtio_blk0_regs {
-
-    default regwidth = 32;
-    default accesswidth = 32;
-    default sw = r;
-    default hw = na;
     external virtio_common_cfg COMMON @ 0x00;
     virtio_notify NOTIFY @ 0x40;
     virtio_isr ISR @ 0x44;
     regfile {
         virtio_pci_cap = 4;
         desc = "Device-specific configuration: struct virtio_blk_config.";
+        default regwidth = 32;
+        default accesswidth = 32;
+        default sw = r;
         default hw = w;
         reg { field { desc = "In 512-byte sectors."; } CAPACITY[31:0]; } CAPACITY_LO @ 0x0;
         reg { field {} CAPACITY[31:0]; } CAPACITY_HI @ 0x4;

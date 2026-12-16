@@ -1,5 +1,6 @@
 use chip_server::testing::TestServer;
-use pci_host::NOWHERE;
+use pci_host::{Function, NOWHERE};
+use pcie_sim::rc::RootComplex;
 use pcie_sim::testing::function;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
@@ -13,21 +14,28 @@ const QSIZE: u16 = 128;
 const SECTORS: u64 = 2048;
 const SERIAL: &[u8] = b"0001";
 
-const DISK: Disk<pcie_sim::rc::RootComplex<Top>> = Disk {
-    new: function,
-    sectors: SECTORS,
-    serial: SERIAL,
-};
+const fn disk<F>(new: fn() -> F) -> Disk<F> {
+    Disk {
+        new,
+        sectors: SECTORS,
+        serial: SERIAL,
+    }
+}
 
-const VIRTIO: Virtio<pcie_sim::rc::RootComplex<Top>> = Virtio {
-    new: function,
-    id: VIRTIO_ID_BLOCK as u16,
-    features: FEATURES,
-    sizes: &[QSIZE],
-    nop_queue: 0,
-    nop: blk::nop,
-    drain: |_| (),
-};
+const fn virtio<F: Function>(new: fn() -> F) -> Virtio<F> {
+    Virtio {
+        new,
+        id: VIRTIO_ID_BLOCK as u16,
+        features: FEATURES,
+        sizes: &[QSIZE],
+        nop_queue: 0,
+        nop: blk::nop,
+        drain: |_| (),
+    }
+}
+
+const DISK: Disk<RootComplex<Top>> = disk(function);
+const VIRTIO: Virtio<RootComplex<Top>> = virtio(function);
 
 virtio_pci::virtio_conformance!(VIRTIO);
 virtio_pci::virtio_blk_tests!(DISK);
@@ -48,21 +56,8 @@ fn writes_to_nowhere_are_posted() {
 mod over_vfio_user {
     use super::*;
 
-    const DISK: Disk<TestServer> = Disk {
-        new: TestServer::function::<Top>,
-        sectors: SECTORS,
-        serial: SERIAL,
-    };
-
-    const VIRTIO: Virtio<TestServer> = Virtio {
-        new: TestServer::function::<Top>,
-        id: VIRTIO_ID_BLOCK as u16,
-        features: FEATURES,
-        sizes: &[QSIZE],
-        nop_queue: 0,
-        nop: blk::nop,
-        drain: |_| (),
-    };
+    const DISK: Disk<TestServer> = disk(TestServer::function::<Top>);
+    const VIRTIO: Virtio<TestServer> = virtio(TestServer::function::<Top>);
 
     virtio_pci::virtio_conformance!(VIRTIO);
     virtio_pci::virtio_blk_tests!(DISK);

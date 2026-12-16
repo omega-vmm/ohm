@@ -423,22 +423,14 @@ fn config_registers_keep_only_writable_bits() {
     let id = IDENTITY;
     // (register, value out of reset, writable bits)
     let registers = [
-        (
-            spec::ID,
-            u32::from(id.device_id) << 16 | u32::from(id.vendor_id),
-            0,
-        ),
+        (spec::ID, id.id(), 0),
         (spec::COMMAND, spec::STATUS_CAP_LIST, COMMAND_WRITABLE),
-        (spec::CLASS, id.class_code << 8 | u32::from(id.revision), 0),
+        (spec::CLASS, id.class(), 0),
         (spec::HEADER, 0, 0x0000_00ff),
         (spec::BAR0, 0, !(id.bar0_size as u32 - 1)),
         (spec::BAR0 + 8, 0xc, !(id.bar2_size as u32 - 1)),
         (spec::BAR0 + 12, 0, !0),
-        (
-            spec::SUBSYSTEM,
-            u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id),
-            0,
-        ),
+        (spec::SUBSYSTEM, id.subsystem(), 0),
         (spec::CAP_PTR, u32::from(PCIE_CAP), 0),
         (spec::INTERRUPT, 0, 0x0000_00ff),
         (PCIE_CAP, 0x0002_8010, 0),

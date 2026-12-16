@@ -1,12 +1,12 @@
-// An AXI4-Lite demultiplexer: a transaction to [BASE[i], BASE[i] +
-// 2**SLAVE_W) goes to slave i, at its offset there; any other reads as zero
-// and ignores writes, with OKAY. One transaction at a time; a write is
-// taken once both its address and data are valid.
+// An AXI4-Lite demultiplexer: a transaction to [i << STRIDE_W, (i <<
+// STRIDE_W) + 2**SLAVE_W) goes to slave i, at its offset there; any other
+// reads as zero and ignores writes, with OKAY. One transaction at a time; a
+// write is taken once both its address and data are valid.
 module axil_demux #(
-    parameter int                N       = 1,
-    parameter int                ADDR_W  = 32,
-    parameter int                SLAVE_W = 12,
-    parameter logic [ADDR_W-1:0] BASE[N] = '{default: '0}
+    parameter int N        = 1,
+    parameter int ADDR_W   = 32,
+    parameter int SLAVE_W  = 12,
+    parameter int STRIDE_W = SLAVE_W
 ) (
     input  logic                     clk,
     input  logic                     rst_n,
@@ -48,35 +48,24 @@ module axil_demux #(
     input  logic [N-1:0][1:0]        m_axil_rresp
 );
 
-  localparam int SEL_W = $clog2(N + 1);
   localparam int IDX_W = N > 1 ? $clog2(N) : 1;
 
   typedef enum logic [1:0] {D_IDLE, D_REQ, D_RESP} state_t;
   state_t state_q;
 
-  logic              we_q, aw_done_q, w_done_q;
-  logic [SEL_W-1:0]  sel_q, sel;  // N: none
-  logic [SLAVE_W-1:0] addr_q;
-  logic [ADDR_W-1:0] addr;
-  logic [31:0]       wdata_q;
-  logic [3:0]        wstrb_q;
-  logic              take_w, take_r, hit;
+  logic                       we_q, aw_done_q, w_done_q, hit_q, hit, take_w, take_r;
+  logic [IDX_W-1:0]           idx_q;
+  logic [ADDR_W-1:0]          addr;
+  logic [ADDR_W-STRIDE_W-1:0] slave;
+  logic [SLAVE_W-1:0]         addr_q;
+  logic [31:0]                wdata_q;
+  logic [3:0]                 wstrb_q;
 
   assign take_w = state_q == D_IDLE && s_axil_awvalid && s_axil_wvalid;
   assign take_r = state_q == D_IDLE && s_axil_arvalid && !take_w;
   assign addr   = take_w ? s_axil_awaddr : s_axil_araddr;
-
-  always_comb begin
-    sel = SEL_W'(N);
-    for (int i = N - 1; i >= 0; i--) begin
-      if ((addr >> SLAVE_W) == (BASE[i] >> SLAVE_W)) sel = SEL_W'(i);
-    end
-  end
-
-  logic [IDX_W-1:0] idx;  // sel_q, when it hits
-
-  assign hit = sel_q != SEL_W'(N);
-  assign idx = IDX_W'(sel_q);
+  assign slave  = addr[ADDR_W-1:STRIDE_W];
+  assign hit    = int'(slave) < N && (addr[STRIDE_W-1:0] >> SLAVE_W) == '0;
 
   assign s_axil_awready = take_w;
   assign s_axil_wready  = take_w;
@@ -98,20 +87,20 @@ module axil_demux #(
     s_axil_rvalid  = 1'b0;
     s_axil_rdata   = '0;
     s_axil_rresp   = 2'b00;
-    if (state_q == D_REQ && hit) begin
-      m_axil_awvalid[idx] = we_q && !aw_done_q;
-      m_axil_wvalid[idx]  = we_q && !w_done_q;
-      m_axil_arvalid[idx] = !we_q;
+    if (state_q == D_REQ && hit_q) begin
+      m_axil_awvalid[idx_q] = we_q && !aw_done_q;
+      m_axil_wvalid[idx_q]  = we_q && !w_done_q;
+      m_axil_arvalid[idx_q] = !we_q;
     end
     if (state_q == D_RESP) begin
-      if (hit) begin
-        m_axil_bready[idx] = we_q && s_axil_bready;
-        m_axil_rready[idx] = !we_q && s_axil_rready;
-        s_axil_bvalid        = we_q && m_axil_bvalid[idx];
-        s_axil_bresp         = m_axil_bresp[idx];
-        s_axil_rvalid        = !we_q && m_axil_rvalid[idx];
-        s_axil_rdata         = m_axil_rdata[idx];
-        s_axil_rresp         = m_axil_rresp[idx];
+      if (hit_q) begin
+        m_axil_bready[idx_q] = we_q && s_axil_bready;
+        m_axil_rready[idx_q] = !we_q && s_axil_rready;
+        s_axil_bvalid        = we_q && m_axil_bvalid[idx_q];
+        s_axil_bresp         = m_axil_bresp[idx_q];
+        s_axil_rvalid        = !we_q && m_axil_rvalid[idx_q];
+        s_axil_rdata         = m_axil_rdata[idx_q];
+        s_axil_rresp         = m_axil_rresp[idx_q];
       end else begin
         s_axil_bvalid = we_q;
         s_axil_rvalid = !we_q;
@@ -120,8 +109,8 @@ module axil_demux #(
   end
 
   logic aw_ok, w_ok;
-  assign aw_ok = aw_done_q || (hit && m_axil_awready[idx]);
-  assign w_ok  = w_done_q || (hit && m_axil_wready[idx]);
+  assign aw_ok = aw_done_q || (hit_q && m_axil_awready[idx_q]);
+  assign w_ok  = w_done_q || (hit_q && m_axil_wready[idx_q]);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -133,7 +122,8 @@ module axil_demux #(
         D_IDLE: begin
           if (take_w || take_r) begin
             we_q    <= take_w;
-            sel_q   <= sel;
+            hit_q   <= hit;
+            idx_q   <= IDX_W'(slave);
             addr_q  <= addr[SLAVE_W-1:0];
             wdata_q <= s_axil_wdata;
             wstrb_q <= s_axil_wstrb;
@@ -141,13 +131,13 @@ module axil_demux #(
           end
         end
         D_REQ: begin
-          if (!hit) begin
+          if (!hit_q) begin
             state_q <= D_RESP;
           end else if (we_q) begin
             aw_done_q <= !(aw_ok && w_ok) && aw_ok;
             w_done_q  <= !(aw_ok && w_ok) && w_ok;
             if (aw_ok && w_ok) state_q <= D_RESP;
-          end else if (m_axil_arready[idx]) begin
+          end else if (m_axil_arready[idx_q]) begin
             state_q <= D_RESP;
           end
         end

@@ -27,7 +27,7 @@ module nvme0_identify
 
   // DW j of an ASCII field of len bytes, stored at the low end of s.
   function automatic logic [31:0] text(input logic [8*40-1:0] s, input int len, input int j);
-    return nvme0_pkg::bswap32(s[8*len-1-32*j-:32]);
+    return {<<8{s[8*len-1-32*j-:32]}};
   endfunction
 
   logic [8*40-1:0] sn;

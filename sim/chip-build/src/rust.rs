@@ -111,17 +111,6 @@ fn identity(p: &Pcie, regs: &Regs) -> String {
     )
 }
 
-/// The type `verilate` gives the model of module `top`.
-fn model_type(top: &str) -> String {
-    top.split('_')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next()
-                .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
-        })
-        .collect()
-}
-
 /// `chip.rs`, with the groups of ports `svh`, `pcie_core.svh`, defines.
 pub(crate) fn chip(
     chip: &Chip,
@@ -131,7 +120,7 @@ pub(crate) fn chip(
     svh: &str,
 ) -> Result<String, String> {
     let name = &chip.name;
-    let ty = model_type(&model.top);
+    let ty = model.type_name();
     let core = crate::core::implement(model, &ty, svh, &chip.manifest, !r.caps.is_empty())?;
     let core: String = core
         .lines()

@@ -4,6 +4,7 @@
 
 use crate::Identity;
 use crate::axis::Axis;
+use crate::config::MAX_FNS;
 use std::path::Path;
 
 /// The links a chip may have, each to a hard IP of its own.
@@ -95,9 +96,14 @@ pub struct CfgOut {
     pub interrupt_msix_data: u32,
     pub ext_read_data: u32,
     pub ext_read_data_valid: bool,
-    /// `cfg_msix_table_size`: per function, 6 bits, the vectors its MSI-X
+    /// `cfg_msix_table_size`: per function, the vectors its MSI-X
     /// capability offers, up to the configured ones; 0 for all of them.
-    pub msix_table_size: u64,
+    pub msix_table_size: [u8; MAX_FNS],
+}
+
+/// `cfg_msix_table_size` as a Verilated model packs it: 6 bits a function.
+pub fn msix_table_sizes(packed: u64) -> [u8; MAX_FNS] {
+    std::array::from_fn(|f| (packed >> (6 * f) & 0x3f) as u8)
 }
 
 /// An Ethernet port: frames as streams of DWs.
@@ -172,114 +178,4 @@ impl<C: Chip, const N: usize> Chip for Link<C, N> {
     fn flush_trace(&mut self) {
         self.0.flush_trace();
     }
-}
-
-/// A `tuser` wider than 64 bits, as a Verilated model has it.
-pub const fn words(v: u128) -> [u32; 3] {
-    [v as u32, (v >> 32) as u32, (v >> 64) as u32]
-}
-
-/// Implements `Chip` for a Verilated model with the ports `LinkIn` and
-/// `LinkOut` name, on link 0, and Ethernet's too with `eth`.
-#[macro_export]
-macro_rules! impl_chip {
-    ($model:ty, $id:expr) => {
-        $crate::impl_chip!(@impl $model, $id, false, |_m, _i| {}, |_m| ::std::default::Default::default());
-    };
-    ($model:ty, $id:expr, eth) => {
-        $crate::impl_chip!(@impl $model, $id, true,
-            |m: &mut $model, i: &$crate::chip::EthIn| {
-                m.eth_rx_valid = i.rx_valid;
-                m.eth_rx_last = i.rx_last;
-                m.eth_rx_bytes = i.rx_bytes;
-                m.eth_rx_data = i.rx_data;
-            },
-            |m: &$model| $crate::chip::EthOut {
-                rx_ready: m.eth_rx_ready,
-                tx_valid: m.eth_tx_valid,
-                tx_last: m.eth_tx_last,
-                tx_bytes: m.eth_tx_bytes,
-                tx_data: m.eth_tx_data,
-            });
-    };
-    (@impl $model:ty, $id:expr, $eth:expr, $eth_in:expr, $eth_out:expr) => {
-        impl $crate::chip::Chip for $model {
-            const IDENTITY: $crate::Identity = $id;
-            const ETH: bool = $eth;
-
-            fn new(trace: ::std::option::Option<&::std::path::Path>, plusargs: &[&str]) -> Self {
-                <$model>::new(trace, plusargs)
-            }
-
-            fn cycle(&mut self, i: &$crate::chip::ChipIn) -> $crate::chip::ChipOut {
-                use $crate::chip::words;
-                let l = &i.links[0];
-                self.rst_n = l.rst_n;
-                self.m_axis_cq_tvalid = l.cq.tvalid;
-                self.m_axis_cq_tdata = l.cq.tdata;
-                self.m_axis_cq_tkeep = l.cq.tkeep;
-                self.m_axis_cq_tlast = l.cq.tlast;
-                self.m_axis_cq_tuser = words(l.cq.tuser);
-                self.s_axis_cc_tready = l.cc_tready;
-                self.s_axis_rq_tready = l.rq_tready;
-                self.m_axis_rc_tvalid = l.rc.tvalid;
-                self.m_axis_rc_tdata = l.rc.tdata;
-                self.m_axis_rc_tkeep = l.rc.tkeep;
-                self.m_axis_rc_tlast = l.rc.tlast;
-                self.m_axis_rc_tuser = words(l.rc.tuser);
-                self.cfg_function_status = l.cfg.function_status;
-                self.cfg_vf_enable = l.cfg.vf_enable;
-                self.cfg_flr_in_process = l.cfg.flr_in_process;
-                self.cfg_ats_control_enable = l.cfg.ats_control_enable;
-                self.cfg_max_payload = l.cfg.max_payload;
-                self.cfg_max_read_req = l.cfg.max_read_req;
-                self.cfg_ext_read_received = l.cfg.ext_read_received;
-                self.cfg_ext_write_received = l.cfg.ext_write_received;
-                self.cfg_ext_register_number = l.cfg.ext_register_number;
-                self.cfg_ext_function_number = l.cfg.ext_function_number;
-                self.cfg_ext_write_data = l.cfg.ext_write_data;
-                self.cfg_ext_write_byte_enable = l.cfg.ext_write_byte_enable;
-                ($eth_in)(&mut *self, &i.eth);
-                self.eval();
-                let mut output = $crate::chip::ChipOut {
-                    clkreq: self.clkreq,
-                    eth: ($eth_out)(&*self),
-                    ..::std::default::Default::default()
-                };
-                output.links[0] = $crate::chip::LinkOut {
-                    cq_tready: self.m_axis_cq_tready,
-                    cc: $crate::axis::Axis {
-                        tvalid: self.s_axis_cc_tvalid,
-                        tdata: self.s_axis_cc_tdata,
-                        tkeep: self.s_axis_cc_tkeep,
-                        tlast: self.s_axis_cc_tlast,
-                        tuser: u128::from(self.s_axis_cc_tuser),
-                    },
-                    rq: $crate::axis::Axis {
-                        tvalid: self.s_axis_rq_tvalid,
-                        tdata: self.s_axis_rq_tdata,
-                        tkeep: self.s_axis_rq_tkeep,
-                        tlast: self.s_axis_rq_tlast,
-                        tuser: u128::from(self.s_axis_rq_tuser),
-                    },
-                    rc_tready: self.m_axis_rc_tready,
-                    cfg: $crate::chip::CfgOut {
-                        flr_done: self.cfg_flr_done,
-                        interrupt_msix_int: self.cfg_interrupt_msix_int,
-                        interrupt_msi_function_number: self.cfg_interrupt_msi_function_number,
-                        interrupt_msix_data: self.cfg_interrupt_msix_data,
-                        ext_read_data: self.cfg_ext_read_data,
-                        ext_read_data_valid: self.cfg_ext_read_data_valid,
-                        msix_table_size: self.cfg_msix_table_size,
-                    },
-                };
-                self.tick();
-                output
-            }
-
-            fn flush_trace(&mut self) {
-                <$model>::flush_trace(self)
-            }
-        }
-    };
 }

@@ -26,6 +26,10 @@ use crate::chip::{
     CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
 };
 use crate::config::MAX_FNS;
+use pcie_link::tlp::{
+    self, AT_TRANSLATED, AT_TRANSLATION_REQUEST, CplStatus, INVALIDATE_COMPLETION,
+    INVALIDATE_REQUEST, ROUTE_BY_ID,
+};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
@@ -172,8 +176,7 @@ impl Bus {
     pub fn config_out(&mut self, cfg: &mut CfgOut) {
         cfg.ext_read_data = self.config_data.unwrap_or(0);
         cfg.ext_read_data_valid = self.config_data.take().is_some();
-        cfg.msix_table_size =
-            (self.msix_table_size.iter().rev()).fold(0, |all, &v| all << 6 | u64::from(v & 0x3f));
+        cfg.msix_table_size = self.msix_table_size;
     }
 
     /// The device has work in progress, or the shell work of it.
@@ -257,11 +260,6 @@ fn wire_u64(dws: &[u32]) -> u64 {
 /// The DWs of a Max Payload Size or Max Read Request Size field.
 const fn size_dws(field: u8) -> usize {
     32 << if field > 5 { 5 } else { field }
-}
-
-/// The first byte that `be` enables, 0 for none.
-const fn first_byte(be: u8) -> u32 {
-    if be == 0 { 0 } else { be.trailing_zeros() }
 }
 
 /// The part of DWs `at..end` of a request from DW `first` that ends at the
@@ -367,34 +365,28 @@ impl Target {
         }
     }
 
-    /// Spec Table 2-38 "Calculating Byte Count from Length and Byte
-    /// Enables".
-    fn byte_count(&self) -> u32 {
-        match (self.dws(), self.first_be) {
-            (1, 0) => 1,
-            (1, be) => 8 - be.leading_zeros() - be.trailing_zeros(),
-            (n, be) => 4 * n as u32 - first_byte(be) - (self.last_be << 4).leading_zeros().min(3),
-        }
-    }
-
     /// The CC packet of the `n` DWs from `from`, with their data unless
     /// the read failed.
     fn completion(&self, n: usize) -> Vec<Axis> {
-        let first = self.from == 0;
-        let skipped = first_byte(self.first_be);
+        let status = if self.err {
+            CplStatus::CompleterAbort
+        } else {
+            CplStatus::Success
+        };
         let cc = Cc {
-            lower_addr: if first {
-                (self.cq.addr as u8 & 0x7c) | skipped as u8
+            lower_addr: if self.from == 0 {
+                tlp::lower_addr(self.cq.addr, self.first_be)
             } else {
                 0
             },
-            byte_count: if first {
-                self.byte_count()
-            } else {
-                self.byte_count() + skipped - 4 * self.from as u32
-            },
+            byte_count: tlp::remaining_byte_count(
+                self.dws(),
+                self.first_be,
+                self.last_be,
+                self.from,
+            ),
             dwords: if self.err { 0 } else { n as u32 },
-            status: if self.err { CPL_CA } else { CPL_SC },
+            status: status.bits(),
             requester: self.cq.requester,
             tag: self.cq.tag,
             completer: u16::from(self.cq.target_function),
@@ -428,13 +420,6 @@ impl Target {
     }
 }
 
-const CPL_SC: u32 = 0b000;
-const CPL_CA: u32 = 0b100;
-const INVALIDATE_REQUEST: u8 = 0x01;
-const INVALIDATE_COMPLETION: u8 = 0x02;
-const ROUTE_ID: u32 = 0b010;
-const AT_TRANSLATION_REQUEST: u32 = 0b01;
-const AT_TRANSLATED: u32 = 0b10;
 /// Requests the completer takes before it has answered the first, and
 /// accesses it makes before the first is answered.
 const CQ_DEPTH: usize = 8;
@@ -806,7 +791,7 @@ impl Requester {
                     req_type: req::MSG_ATS,
                     requester: u16::from(func),
                     code: INVALIDATE_COMPLETION,
-                    routing: ROUTE_ID,
+                    routing: ROUTE_BY_ID,
                     ..Msg::default()
                 };
                 self.send(&m.pack(), &[], 0, 0);
@@ -828,11 +813,10 @@ impl Requester {
         let d = Rc::unpack(dws);
         let data = &dws[3..dws.len().min(3 + d.dwords as usize)];
         if d.tag == TAG_TRANSLATION {
-            let status = if d.status == 0 && data.len() != 2 {
-                0b100
-            } else {
-                d.status
-            };
+            let mut status = CplStatus::from(d.status);
+            if status == CplStatus::Success && data.len() != 2 {
+                status = CplStatus::CompleterAbort;
+            }
             self.atc.complete(status, wire_u64(data), ats_enable);
             return;
         }

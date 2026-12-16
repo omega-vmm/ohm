@@ -8,6 +8,8 @@
 //! is done.
 
 use crate::Identity;
+use pci_spec::{self as spec, ats, msix, pcie, sriov};
+use pcie_link::tlp::byte_mask;
 
 /// Where the endpoint puts its capabilities: PCI Express, MSI-X, then the
 /// chip's own, which it serves on `cfg_ext`, up to 0x100.
@@ -25,35 +27,45 @@ pub const MSIX_PBA_OFFSET: u64 = 0x800;
 /// The PF and up to seven VFs; VF n is function n.
 pub const MAX_FNS: usize = 8;
 
+const BAR2: u16 = spec::BAR0 + 8;
+const BAR2_HI: u16 = BAR2 + 4;
+const DEVCAP: u16 = PCIE_CAP + pcie::DEVCAP;
+const DEVCTL: u16 = PCIE_CAP + pcie::DEVCTL;
+const LINKCAP: u16 = PCIE_CAP + pcie::LINKCAP;
+const LINKCTL: u16 = PCIE_CAP + pcie::LINKCTL;
+const LINKCAP2: u16 = PCIE_CAP + pcie::LINKCAP2;
+const LINKCTL2: u16 = PCIE_CAP + pcie::LINKCTL2;
+const MSIX_TABLE: u16 = MSIX_CAP + msix::TABLE;
+const MSIX_PBA: u16 = MSIX_CAP + msix::PBA;
+
 const COMMAND_RW: u32 = 0x0000_0546;
 const DEVCTL_RW: u32 = 0x0000_79ff;
-/// Device Capabilities' Max Payload Size Supported: 512 bytes.
-const MPSS_512: u32 = 0b010;
 const LINKCTL_RW: u32 = 0x0000_00cb;
 const SRIOV_CTL_RW: u32 = 0x0000_0019;
 const COMMAND_IO: u32 = 1 << 0;
-const COMMAND_MEM: u32 = 1 << 1;
-const COMMAND_BUS_MASTER: u32 = 1 << 2;
 const COMMAND_INTX_DISABLE: u32 = 1 << 10;
-const VF_ENABLE: u32 = 1 << 0;
-const VF_MSE: u32 = 1 << 3;
-const FLR: u32 = 1 << 15;
-
-const fn be_mask(be: u8) -> u32 {
-    let mut m = 0;
-    let mut i = 0;
-    while i < 4 {
-        if be >> i & 1 != 0 {
-            m |= 0xff << (8 * i);
-        }
-        i += 1;
-    }
-    m
-}
+const BAR_PREFETCHABLE: u32 = 1 << 3;
+/// Device Capabilities: Max Payload Size Supported of 512 bytes, Role-Based
+/// Error Reporting, and in a VF Function Level Reset Capability.
+const MPSS_512: u32 = 0b010;
+const ROLE_BASED_ERROR: u32 = 1 << 15;
+const FLR_CAPABLE: u32 = 1 << 28;
+/// Device Control's Initiate Function Level Reset.
+const INITIATE_FLR: u32 = 1 << 15;
+/// Link Capabilities 2 and Link Control 2: 2.5 GT/s.
+const SUPPORTED_SPEEDS: u32 = 1 << 1;
+const TARGET_SPEED: u32 = 1;
+/// The version of each capability header.
+const PCIE_CAP_VERSION: u32 = 2;
+const EXT_CAP_VERSION: u32 = 1;
 
 const fn merge(old: u32, data: u32, be: u8, writable: u32) -> u32 {
-    let m = writable & be_mask(be);
+    let m = writable & byte_mask(be);
     old & !m | data & m
+}
+
+const fn ext_cap_header(id: u16, next: u16) -> u32 {
+    (next as u32) << 20 | EXT_CAP_VERSION << 16 | id as u32
 }
 
 #[derive(Clone, Debug, Default)]
@@ -149,7 +161,7 @@ pub struct Config {
     stu: u8,
     fns: [Function; MAX_FNS],
     /// `cfg_msix_table_size`
-    pub table_size: u64,
+    pub msix_table_size: [u8; MAX_FNS],
 }
 
 impl Config {
@@ -170,7 +182,7 @@ impl Config {
             vf_bar0: 0,
             stu: 0,
             fns: Default::default(),
-            table_size: 0,
+            msix_table_size: [0; MAX_FNS],
         };
         for f in 0..MAX_FNS {
             config.reset_function(f);
@@ -193,16 +205,16 @@ impl Config {
         self.id.total_vfs != 0
     }
 
-    fn ats_dw(&self) -> usize {
-        usize::from(if self.has_sriov() {
+    const fn ats_cap(&self) -> u16 {
+        if self.has_sriov() {
             ATS_SRIOV_CAP
         } else {
             ATS_CAP
-        }) / 4
+        }
     }
 
     pub fn num_vfs(&self) -> usize {
-        if self.sriov_ctl & VF_ENABLE == 0 {
+        if self.sriov_ctl & sriov::VF_ENABLE == 0 {
             0
         } else {
             self.num_vfs.min(self.id.total_vfs) as usize
@@ -214,11 +226,11 @@ impl Config {
     }
 
     pub const fn memory_enable(&self) -> bool {
-        self.command & COMMAND_MEM != 0
+        self.command & spec::CMD_MEM != 0
     }
 
     pub fn vf_memory_enable(&self) -> bool {
-        self.num_vfs() != 0 && self.sriov_ctl & VF_MSE != 0
+        self.num_vfs() != 0 && self.sriov_ctl & sriov::VF_MEM != 0
     }
 
     pub const fn bar0(&self) -> u32 {
@@ -235,7 +247,7 @@ impl Config {
 
     pub const fn bus_master(&self, f: usize) -> bool {
         if f == 0 {
-            self.command & COMMAND_BUS_MASTER != 0
+            self.command & spec::CMD_BUS_MASTER != 0
         } else {
             self.fns[f].bus_master
         }
@@ -270,7 +282,7 @@ impl Config {
     pub fn function_status(&self) -> u32 {
         (0..MAX_FNS).fold(0, |status, f| {
             let bits = if f == 0 {
-                self.command & (COMMAND_IO | COMMAND_MEM | COMMAND_BUS_MASTER)
+                self.command & (COMMAND_IO | spec::CMD_MEM | spec::CMD_BUS_MASTER)
                     | u32::from(self.command & COMMAND_INTX_DISABLE != 0) << 3
             } else if self.is_present(f) {
                 u32::from(self.vf_memory_enable()) << 1 | u32::from(self.fns[f].bus_master) << 2
@@ -310,145 +322,147 @@ impl Config {
         let pf = f == 0;
         let id = &self.id;
         let msix = id.msix_vectors != 0;
-        let caps_next = if id.caps.is_empty() {
-            0
-        } else {
-            u32::from(CAPS)
-        };
-        let ats_next = if id.ats {
-            (self.ats_dw() as u32) << 22
-        } else {
-            0
-        };
+        let caps_next = if id.caps.is_empty() { 0 } else { CAPS };
+        let ats_next = if id.ats { self.ats_cap() } else { 0 };
         let func = &self.fns[f];
-        let dw = usize::from(reg / 4);
-        let ari = usize::from(ARI_CAP / 4);
-        let sriov = usize::from(SRIOV_CAP / 4);
         if !pf {
-            match dw {
-                0 => return !0,
-                1 => return 0x0010_0000 | u32::from(func.bus_master) << 2,
-                3 | 4 | 6 | 7 | 15 | 0x12 => return 0,
-                0x11 => return 0x1000_8000,
+            match reg {
+                spec::ID => return !0,
+                spec::COMMAND => {
+                    let bus_master = if func.bus_master {
+                        spec::CMD_BUS_MASTER
+                    } else {
+                        0
+                    };
+                    return spec::STATUS_CAP_LIST | bus_master;
+                }
+                spec::HEADER | spec::BAR0 | BAR2 | BAR2_HI | spec::INTERRUPT | DEVCTL => return 0,
+                DEVCAP => return FLR_CAPABLE | ROLE_BASED_ERROR,
                 _ => {}
             }
         }
-        match dw {
-            0 => u32::from(id.device_id) << 16 | u32::from(id.vendor_id),
-            1 => 0x0010_0000 | self.command,
-            2 => id.class_code << 8 | u32::from(id.revision),
-            3 => u32::from(self.cacheline),
-            4 => self.bar0,
-            6 if id.bar2_size != 0 => self.bar2 as u32 | 0xc,
-            7 => (self.bar2 >> 32) as u32,
-            11 => u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id),
-            13 => u32::from(PCIE_CAP),
-            15 => u32::from(self.intline),
-            0x10 => 0x0002_0000 | if msix { u32::from(MSIX_CAP) } else { caps_next } << 8 | 0x10,
-            0x11 => 0x0000_8000 | MPSS_512,
-            0x12 => self.devctl,
-            0x13 => 0x0000_0011,
-            0x14 => 0x0011_0000 | self.linkctl,
-            0x1b => 0x0000_0002,
-            0x1c => 0x0000_0001,
-            0x20 if msix => {
-                let size = match (self.table_size >> (6 * f) & 0x3f) as u32 {
+        match reg {
+            spec::ID => id.id(),
+            spec::COMMAND => spec::STATUS_CAP_LIST | self.command,
+            spec::CLASS => id.class(),
+            spec::HEADER => u32::from(self.cacheline),
+            spec::BAR0 => self.bar0,
+            BAR2 if id.bar2_size != 0 => self.bar2 as u32 | BAR_PREFETCHABLE | spec::BAR_64,
+            BAR2_HI => (self.bar2 >> 32) as u32,
+            spec::SUBSYSTEM => id.subsystem(),
+            spec::CAP_PTR => u32::from(PCIE_CAP),
+            spec::INTERRUPT => u32::from(self.intline),
+            PCIE_CAP => {
+                let next = if msix { MSIX_CAP } else { caps_next };
+                PCIE_CAP_VERSION << 16 | u32::from(next) << 8 | u32::from(spec::CAP_PCIE)
+            }
+            DEVCAP => ROLE_BASED_ERROR | MPSS_512,
+            DEVCTL => self.devctl,
+            LINKCAP => 0x0000_0011,
+            LINKCTL => 0x0011_0000 | self.linkctl,
+            LINKCAP2 => SUPPORTED_SPEEDS,
+            LINKCTL2 => TARGET_SPEED,
+            MSIX_CAP if msix => {
+                let size = match u32::from(self.msix_table_size[f]) {
                     0 => id.msix_vectors,
                     n => n.min(id.msix_vectors),
                 };
-                (size - 1) << 16
-                    | caps_next << 8
-                    | 0x11
-                    | u32::from(func.msix_enable) << 31
-                    | u32::from(func.msix_mask) << 30
-            }
-            0x21 if msix => id.msix_offset as u32,
-            0x22 if msix => id.msix_offset as u32 + MSIX_PBA_OFFSET as u32,
-            _ if self.has_sriov() && dw == ari => {
-                (if pf {
-                    u32::from(SRIOV_CAP) << 20
+                let enable = if func.msix_enable { msix::ENABLE } else { 0 };
+                let mask = if func.msix_mask {
+                    msix::FUNCTION_MASK
                 } else {
-                    ats_next
-                }) | 1 << 16
-                    | 0x000e
+                    0
+                };
+                enable
+                    | mask
+                    | (size - 1) << 16
+                    | u32::from(caps_next) << 8
+                    | u32::from(spec::CAP_MSIX)
             }
-            _ if self.has_sriov() && dw == ari + 1 => 0,
-            _ if self.has_sriov() && (sriov..sriov + 10).contains(&dw) => {
-                if !pf {
-                    return 0;
-                }
-                match dw - sriov {
-                    0 => ats_next | 1 << 16 | 0x0010,
-                    2 => self.sriov_ctl,
-                    3 => id.total_vfs << 16 | id.total_vfs,
-                    4 => self.num_vfs,
-                    5 => 0x0001_0001,
-                    6 => u32::from(id.vf_device_id) << 16,
-                    7 => 1,
-                    8 => self.page_size,
-                    9 => self.vf_bar0,
-                    _ => 0,
+            MSIX_TABLE if msix => id.msix_offset as u32,
+            MSIX_PBA if msix => id.msix_offset as u32 + MSIX_PBA_OFFSET as u32,
+            ARI_CAP if self.has_sriov() => {
+                let next = if pf { SRIOV_CAP } else { ats_next };
+                ext_cap_header(spec::EXT_CAP_ARI, next)
+            }
+            _ if self.has_sriov() && (SRIOV_CAP..SRIOV_CAP + sriov::LEN).contains(&reg) => {
+                if pf {
+                    self.read_sriov(reg - SRIOV_CAP, ats_next)
+                } else {
+                    0
                 }
             }
-            _ if id.ats && dw == self.ats_dw() => 1 << 16 | 0x000f,
-            _ if id.ats && dw == self.ats_dw() + 1 => {
-                u32::from(func.ats_enable) << 31
-                    | u32::from(if pf { self.stu } else { 0 }) << 16
-                    | 0x0020
+            _ if id.ats && reg == self.ats_cap() => ext_cap_header(spec::EXT_CAP_ATS, 0),
+            _ if id.ats && reg == self.ats_cap() + ats::CAP => {
+                let enable = if func.ats_enable { ats::ENABLE } else { 0 };
+                let stu = if pf { self.stu } else { 0 };
+                enable | u32::from(stu) << 16 | ats::PAGE_ALIGNED_REQUEST
             }
             _ => 0,
         }
     }
 
+    /// Register `reg` of the PF's SR-IOV capability.
+    fn read_sriov(&self, reg: u16, next: u16) -> u32 {
+        let id = &self.id;
+        match reg {
+            0 => ext_cap_header(spec::EXT_CAP_SRIOV, next),
+            sriov::CTRL => self.sriov_ctl,
+            sriov::VFS => id.total_vfs << 16 | id.total_vfs,
+            sriov::NUM_VFS => self.num_vfs,
+            // First VF Offset and VF Stride: VF n is function n.
+            sriov::ROUTING => 0x0001_0001,
+            sriov::VF_DEVICE => u32::from(id.vf_device_id) << 16,
+            // Supported Page Sizes: 4 KiB.
+            sriov::PAGE_SIZES => 1,
+            sriov::PAGE_SIZE => self.page_size,
+            sriov::VF_BAR0 => self.vf_bar0,
+            _ => 0,
+        }
+    }
+
     pub fn write(&mut self, f: usize, reg: u16, be: u8, data: u32) {
-        let dw = usize::from(reg / 4);
         let msix = self.id.msix_vectors != 0;
-        let ats = self.id.ats && dw == self.ats_dw() + 1;
+        let ats_ctrl = self.id.ats && reg == self.ats_cap() + ats::CAP;
         let func = &mut self.fns[f];
-        match dw {
-            1 if f != 0 && be & 1 != 0 => func.bus_master = data & COMMAND_BUS_MASTER != 0,
-            0x12 if f != 0 && be & 2 != 0 => func.flr = data & FLR != 0,
-            0x20 if msix && be & 8 != 0 => {
-                func.msix_enable = data >> 31 != 0;
-                func.msix_mask = data >> 30 & 1 != 0;
+        match reg {
+            spec::COMMAND if f != 0 && be & 1 != 0 => {
+                func.bus_master = data & spec::CMD_BUS_MASTER != 0;
             }
-            _ if ats && be & 8 != 0 => func.ats_enable = data >> 31 != 0,
+            DEVCTL if f != 0 && be & 2 != 0 => func.flr = data & INITIATE_FLR != 0,
+            MSIX_CAP if msix && be & 8 != 0 => {
+                func.msix_enable = data & msix::ENABLE != 0;
+                func.msix_mask = data & msix::FUNCTION_MASK != 0;
+            }
+            _ if ats_ctrl && be & 8 != 0 => func.ats_enable = data & ats::ENABLE != 0,
             _ => {}
         }
         if f != 0 {
             return;
         }
         let bar0_rw = !(self.id.bar0_size as u32 - 1);
-        let sriov = usize::from(SRIOV_CAP / 4);
-        match dw {
-            1 => self.command = merge(self.command, data, be, COMMAND_RW),
-            3 if be & 1 != 0 => self.cacheline = data as u8,
-            4 => self.bar0 = merge(self.bar0, data, be, bar0_rw),
-            6 | 7 if self.id.bar2_size != 0 => {
+        match reg {
+            spec::COMMAND => self.command = merge(self.command, data, be, COMMAND_RW),
+            spec::HEADER if be & 1 != 0 => self.cacheline = data as u8,
+            spec::BAR0 => self.bar0 = merge(self.bar0, data, be, bar0_rw),
+            BAR2 | BAR2_HI if self.id.bar2_size != 0 => {
                 let rw = !(self.id.bar2_size - 1);
-                let shift = if dw == 6 { 0 } else { 32 };
+                let shift = if reg == BAR2 { 0 } else { 32 };
                 let old = (self.bar2 >> shift) as u32;
                 let new = merge(old, data, be, (rw >> shift) as u32);
                 self.bar2 = self.bar2 & !(0xffff_ffff << shift) | u64::from(new) << shift;
             }
-            15 if be & 1 != 0 => self.intline = data as u8,
-            0x12 => self.devctl = merge(self.devctl, data, be, DEVCTL_RW),
-            0x14 => self.linkctl = merge(self.linkctl, data, be, LINKCTL_RW),
-            _ if self.id.ats && dw == self.ats_dw() + 1 && be & 4 != 0 => {
-                self.stu = (data >> 16 & 0x1f) as u8;
-            }
-            _ if self.has_sriov() && dw == sriov + 2 => {
-                self.sriov_ctl = merge(self.sriov_ctl, data, be, SRIOV_CTL_RW);
-            }
-            _ if self.has_sriov() && dw == sriov + 4 => {
-                self.num_vfs = merge(self.num_vfs, data, be, 0xffff);
-            }
-            _ if self.has_sriov() && dw == sriov + 8 => {
-                self.page_size = merge(self.page_size, data, be, 1);
-            }
-            _ if self.has_sriov() && dw == sriov + 9 => {
-                self.vf_bar0 = merge(self.vf_bar0, data, be, bar0_rw);
-            }
+            spec::INTERRUPT if be & 1 != 0 => self.intline = data as u8,
+            DEVCTL => self.devctl = merge(self.devctl, data, be, DEVCTL_RW),
+            LINKCTL => self.linkctl = merge(self.linkctl, data, be, LINKCTL_RW),
+            _ if ats_ctrl && be & 4 != 0 => self.stu = ((data & ats::STU) >> 16) as u8,
+            _ if self.has_sriov() => match reg.wrapping_sub(SRIOV_CAP) {
+                sriov::CTRL => self.sriov_ctl = merge(self.sriov_ctl, data, be, SRIOV_CTL_RW),
+                sriov::NUM_VFS => self.num_vfs = merge(self.num_vfs, data, be, 0xffff),
+                sriov::PAGE_SIZE => self.page_size = merge(self.page_size, data, be, 1),
+                sriov::VF_BAR0 => self.vf_bar0 = merge(self.vf_bar0, data, be, bar0_rw),
+                _ => {}
+            },
             _ => {}
         }
     }

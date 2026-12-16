@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{BuildError, read, run};
+use crate::{BuildError, Tool, read, run};
 
 pub(crate) struct Core {
     pub top: String,
@@ -15,7 +15,7 @@ pub(crate) fn setup(
     core: &str,
     build_root: &Path,
 ) -> Result<Core, BuildError> {
-    let mut command = Command::new(fusesoc(root)?);
+    let mut command = Command::new(Tool::Fusesoc.find(root)?);
     command.arg("--config").arg(root.join("fusesoc.conf"));
     for dir in libraries {
         command.arg("--cores-root").arg(dir);
@@ -73,17 +73,6 @@ pub(crate) fn setup(
         verilator_args,
         files,
     })
-}
-
-fn fusesoc(root: &Path) -> Result<PathBuf, BuildError> {
-    let bin = root.join(".venv/bin/fusesoc");
-    if !bin.exists() {
-        return Err(BuildError::Missing {
-            tool: bin,
-            setup: "make venv",
-        });
-    }
-    Ok(bin)
 }
 
 fn find_vc(dir: &Path) -> Option<PathBuf> {

@@ -151,6 +151,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 name = "chip-build"
 version = "0.0.0"
 dependencies = [
+ "pcie-sim",
  "serde",
  "serde_json",
  "toml",
@@ -500,7 +501,7 @@ dependencies = [
  "libc",
  "linux-loader",
  "log",
- "pci-spec",
+ "pcie-link",
  "serde",
  "serde_json",
  "tiny_http",
@@ -1075,8 +1076,6 @@ name = "vmm-vtd"
 version = "0.0.0"
 dependencies = [
  "log",
- "pci-irq",
- "pci-spec",
  "pcie-link",
  "vm-memory",
  "vmm-pci",

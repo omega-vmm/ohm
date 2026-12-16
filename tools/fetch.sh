@@ -24,8 +24,21 @@ fetch() {
     echo "$out"
 }
 
+# Unless dir holds stamp's unpacking, the checksums of what it is unpacked
+# from, empties it and runs the rest, a command that unpacks what into it.
+unpack() {
+    local what=$1 dir=$2 stamp=$3
+    shift 3
+    [[ $(cat "$dir/.unpacked" 2>/dev/null) != "$stamp" ]] || return 0
+    echo "unpack $what" >&2
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    "$@"
+    echo "$stamp" > "$dir/.unpacked"
+}
+
 fetch_vm() {
-    local busybox kimage kmodules kheaders kheaders_common stamp
+    local busybox kimage kmodules kheaders kheaders_common
     busybox=$(fetch "$BUSYBOX_URL" "$BUSYBOX_SHA256")
     if [[ $(cat "$bin/.busybox" 2>/dev/null) != "$BUSYBOX_SHA256" ]]; then
         dpkg-deb --fsys-tarfile "$busybox" | tar -xO ./usr/bin/busybox > "$bin/busybox"
@@ -38,51 +51,47 @@ fetch_vm() {
     kmodules=$(fetch "$KMODULES_URL" "$KMODULES_SHA256")
     kheaders=$(fetch "$KHEADERS_URL" "$KHEADERS_SHA256")
     kheaders_common=$(fetch "$KHEADERS_COMMON_URL" "$KHEADERS_COMMON_SHA256")
-    stamp="$KIMAGE_SHA256 $KMODULES_SHA256 $KHEADERS_SHA256 $KHEADERS_COMMON_SHA256"
-    if [[ $(cat "$kernel/.unpacked" 2>/dev/null) != "$stamp" ]]; then
-        echo "unpack kernel $KVER" >&2
-        rm -rf "$kernel"
-        mkdir -p "$kernel/root"
-        for deb in "$kimage" "$kmodules" "$kheaders" "$kheaders_common"; do
-            dpkg-deb -x "$deb" "$kernel/root"
-        done
-        depmod -b "$kernel/root" "$KVER"
-        cp "$kernel/root/boot/vmlinuz-$KVER" "$kernel/vmlinuz"
-        chmod 644 "$kernel/vmlinuz"
-        ln -sfn "root/usr/src/linux-headers-$KVER" "$kernel/build"
-        echo "$stamp" > "$kernel/.unpacked"
-    fi
+    unpack "kernel $KVER" "$kernel" \
+        "$KIMAGE_SHA256 $KMODULES_SHA256 $KHEADERS_SHA256 $KHEADERS_COMMON_SHA256" \
+        unpack_kernel "$kimage" "$kmodules" "$kheaders" "$kheaders_common"
     ln -sfn "kernel/$KVER/vmlinuz" "$top/build/vmlinuz"
+}
+
+unpack_kernel() {
+    local deb
+    mkdir "$kernel/root"
+    for deb; do
+        dpkg-deb -x "$deb" "$kernel/root"
+    done
+    depmod -b "$kernel/root" "$KVER"
+    cp "$kernel/root/boot/vmlinuz-$KVER" "$kernel/vmlinuz"
+    chmod 644 "$kernel/vmlinuz"
+    ln -sfn "root/usr/src/linux-headers-$KVER" "$kernel/build"
 }
 
 fetch_cad() {
     local tgz suite=$top/build/oss-cad-suite
     tgz=$(fetch "$OSS_CAD_URL" "$OSS_CAD_SHA256")
-    if [[ $(cat "$suite/.unpacked" 2>/dev/null) != "$OSS_CAD_SHA256" ]]; then
-        echo "unpack oss-cad-suite $OSS_CAD_VERSION" >&2
-        rm -rf "$suite"
-        tar -xzf "$tgz" -C "$top/build"
-        echo "$OSS_CAD_SHA256" > "$suite/.unpacked"
-    fi
+    unpack "oss-cad-suite $OSS_CAD_VERSION" "$suite" "$OSS_CAD_SHA256" tar -xzf "$tgz" -C "$top/build"
     ln -sfn ../oss-cad-suite/bin/verilator "$bin/verilator"
 }
 
 # NVIDIA's driver, unpacked without running its installer, and glibc for
 # nvidia-smi.
 fetch_nvidia() {
-    local run libc6 dir=$top/build/nvidia/dist stamp="$NVIDIA_SHA256 $LIBC6_SHA256"
+    local run libc6 dir=$top/build/nvidia/dist
     run=$(fetch "$NVIDIA_URL" "$NVIDIA_SHA256")
     libc6=$(fetch "$LIBC6_URL" "$LIBC6_SHA256")
-    if [[ $(cat "$dir/.unpacked" 2>/dev/null) != "$stamp" ]]; then
-        echo "unpack NVIDIA $NVIDIA_VERSION" >&2
-        rm -rf "$dir"
-        mkdir -p "$dir/libc6"
-        local skip
-        skip=$(sed -n 's/^skip=\([0-9]*\)$/\1/p;4q' "$run")
-        tail -n +"$skip" "$run" | zstd -dc | tar -x -C "$dir"
-        dpkg-deb -x "$libc6" "$dir/libc6"
-        echo "$stamp" > "$dir/.unpacked"
-    fi
+    unpack "NVIDIA $NVIDIA_VERSION" "$dir" "$NVIDIA_SHA256 $LIBC6_SHA256" \
+        unpack_nvidia "$run" "$libc6" "$dir"
+}
+
+unpack_nvidia() {
+    local run=$1 libc6=$2 dir=$3 skip
+    skip=$(sed -n 's/^skip=\([0-9]*\)$/\1/p;4q' "$run")
+    tail -n +"$skip" "$run" | zstd -dc | tar -x -C "$dir"
+    mkdir "$dir/libc6"
+    dpkg-deb -x "$libc6" "$dir/libc6"
 }
 
 # Ubuntu's cloud image as a raw disk, which --disk takes, the kernel and
@@ -92,13 +101,7 @@ fetch_ubuntu() {
     image=$(fetch "$CLOUDIMG_URL" "$CLOUDIMG_SHA256")
     kernel=$(fetch "$CLOUDIMG_KERNEL_URL" "$CLOUDIMG_KERNEL_SHA256")
     initrd=$(fetch "$CLOUDIMG_INITRD_URL" "$CLOUDIMG_INITRD_SHA256")
-    if [[ $(cat "$dir/.unpacked" 2>/dev/null) != "$CLOUDIMG_SHA256" ]]; then
-        echo "convert $(basename "$image") to raw" >&2
-        rm -rf "$dir"
-        mkdir -p "$dir"
-        qemu-img convert -O raw "$image" "$dir/disk.raw"
-        echo "$CLOUDIMG_SHA256" > "$dir/.unpacked"
-    fi
+    unpack "$(basename "$image")" "$dir" "$CLOUDIMG_SHA256" qemu-img convert -O raw "$image" "$dir/disk.raw"
     ln -sfn "$kernel" "$dir/vmlinuz"
     ln -sfn "$initrd" "$dir/initrd"
     rm -rf "$dir/debs"

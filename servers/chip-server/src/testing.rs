@@ -6,7 +6,7 @@ use crate::backend::{
     self, BAR0_REGION, BAR2_REGION, Backend, CONFIG_REGION, CONFIG_SIZE, MSIX_IRQ,
 };
 use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW, enable_bar0};
-use pci_spec::{BAR0 as BAR0_REG, Bdf, CAP_MSIX, CMD_BUS_MASTER, CMD_MEM, COMMAND, find_cap, msix};
+use pci_spec::{BAR0 as BAR0_REG, Bdf, CMD_MEM, COMMAND};
 use pcie_link::tlp::{CplStatus, Request};
 use pcie_link::{Addr, DownstreamPort, Host};
 use pcie_sim::chip::Chip;
@@ -55,7 +55,8 @@ impl std::fmt::Debug for TestServer {
 }
 
 impl TestServer {
-    pub fn new<C: Chip>() -> Self {
+    /// Chip `C`'s server, its client connected.
+    fn new<C: Chip>() -> Self {
         let sock = temp_socket("vfio-user");
         let server = backend::listen(&sock, &C::IDENTITY).unwrap();
         let thread = std::thread::spawn(move || {
@@ -81,24 +82,19 @@ impl TestServer {
         s
     }
 
-    pub fn read32(&mut self, region: u32, offset: u64) -> u32 {
+    fn read32(&mut self, region: u32, offset: u64) -> u32 {
         let mut b = [0_u8; 4];
         self.client.region_read(region, offset, &mut b).unwrap();
         u32::from_le_bytes(b)
     }
 
-    pub fn write32(&mut self, region: u32, offset: u64, v: u32) {
+    fn write32(&mut self, region: u32, offset: u64, v: u32) {
         self.client
             .region_write(region, offset, &v.to_le_bytes())
             .unwrap();
     }
 
-    pub fn enable(&mut self) {
-        self.write32(CONFIG_REGION, pci_spec::BAR0.into(), BAR0 as u32);
-        self.write32(CONFIG_REGION, COMMAND.into(), CMD_MEM | CMD_BUS_MASTER);
-    }
-
-    pub fn map_memory(&mut self, addr: u64, size: u64) -> File {
+    fn map_memory(&mut self, addr: u64, size: u64) -> File {
         let path = self.sock.with_extension(format!("{addr:x}.mem"));
         let file = OpenOptions::new()
             .read(true)
@@ -124,18 +120,6 @@ impl TestServer {
             .unwrap();
     }
 
-    pub fn enable_msix(&mut self) {
-        self.set_msix_eventfds();
-        let cap = find_cap(|reg| self.read32(CONFIG_REGION, reg.into()), CAP_MSIX).unwrap();
-        self.client
-            .region_write(
-                CONFIG_REGION,
-                u64::from(cap) + 3,
-                &[(msix::ENABLE >> 24) as u8],
-            )
-            .unwrap();
-    }
-
     /// Writes the bytes of `data` that `be` enables to `region` at `dw`, in
     /// one access if they are contiguous.
     fn write_enabled(&mut self, region: u32, dw: u64, be: u8, data: u32) {
@@ -153,13 +137,6 @@ impl TestServer {
                 .region_write(region, dw + i, &bytes[i as usize..=i as usize])
                 .unwrap();
         }
-    }
-
-    /// Stops the server; returns the message count on each vector.
-    pub fn finish(mut self) -> Vec<u64> {
-        let mut eventfds = std::mem::take(&mut self.msix);
-        drop(self);
-        eventfds.iter_mut().map(take_count).collect()
     }
 }
 
@@ -251,8 +228,7 @@ pub fn regions<C: Chip>() {
     assert_eq!(s.client.region(BAR2_REGION).unwrap().size, id.bar2_size);
     s.client.reset().unwrap();
 
-    let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-    assert_eq!(s.read32(CONFIG_REGION, 0x00), ids);
+    assert_eq!(s.read32(CONFIG_REGION, 0x00), id.id());
     let mut word = [0_u8; 2];
     s.client
         .region_read(CONFIG_REGION, 0x02, &mut word)
@@ -488,8 +464,7 @@ impl Drop for PcieLink {
 pub fn pcie_link<C: Chip>() {
     let id = &C::IDENTITY;
     for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
-        let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-        assert_eq!(t.cfg_read(0), ids);
+        assert_eq!(t.cfg_read(0), id.id());
         t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);
         assert_eq!(t.cfg_read(BAR0_REG), !(id.bar0_size as u32 - 1));
         assert_eq!(t.mem_read(BAR0, 0xf), !0, "memory disabled");
@@ -498,7 +473,7 @@ pub fn pcie_link<C: Chip>() {
         assert_eq!(t.cfg_read(COMMAND) & CMD_MEM, CMD_MEM);
         t.reset();
         assert_eq!(t.cfg_read(BAR0_REG), 0, "reset");
-        assert_eq!(t.cfg_read(0), ids);
+        assert_eq!(t.cfg_read(0), id.id());
     }
 }
 
@@ -506,8 +481,7 @@ pub fn pcie_link<C: Chip>() {
 pub fn pcie_links<C: Chip>() {
     let mut links = PcieLink::unix_links::<C>();
     for (t, id) in links.iter_mut().zip(C::LINKS) {
-        let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-        assert_eq!(t.cfg_read(0), ids);
+        assert_eq!(t.cfg_read(0), id.id());
         enable_bar0(t);
     }
     for reset in 0..links.len() {

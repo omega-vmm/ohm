@@ -38,7 +38,7 @@ impl Port {
     }
 }
 
-fn type_name(top: &str) -> String {
+pub(crate) fn type_name(top: &str) -> String {
     top.split('_')
         .map(|w| {
             let mut c = w.chars();

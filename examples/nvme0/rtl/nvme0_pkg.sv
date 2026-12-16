@@ -66,8 +66,4 @@ package nvme0_pkg;
   localparam logic [10:0] SC_NUM_RES       = {3'd1, 8'h21};
   localparam logic [10:0] SC_RES_ID        = {3'd1, 8'h22};
 
-  function automatic logic [31:0] bswap32(input logic [31:0] x);
-    return {x[7:0], x[15:8], x[23:16], x[31:24]};
-  endfunction
-
 endpackage

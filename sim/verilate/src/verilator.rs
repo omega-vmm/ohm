@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::port::Port;
-use crate::{BuildError, output, read, run};
+use crate::{BuildError, Tool, output, read, run};
 
 pub(crate) struct Verilator {
     bin: PathBuf,
@@ -12,14 +12,9 @@ pub(crate) struct Verilator {
 
 impl Verilator {
     pub(crate) fn pinned(root: &Path) -> Result<Self, BuildError> {
-        let bin = root.join("build/bin/verilator");
-        if !bin.exists() {
-            return Err(BuildError::Missing {
-                tool: bin,
-                setup: "make fetch-cad",
-            });
-        }
-        Ok(Self { bin })
+        Ok(Self {
+            bin: Tool::Verilator.find(root)?,
+        })
     }
 
     pub(crate) fn include_dir(&self) -> Result<PathBuf, BuildError> {

@@ -1,3 +1,4 @@
+`include "axil_demux.svh"
 `include "pcie_core.svh"
 
 // nvme0: an NVMe controller for each function, the PF's primary and each
@@ -27,38 +28,14 @@ module nvme0
   localparam int NC      = 1 + nvme0_pcie_pkg::TOTAL_VFS;
   localparam int NS_ROWS = NS_BYTES / (DATA_W / 8);
 
-  typedef logic [BAR0_W+2:0] addr_t;
-  typedef addr_t bases_t[NC];
-  function automatic bases_t bases();
-    for (int c = 0; c < NC; c++) bases[c] = addr_t'(c) << BAR0_W;
-  endfunction
-
-  logic [NC-1:0]           awvalid, awready, wvalid, wready, bvalid, bready;
-  logic [NC-1:0]           arvalid, arready, rvalid, rready;
-  logic [NC-1:0][1:0]      bresp, rresp;
-  logic [NC-1:0][31:0]     rdata;
-  logic [REGS_W-1:0]       awaddr, araddr;
-  logic [31:0]             wdata;
-  logic [3:0]              wstrb;
+  `AXIL_DEMUX_MASTERS(NC, REGS_W);
 
   axil_demux #(
-      .N      (NC),
-      .ADDR_W (BAR0_W + 3),
-      .SLAVE_W(REGS_W),
-      .BASE   (bases())
-  ) u_demux (
-      .clk, .rst_n,
-      .s_axil_awvalid, .s_axil_awready, .s_axil_awaddr, .s_axil_wvalid, .s_axil_wready,
-      .s_axil_wdata, .s_axil_wstrb, .s_axil_bvalid, .s_axil_bready, .s_axil_bresp,
-      .s_axil_arvalid, .s_axil_arready, .s_axil_araddr, .s_axil_rvalid, .s_axil_rready,
-      .s_axil_rdata, .s_axil_rresp,
-      .m_axil_awvalid(awvalid), .m_axil_awready(awready), .m_axil_awaddr(awaddr),
-      .m_axil_wvalid (wvalid),  .m_axil_wready (wready),  .m_axil_wdata (wdata),
-      .m_axil_wstrb  (wstrb),   .m_axil_bvalid (bvalid),  .m_axil_bready(bready),
-      .m_axil_bresp  (bresp),   .m_axil_arvalid(arvalid), .m_axil_arready(arready),
-      .m_axil_araddr (araddr),  .m_axil_rvalid (rvalid),  .m_axil_rready(rready),
-      .m_axil_rdata  (rdata),   .m_axil_rresp  (rresp)
-  );
+      .N       (NC),
+      .ADDR_W  (BAR0_W + 3),
+      .SLAVE_W (REGS_W),
+      .STRIDE_W(BAR0_W)
+  ) u_demux (.*);
 
   nvme0_regs_pkg::nvme0_regs__in_t  hwif_in[NC];
   nvme0_regs_pkg::nvme0_regs__out_t hwif_out[NC];
@@ -80,17 +57,11 @@ module nvme0
   // Each controller's registers, held in reset while its function is.
   for (genvar c = 0; c < NC; c++) begin : g_ctl
     nvme0_regs u_regs (
-        .clk           (clk),
-        .rst           (!rst_n || !fn_active[c] || ctl_rst[c]),
-        .s_axil_awready(awready[c]), .s_axil_awvalid(awvalid[c]), .s_axil_awaddr(awaddr),
-        .s_axil_awprot (3'b000),     .s_axil_wready (wready[c]),  .s_axil_wvalid(wvalid[c]),
-        .s_axil_wdata  (wdata),      .s_axil_wstrb  (wstrb),      .s_axil_bready(bready[c]),
-        .s_axil_bvalid (bvalid[c]),  .s_axil_bresp  (bresp[c]),   .s_axil_arready(arready[c]),
-        .s_axil_arvalid(arvalid[c]), .s_axil_araddr (araddr),     .s_axil_arprot(3'b000),
-        .s_axil_rready (rready[c]),  .s_axil_rvalid (rvalid[c]),  .s_axil_rdata (rdata[c]),
-        .s_axil_rresp  (rresp[c]),
-        .hwif_in       (hwif_in[c]),
-        .hwif_out      (hwif_out[c])
+        .clk,
+        .rst     (!rst_n || !fn_active[c] || ctl_rst[c]),
+        `AXIL_DEMUX_REGS(c),
+        .hwif_in (hwif_in[c]),
+        .hwif_out(hwif_out[c])
     );
 
     for (genvar i = 0; i < NQ; i++) begin : g_db

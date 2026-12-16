@@ -12,13 +12,13 @@
 
 use crate::check::{expect, ok, step, until};
 use crate::pci;
-use crate::sys::{attr, link, names, set_attr};
+use crate::sys::{self, attr, link, names, set_attr};
 use crate::virtio_net::{self, PINGS};
 use anyhow::{Context, Result, bail, ensure};
 use e2e_protocol::step::{DONE, READY};
 use std::io::BufRead;
 use std::path::Path;
-use std::process::Command;
+use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 
 /// Of the host's pings, those a flow must have carried in hardware each way:
 /// all but the first, which takes the slow path to OVS before it offloads a
@@ -42,7 +42,7 @@ pub(crate) fn run(function: Function) -> Result<()> {
 
 /// The PF's network interface, then each VF's.
 fn host() -> Result<()> {
-    let pf = pci::find("0x1af4", "0x1041")?;
+    let pf = pci::virtio(VIRTIO_ID_NET)?;
     virtio_net::run()?;
     let n: u16 = attr(&pf, "sriov_totalvfs")?.parse()?;
     set_attr(&pf, "sriov_numvfs", &n.to_string()).context("enabling VFs")?;
@@ -69,7 +69,7 @@ fn ecpf() -> Result<()> {
     pci::rebind(&dev, Some("dpu"))?;
     expect("driver once more", &pci::driver(&dev), "dpu")?;
     // Once udev has named the new representors.
-    run_cmd("udevadm", &["settle"])?;
+    sys::run("udevadm", &["settle"])?;
 
     let mut switch = None;
     let mut reps = Vec::new();
@@ -83,8 +83,8 @@ fn ecpf() -> Result<()> {
             switch.get_or_insert_with(|| id.clone()),
         )?;
         let name = bluefield_name(&port).with_context(|| format!("{ifc} is port {port}"))?;
-        run_cmd("ip", &["link", "set", &ifc, "name", &name])?;
-        run_cmd("ip", &["link", "set", &name, "up"])?;
+        sys::run("ip", &["link", "set", &ifc, "name", &name])?;
+        sys::run("ip", &["link", "set", &name, "up"])?;
         ok(format_args!("{name} = representor of {port}"));
         reps.push(name);
     }
@@ -93,7 +93,7 @@ fn ecpf() -> Result<()> {
     }
 
     // A flow idle for max-idle is removed, its counts with it.
-    run_cmd(
+    sys::run(
         "ovs-vsctl",
         &[
             "set",
@@ -103,17 +103,17 @@ fn ecpf() -> Result<()> {
             "other_config:max-idle=600000",
         ],
     )?;
-    run_cmd("systemctl", &["restart", "ovs-vswitchd"])?;
+    sys::run("systemctl", &["restart", "ovs-vswitchd"])?;
     let mut bridge = vec!["add-br", "br0"];
     for rep in &reps {
         bridge.extend(["--", "add-port", "br0", rep]);
     }
-    run_cmd("ovs-vsctl", &bridge)?;
+    sys::run("ovs-vsctl", &bridge)?;
     ok(format_args!("OVS bridge br0 of {}", reps.join(", ")));
 
     step(READY);
     wait_for(DONE)?;
-    let flows = output(
+    let flows = sys::output(
         "ovs-appctl",
         &["dpctl/dump-flows", "--names", "type=offloaded"],
     )?;
@@ -178,16 +178,4 @@ fn wait_for(line: &str) -> Result<()> {
         }
     }
     bail!("the console closed before {line}")
-}
-
-fn output(program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program).args(args).output()?;
-    ensure!(out.status.success(), "{program} {}", args.join(" "));
-    Ok(String::from_utf8(out.stdout)?)
-}
-
-fn run_cmd(program: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(program).args(args).status()?;
-    ensure!(status.success(), "{program} {}", args.join(" "));
-    Ok(())
 }

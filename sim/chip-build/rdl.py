@@ -11,18 +11,15 @@ from pathlib import Path
 from systemrdl import RDLCompileError, RDLCompiler
 from systemrdl.node import AddressableNode, AddrmapNode, Node, RegNode
 
-# Chip capabilities fill config space from CAPS to the end of its first 256 bytes.
-CAPS = 0x90
-CAPS_DWS = (0x100 - CAPS) // 4
 VIRTIO_PCI_CAP_NOTIFY_CFG = 2
 VIRTIO_PCI_CAP_PCI_CFG = 5
 
 
-def caps(top: AddrmapNode) -> tuple[list[int], int]:
+def caps(top: AddrmapNode, start: int) -> tuple[list[int], int]:
     """A virtio_pci_cap for each node with virtio_pci_cap set, linked in order, then
-    a virtio_pci_cfg_cap, as config DWs from CAPS; and the config DW of the
-    virtio_pci_cfg_cap, 0 if none. A notify structure that is an array of
-    doorbells has their stride as its multiplier."""
+    a virtio_pci_cfg_cap, as config DWs from byte `start` to at most the end of the
+    first 256 bytes; and the config DW of the virtio_pci_cfg_cap, 0 if none. A notify
+    structure that is an array of doorbells has their stride as its multiplier."""
     nodes = [
         n
         for n in top.descendants()
@@ -47,13 +44,13 @@ def caps(top: AddrmapNode) -> tuple[list[int], int]:
             tail = struct.pack("<I", multiplier)
         if cfg_type == VIRTIO_PCI_CAP_PCI_CFG:
             tail = bytes(4)  # pci_cfg_data
-            window = (CAPS + len(blob)) // 4
+            window = (start + len(blob)) // 4
         length = 16 + len(tail)
-        nxt = CAPS + len(blob) + length if i + 1 < len(structures) else 0
+        nxt = start + len(blob) + length if i + 1 < len(structures) else 0
         head = (0x09, nxt, length, cfg_type, 0, 0)  # vendor-specific, BAR0
         blob += struct.pack("<6B2xII", *head, offset, size) + tail
-    if len(blob) > 4 * CAPS_DWS:
-        sys.exit(f"{top.inst_name}: capabilities take {len(blob)} bytes, more than {4 * CAPS_DWS}")
+    if start + len(blob) > 0x100:
+        sys.exit(f"{top.inst_name}: capabilities take {len(blob)} bytes, more than {0x100 - start}")
     return [int.from_bytes(blob[i : i + 4], "little") for i in range(0, len(blob), 4)], window
 
 
@@ -105,6 +102,9 @@ def register(top: AddrmapNode, reg: RegNode) -> dict:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("rdl", type=Path)
+    ap.add_argument(
+        "--caps", type=int, required=True, help="the config byte the capabilities start at"
+    )
     ap.add_argument("-I", dest="incdirs", action="append", default=[], help="include directory")
     args = ap.parse_args()
 
@@ -114,7 +114,7 @@ def main() -> None:
         top = rdlc.elaborate().top
     except RDLCompileError:
         sys.exit(1)
-    dws, window = caps(top)
+    dws, window = caps(top, args.caps)
     json.dump(
         {
             "name": top.inst_name,

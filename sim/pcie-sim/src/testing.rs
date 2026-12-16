@@ -8,6 +8,7 @@ use crate::chip::{Chip, EthIn, EthOut};
 use crate::config::{CAPS, MAX_FNS};
 use crate::rc::{Port, RootComplex};
 use pci_host::{HOST, HOST_SIZE, IOVA};
+use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -136,29 +137,14 @@ pub struct App {
     pub vectors: [u8; MAX_FNS],
 }
 
-const fn mask(strb: u8) -> u32 {
-    let mut m = 0;
-    let mut i = 0;
-    while i < 4 {
-        if strb >> i & 1 != 0 {
-            m |= 0xff << (8 * i);
-        }
-        i += 1;
-    }
-    m
-}
-
-const fn merge(old: u32, data: u32, strb: u8) -> u32 {
-    old & !mask(strb) | data & mask(strb)
-}
-
 /// `op` on `mem` from DW `dw`: a read's data.
 fn access(mem: &mut [u32], dw: usize, op: &Op) -> Vec<u32> {
     match op {
         Op::Read(n) => mem[dw..dw + n].to_vec(),
         Op::Write { data, strb } => {
             for (i, (&d, &s)) in data.iter().zip(strb).enumerate() {
-                mem[dw + i] = merge(mem[dw + i], d, s);
+                let m = byte_mask(s);
+                mem[dw + i] = mem[dw + i] & !m | d & m;
             }
             Vec::new()
         }
@@ -233,7 +219,7 @@ impl Device for App {
                     write: a.op.is_write(),
                     addr: a.offset as u16,
                     data,
-                    biten: mask(strb),
+                    biten: byte_mask(strb),
                 });
             } else {
                 self.bar2_accesses

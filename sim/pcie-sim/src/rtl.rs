@@ -267,9 +267,7 @@ impl Agents {
         if out.cfg.ext_read_data_valid {
             bus.config_read_data(out.cfg.ext_read_data);
         }
-        for (f, size) in bus.msix_table_size.iter_mut().enumerate() {
-            *size = (out.cfg.msix_table_size >> (6 * f) & 0x3f) as u8;
-        }
+        bus.msix_table_size = out.cfg.msix_table_size;
     }
 
     fn busy(&self) -> bool {

@@ -59,3 +59,18 @@ reg virtio_isr {
     field {} QUEUE[0:0] = 0;
     field { desc = "Device configuration change."; } CONFIG[1:1] = 0;
 };
+
+regfile virtio_net_config {
+    virtio_pci_cap = 4;
+    desc = "struct virtio_net_config, unused: no feature that gives it
+            meaning is offered.";
+    default regwidth = 32;
+    default accesswidth = 32;
+    default sw = r;
+    default hw = na;
+    reg { field {} MAC[31:0] = 0; } MAC_LO @ 0x0;
+    reg {
+        field {} MAC[15:0] = 0;
+        field {} STATUS[31:16] = 0;
+    } MAC_HI @ 0x4;
+};

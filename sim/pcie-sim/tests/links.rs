@@ -126,8 +126,7 @@ fn each_link_presents_its_function() {
         .into_iter()
         .zip([LINK0, LINK1])
     {
-        let ids = p.cfg_read(0);
-        assert_eq!(ids, u32::from(id.device_id) << 16 | u32::from(id.vendor_id));
+        assert_eq!(p.cfg_read(0), id.id());
     }
 }
 

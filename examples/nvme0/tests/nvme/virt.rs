@@ -330,7 +330,7 @@ fn a_vfs_reset_resets_its_controller_alone() {
 fn a_secondarys_msix_table_has_its_vectors() {
     let mut host = host();
     let msix = spec::find_cap(|reg| host.rc.cfg_read(reg), spec::CAP_MSIX).unwrap();
-    let size = |host: &mut Host, f| (host.rc.cfg_read_of(f, msix) >> 16 & 0x7ff) + 1;
+    let size = |host: &mut Host, f| spec::msix::table_size(host.rc.cfg_read_of(f, msix));
     assert_eq!(size(&mut host, 1), 1, "none assigned");
     host.online(1, 2, 3);
     assert_eq!(size(&mut host, 1), 3);

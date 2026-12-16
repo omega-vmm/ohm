@@ -24,15 +24,12 @@ use crate::Identity;
 use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, rc_user, req, rq_user};
 use crate::chip::{CfgIn, CfgOut, LinkIn, LinkOut};
 use crate::config::{Config, MAX_FNS};
+use pci_spec::Bdf;
+use pcie_link::tlp::{
+    self, Completion, CplStatus, FMT_4DW, FMT_DATA, FMT_PREFIX, INVALIDATE_REQUEST, Request,
+    TYPE_CFG0, TYPE_CPL, TYPE_MEM, TYPE_MSG, TYPE_MSG_ID,
+};
 use std::collections::VecDeque;
-
-const TYPE_MEM: u32 = 0b00000;
-const TYPE_CFG0: u32 = 0b00100;
-const TYPE_CPL: u32 = 0b01010;
-const TYPE_MSG_ID: u32 = 0b10010;
-const INVALIDATE_REQUEST: u8 = 0x01;
-const CPL_SC: u32 = 0b000;
-const CPL_UR: u32 = 0b001;
 
 /// The header fields of a TLP from the link.
 #[derive(Clone, Copy, Debug)]
@@ -55,7 +52,7 @@ impl Header {
             ty: dw0 >> 24 & 0x1f,
             length: dw0 & 0x3ff,
             tc: dw0 >> 20 & 7,
-            attr: dw0 >> 12 & 3 | (dw0 >> 18 & 1) << 2,
+            attr: tlp::attr(dw0) as u32,
             requester: (dw1 >> 16) as u16,
             tag: (dw1 >> 8) as u8,
             first_be: (dw1 & 0xf) as u8,
@@ -72,11 +69,11 @@ impl Header {
     }
 
     const fn has_data(&self) -> bool {
-        self.fmt & 0b010 != 0
+        self.fmt & FMT_DATA != 0
     }
 
     const fn header_dws(&self) -> usize {
-        if self.fmt & 0b001 != 0 { 4 } else { 3 }
+        if self.fmt & FMT_4DW != 0 { 4 } else { 3 }
     }
 
     /// The byte enables of payload DW `i`.
@@ -90,25 +87,10 @@ impl Header {
         }
     }
 
-    /// Spec Table 2-38 "Calculating Byte Count from Length and Byte
-    /// Enables".
-    fn byte_count(&self) -> u32 {
-        match (self.dws(), self.first_be) {
-            (1, 0) => 1,
-            (1, be) => 8 - be.leading_zeros() - be.trailing_zeros(),
-            (n, be) => 4 * n as u32 - first_byte(be) - (self.last_be << 4).leading_zeros().min(3),
-        }
+    /// The Byte Count of a read's completion whose data starts at DW `at`.
+    fn byte_count(&self, at: usize) -> u32 {
+        tlp::remaining_byte_count(self.dws(), self.first_be, self.last_be, at)
     }
-}
-
-/// The first byte that `be` enables, 0 for none.
-const fn first_byte(be: u8) -> u32 {
-    if be == 0 { 0 } else { be.trailing_zeros() }
-}
-
-/// A TLP's DW0 bits for Attr, from its 3 bits.
-const fn attr_bits(attr: u32) -> u32 {
-    (attr & 3) << 12 | (attr >> 2 & 1) << 18
 }
 
 /// A `CfgRd0` waiting for the chip's `cfg_ext_read_data_valid`.
@@ -254,15 +236,8 @@ impl HardIp {
         if out.cfg.ext_read_data_valid
             && let Some(read) = self.ext_read.take()
         {
-            let cpl = self.completion(
-                read.func,
-                &read.header,
-                CPL_SC,
-                4,
-                0,
-                &[out.cfg.ext_read_data],
-            );
-            self.outbound.push_back(cpl);
+            let data = vec![out.cfg.ext_read_data];
+            self.complete_request(read.func, &read.header, CplStatus::Success, 4, 0, data);
         }
         self.update_config(&out.cfg);
         if stall {
@@ -279,7 +254,7 @@ impl HardIp {
                 self.config.flr_done(f);
             }
         }
-        self.config.table_size = cfg.msix_table_size;
+        self.config.msix_table_size = cfg.msix_table_size;
         if cfg.interrupt_msix_int {
             let f = usize::from(cfg.interrupt_msi_function_number) % MAX_FNS;
             self.config.interrupt(f, cfg.interrupt_msix_data as usize);
@@ -287,17 +262,8 @@ impl HardIp {
         self.config.update();
         while let Some((msg, bus_master)) = self.config.take_message() {
             if bus_master {
-                let requester = self.id(msg.func);
-                let hi = (msg.addr >> 32) as u32;
-                let mut tlp = vec![
-                    if hi == 0 { 0x4000_0001 } else { 0x6000_0001 },
-                    u32::from(requester) << 16 | 0xf,
-                ];
-                if hi != 0 {
-                    tlp.push(hi);
-                }
-                tlp.extend([msg.addr as u32, msg.data.swap_bytes()]);
-                self.outbound.push_back(tlp);
+                let mwr = Request::mem_wr(msg.addr, 0xf, msg.data);
+                self.outbound.push_back(mwr.encode(self.id(msg.func), 0));
             }
         }
     }
@@ -318,8 +284,11 @@ impl HardIp {
     }
 
     /// The ID of function `f`, on the bus the configuration writes gave.
-    fn id(&self, f: u8) -> u16 {
-        u16::from(self.config.bus) << 8 | u16::from(f)
+    const fn id(&self, f: u8) -> Bdf {
+        Bdf {
+            bus: self.config.bus,
+            devfn: f,
+        }
     }
 
     /// The function an ID on the link names, if it is one of ours.
@@ -329,30 +298,36 @@ impl HardIp {
             .then_some(f)
     }
 
-    fn completion(
-        &self,
+    /// Sends function `f`'s completion of the request whose header is `h`.
+    fn complete_request(
+        &mut self,
         f: u8,
         h: &Header,
-        status: u32,
+        status: CplStatus,
         byte_count: u32,
-        lower: u32,
-        data: &[u32],
-    ) -> Vec<u32> {
-        let fmt = if data.is_empty() { 0b000 } else { 0b010 };
-        let mut tlp = vec![
-            fmt << 29 | TYPE_CPL << 24 | h.tc << 20 | attr_bits(h.attr) | data.len() as u32 & 0x3ff,
-            u32::from(self.id(f)) << 16 | status << 13 | byte_count & 0xfff,
-            u32::from(h.requester) << 16 | u32::from(h.tag) << 8 | lower & 0x7f,
-        ];
-        tlp.extend(data.iter().map(|d| d.swap_bytes()));
-        tlp
+        lower_addr: u8,
+        data: Vec<u32>,
+    ) {
+        let cpl = Completion {
+            completer: self.id(f),
+            status,
+            byte_count: byte_count as u16,
+            requester: Bdf::from_id(h.requester),
+            tag: h.tag,
+            lower_addr,
+            tc: h.tc as u8,
+            attr: h.attr as u8,
+            poisoned: false,
+            data,
+        };
+        self.outbound.push_back(cpl.encode());
     }
 
     fn receive(&mut self, tlp: &[u32]) {
         let dw = |i: usize| tlp.get(i).copied().unwrap_or(0);
         let h = Header::parse(dw(0), dw(1));
-        let prefix = h.fmt & 0b100 != 0;
-        let is_msg = h.ty >> 3 == 0b10;
+        let prefix = h.fmt & FMT_PREFIX != 0;
+        let is_msg = h.ty & !7 == TYPE_MSG;
         let is_cpl = h.ty == TYPE_CPL;
         let is_mem = h.ty == TYPE_MEM;
         let hdr = h.header_dws();
@@ -362,7 +337,7 @@ impl HardIp {
             return;
         }
         if is_cpl {
-            return self.receive_completion(tlp, &h);
+            return self.receive_completion(tlp);
         }
         if is_msg {
             return self.receive_message(tlp, &h, overflow);
@@ -408,13 +383,13 @@ impl HardIp {
         if !(is_mem && well_formed && hit.is_some()) {
             if !posted {
                 let (bc, lower) = if is_mem {
-                    (h.byte_count(), Self::lower_addr(addr_lo, h.first_be))
+                    (h.byte_count(0), tlp::lower_addr(addr, h.first_be))
                 } else {
                     (4, 0)
                 };
                 let func = if h.ty == TYPE_CFG0 { cfg_fn } else { 0 };
-                let cpl = self.completion(func, &h, CPL_UR, bc, lower, &[]);
-                self.outbound.push_back(cpl);
+                let ur = CplStatus::UnsupportedRequest;
+                self.complete_request(func, &h, ur, bc, lower, Vec::new());
             }
             return;
         }
@@ -471,8 +446,7 @@ impl HardIp {
                 self.config
                     .write(usize::from(cfg_fn), reg, h.first_be, payload[0]);
             }
-            let cpl = self.completion(cfg_fn, h, CPL_SC, 4, 0, &[]);
-            self.outbound.push_back(cpl);
+            self.complete_request(cfg_fn, h, CplStatus::Success, 4, 0, Vec::new());
         } else if extended {
             self.ext_read = Some(ExtRead {
                 func: cfg_fn,
@@ -481,9 +455,8 @@ impl HardIp {
                 asked: false,
             });
         } else {
-            let data = self.config.read(usize::from(cfg_fn), reg);
-            let cpl = self.completion(cfg_fn, h, CPL_SC, 4, 0, &[data]);
-            self.outbound.push_back(cpl);
+            let data = vec![self.config.read(usize::from(cfg_fn), reg)];
+            self.complete_request(cfg_fn, h, CplStatus::Success, 4, 0, data);
         }
     }
 
@@ -521,27 +494,20 @@ impl HardIp {
         }
     }
 
-    /// The Lower Address of a read's first completion.
-    const fn lower_addr(addr_lo: u32, first_be: u8) -> u32 {
-        addr_lo & 0x7c | first_byte(first_be)
-    }
-
     /// Completes a read of `data` from `addr_lo` in parts, each but the
     /// last ending at a 128-byte boundary.
     fn complete_read(&mut self, f: u8, h: &Header, addr_lo: u32, data: &[u32]) {
-        let total = h.byte_count();
-        let skipped = first_byte(h.first_be);
         let mut at = 0;
         while at < data.len() {
             let dw_addr = (addr_lo >> 2) as usize + at;
             let n = (32 - dw_addr % 32).min(data.len() - at);
-            let (bc, lower) = if at == 0 {
-                (total, Self::lower_addr(addr_lo, h.first_be))
+            let lower = if at == 0 {
+                tlp::lower_addr(u64::from(addr_lo), h.first_be)
             } else {
-                (total + skipped - 4 * at as u32, 0)
+                0
             };
-            let cpl = self.completion(f, h, CPL_SC, bc, lower, &data[at..at + n]);
-            self.outbound.push_back(cpl);
+            let (bc, data) = (h.byte_count(at), data[at..at + n].to_vec());
+            self.complete_request(f, h, CplStatus::Success, bc, lower, data);
             at += n;
         }
     }
@@ -570,7 +536,7 @@ impl HardIp {
         let code = tlp[1] as u8;
         let target = tlp.get(2).map_or(0, |d| d >> 16);
         let invalidate = self.config.identity().ats
-            && h.fmt == 0b011
+            && h.fmt == FMT_4DW | FMT_DATA
             && h.ty == TYPE_MSG_ID
             && code == INVALIDATE_REQUEST
             && h.length == 2
@@ -598,31 +564,30 @@ impl HardIp {
         self.push_cq(&desc.pack(), &payload, &unmasked);
     }
 
-    fn receive_completion(&mut self, tlp: &[u32], h: &Header) {
-        if h.header_dws() != 3 || tlp.len() != 3 + if h.has_data() { h.dws() } else { 0 } {
-            return;
-        }
-        let Some(f) = self.function(tlp[2] >> 16) else {
+    fn receive_completion(&mut self, tlp: &[u32]) {
+        let Ok(cpl) = Completion::decode(tlp) else {
             return;
         };
-        let tag = (tlp[2] >> 8) as u8;
-        let Some(at) = self.outstanding.iter().position(|&o| o == (f, tag)) else {
+        let Some(f) = self.function(u32::from(cpl.requester.id())) else {
             return;
         };
-        let status = tlp[1] >> 13 & 7;
-        let byte_count = match tlp[1] & 0xfff {
+        let Some(at) = self.outstanding.iter().position(|&o| o == (f, cpl.tag)) else {
+            return;
+        };
+        let byte_count = match cpl.byte_count {
             0 => 4096,
-            n => n,
+            n => u32::from(n),
         };
-        let lower_addr = tlp[2] & 0x7f;
-        let dwords = if h.has_data() { h.dws() as u32 } else { 0 };
-        let request_completed = status != CPL_SC || byte_count + (lower_addr & 3) <= 4 * dwords;
+        let lower_addr = u32::from(cpl.lower_addr);
+        let dwords = cpl.data.len() as u32;
+        let success = cpl.status == CplStatus::Success;
+        let request_completed = !success || byte_count + (lower_addr & 3) <= 4 * dwords;
         if request_completed {
             self.outstanding.remove(at);
         }
         let desc = Rc {
             lower_addr,
-            error_code: if status == CPL_SC {
+            error_code: if success {
                 axis::rc_error::NORMAL
             } else {
                 axis::rc_error::BAD_STATUS
@@ -630,19 +595,15 @@ impl HardIp {
             byte_count,
             request_completed,
             dwords,
-            status,
-            poisoned: tlp[0] >> 14 & 1 != 0,
-            requester: (tlp[2] >> 16) as u16,
-            tag,
-            completer: (tlp[1] >> 16) as u16,
-            tc: h.tc,
-            attr: h.attr,
+            status: cpl.status.bits(),
+            poisoned: cpl.poisoned,
+            requester: cpl.requester.id(),
+            tag: cpl.tag,
+            completer: cpl.completer.id(),
+            tc: u32::from(cpl.tc),
+            attr: u32::from(cpl.attr),
         };
-        let dws: Vec<u32> = desc
-            .pack()
-            .into_iter()
-            .chain(tlp[3..].iter().map(|d| d.swap_bytes()))
-            .collect();
+        let dws: Vec<u32> = desc.pack().into_iter().chain(cpl.data).collect();
         let last = dws.len() - 1;
         let user = |at: usize, lanes: usize| {
             let mut u = if at == 0 { 1 << rc_user::IS_SOP } else { 0 };
@@ -665,25 +626,24 @@ impl HardIp {
             return;
         }
         let d = Cc::unpack(dws);
-        let data = &dws[3..dws.len().min(3 + d.dwords as usize)];
         let completer = if d.completer_id_enable {
-            d.completer
+            Bdf::from_id(d.completer)
         } else {
             self.id(d.completer as u8)
         };
-        let fmt = if data.is_empty() { 0b000 } else { 0b010 };
-        let mut tlp = vec![
-            fmt << 29
-                | TYPE_CPL << 24
-                | d.tc << 20
-                | attr_bits(d.attr)
-                | u32::from(d.poisoned) << 14
-                | data.len() as u32 & 0x3ff,
-            u32::from(completer) << 16 | d.status << 13 | d.byte_count & 0xfff,
-            u32::from(d.requester) << 16 | u32::from(d.tag) << 8 | u32::from(d.lower_addr),
-        ];
-        tlp.extend(data.iter().map(|d| d.swap_bytes()));
-        self.outbound.push_back(tlp);
+        let cpl = Completion {
+            completer,
+            status: CplStatus::from(d.status),
+            byte_count: d.byte_count as u16,
+            requester: Bdf::from_id(d.requester),
+            tag: d.tag,
+            lower_addr: d.lower_addr,
+            tc: d.tc as u8,
+            attr: d.attr as u8,
+            poisoned: d.poisoned,
+            data: dws[3..dws.len().min(3 + d.dwords as usize)].to_vec(),
+        };
+        self.outbound.push_back(cpl.encode());
     }
 
     /// A request from RQ.
@@ -695,19 +655,19 @@ impl HardIp {
         let requester = if d.requester_id_enable {
             d.requester
         } else {
-            self.id(d.requester as u8)
+            self.id(d.requester as u8).id()
         };
         let data = &dws[4..dws.len().min(4 + d.dwords as usize)];
-        let fmt_data = if data.is_empty() { 0 } else { 0b010 };
+        let fmt_data = if data.is_empty() { 0 } else { FMT_DATA };
         let mut tlp = match d.req_type {
             req::MEM_READ | req::MEM_WRITE => {
                 let wide = d.addr >> 32 != 0;
                 let (first_be, last_be) = self.rq_be;
                 let mut tlp = vec![
-                    (fmt_data | u32::from(wide)) << 29
+                    (fmt_data | if wide { FMT_4DW } else { 0 }) << 29
                         | TYPE_MEM << 24
                         | d.tc << 20
-                        | attr_bits(d.attr)
+                        | tlp::attr_bits(d.attr as u8)
                         | u32::from(d.poisoned) << 14
                         | d.at << 10
                         | d.dwords & 0x3ff,
@@ -728,7 +688,7 @@ impl HardIp {
             req::MSG_ATS => {
                 let m = Msg::unpack(dws);
                 vec![
-                    (fmt_data | 1) << 29 | (0b10 << 3 | m.routing) << 24 | m.dwords & 0x3ff,
+                    (fmt_data | FMT_4DW) << 29 | (TYPE_MSG | m.routing) << 24 | m.dwords & 0x3ff,
                     u32::from(requester) << 16 | u32::from(m.tag) << 8 | u32::from(m.code),
                     m.header[0],
                     m.header[1],

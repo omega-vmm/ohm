@@ -1,14 +1,14 @@
+`include "pcie_core.svh"
+
 // The virtio PCI transport of a chip's NF functions, the PF and its VFs,
 // from their BAR0 on s_axil_* at {function, offset}, their DMA on m_axi_*
 // and their interrupts on irq_*. Each function has the chip's register
-// block, from virtio_pci.rdl, its own on m_axil_*: offsets past it read as
-// zero. Function f's block passes its COMMON block to common_*[f] and its
-// NOTIFY writes to notify_*[f], and sets its ISR bits from isr_queue[f]
-// and isr_config[f], clearing them on dev_reset[f]. The capabilities
-// (CAPS) and each function's virtio_pci_cfg_cap are on cfg_ext_* (see
-// virtio_caps). A function is reset while fn_active is low; the PF of VFs
-// offers VIRTIO_F_SR_IOV beyond FEATURES. The chip's datapath takes chains
-// as in virtio_vq and holds busy with fn_busy.
+// block, from virtio_pci.rdl, its own on m_axil_*, as `VIRTIO_PCI_REGS
+// (virtio_pci.svh) connects it: offsets past it read as zero. The
+// capabilities (CAPS) and each function's virtio_pci_cfg_cap are on
+// cfg_ext_* (see virtio_caps). A function is reset while fn_active is low;
+// the PF of VFs offers VIRTIO_F_SR_IOV beyond FEATURES. The chip's datapath
+// takes chains as in virtio_vq and holds busy with fn_busy.
 module virtio_pci
   import virtio_pkg::*;
 #(
@@ -30,72 +30,10 @@ module virtio_pci
 
     input  logic [NF-1:0]         fn_active,
 
-    input  logic                  s_axil_awvalid,
-    output logic                  s_axil_awready,
-    input  logic [BAR0_W+2:0]     s_axil_awaddr,
-    input  logic                  s_axil_wvalid,
-    output logic                  s_axil_wready,
-    input  logic [31:0]           s_axil_wdata,
-    input  logic [3:0]            s_axil_wstrb,
-    output logic                  s_axil_bvalid,
-    input  logic                  s_axil_bready,
-    output logic [1:0]            s_axil_bresp,
-    input  logic                  s_axil_arvalid,
-    output logic                  s_axil_arready,
-    input  logic [BAR0_W+2:0]     s_axil_araddr,
-    output logic                  s_axil_rvalid,
-    input  logic                  s_axil_rready,
-    output logic [31:0]           s_axil_rdata,
-    output logic [1:0]            s_axil_rresp,
-
-    output logic                  m_axi_awvalid,
-    input  logic                  m_axi_awready,
-    output logic [15:0]           m_axi_awid,
-    output logic [63:0]           m_axi_awaddr,
-    output logic [7:0]            m_axi_awlen,
-    output logic [2:0]            m_axi_awsize,
-    output logic [1:0]            m_axi_awburst,
-    output logic [2:0]            m_axi_awuser,
-    output logic                  m_axi_wvalid,
-    input  logic                  m_axi_wready,
-    output logic [DATA_W-1:0]     m_axi_wdata,
-    output logic [DATA_W/8-1:0]   m_axi_wstrb,
-    output logic                  m_axi_wlast,
-    input  logic                  m_axi_bvalid,
-    output logic                  m_axi_bready,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [15:0]           m_axi_bid,
-    input  logic [1:0]            m_axi_bresp,
-    /* verilator lint_on UNUSEDSIGNAL */
-    output logic                  m_axi_arvalid,
-    input  logic                  m_axi_arready,
-    output logic [15:0]           m_axi_arid,
-    output logic [63:0]           m_axi_araddr,
-    output logic [7:0]            m_axi_arlen,
-    output logic [2:0]            m_axi_arsize,
-    output logic [1:0]            m_axi_arburst,
-    output logic [2:0]            m_axi_aruser,
-    input  logic                  m_axi_rvalid,
-    output logic                  m_axi_rready,
-    /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [15:0]           m_axi_rid,
-    /* verilator lint_on UNUSEDSIGNAL */
-    input  logic [DATA_W-1:0]     m_axi_rdata,
-    input  logic [1:0]            m_axi_rresp,
-    input  logic                  m_axi_rlast,
-
-    output logic                  irq_valid,
-    output logic [2:0]            irq_fn,
-    output logic [4:0]            irq_vector,
-
-    input  logic                  cfg_ext_read_received,
-    input  logic                  cfg_ext_write_received,
-    input  logic [9:0]            cfg_ext_register_number,
-    input  logic [7:0]            cfg_ext_function_number,
-    input  logic [31:0]           cfg_ext_write_data,
-    input  logic [3:0]            cfg_ext_write_byte_enable,
-    output logic [31:0]           cfg_ext_read_data,
-    output logic                  cfg_ext_read_data_valid,
+    `PCIE_BAR0,
+    `PCIE_DMA,
+    `PCIE_MSIX,
+    `PCIE_CFG_EXT,
 
     output logic                  busy,
 
@@ -153,11 +91,6 @@ module virtio_pci
 );
 
   typedef logic [BAR0_W+2:0] addr_t;
-  typedef addr_t             bases_t[NF];
-
-  function automatic bases_t bases();
-    for (int f = 0; f < NF; f++) bases[f] = addr_t'(f) << BAR0_W;
-  endfunction
 
   // BAR0: the window's accesses (master 0) and the host's (1), then each
   // function's register block.
@@ -226,10 +159,10 @@ module virtio_pci
   );
 
   axil_demux #(
-      .N      (NF),
-      .ADDR_W (BAR0_W + 3),
-      .SLAVE_W(REGS_W),
-      .BASE   (bases())
+      .N       (NF),
+      .ADDR_W  (BAR0_W + 3),
+      .SLAVE_W (REGS_W),
+      .STRIDE_W(BAR0_W)
   ) u_demux (
       .clk, .rst_n,
       .s_axil_awvalid(bar_awvalid), .s_axil_awready(bar_awready), .s_axil_awaddr(bar_awaddr),
@@ -353,5 +286,8 @@ module virtio_pci
       .idle         (vq_idle),
       .busy         (vq_busy)
   );
+
+  logic unused;
+  assign unused = ^{m_axi_bid, m_axi_bresp, m_axi_rid};
 
 endmodule

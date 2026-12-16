@@ -1,3 +1,4 @@
+use crate::Identity;
 use crate::chip::Chip;
 use crate::config::{
     ARI_CAP, ATS_CAP, ATS_SRIOV_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
@@ -15,12 +16,17 @@ fn rc<C: Chip>() -> RootComplex<C> {
 pub fn enumeration<C: Chip>() {
     let rc = &mut rc::<C>();
     let id = &C::IDENTITY;
-    let ids = u32::from(id.device_id) << 16 | u32::from(id.vendor_id);
-    assert_eq!(rc.cfg_read(spec::ID), ids, "vendor/device id");
-    let class = id.class_code << 8 | u32::from(id.revision);
-    assert_eq!(rc.cfg_read(spec::CLASS), class, "class code / revision");
-    let subsys = u32::from(id.subsys_id) << 16 | u32::from(id.subsys_vendor_id);
-    assert_eq!(rc.cfg_read(spec::SUBSYSTEM), subsys, "subsystem vendor/id");
+    assert_eq!(rc.cfg_read(spec::ID), id.id(), "vendor/device id");
+    assert_eq!(
+        rc.cfg_read(spec::CLASS),
+        id.class(),
+        "class code / revision"
+    );
+    assert_eq!(
+        rc.cfg_read(spec::SUBSYSTEM),
+        id.subsystem(),
+        "subsystem vendor/id"
+    );
     assert_eq!(
         rc.cfg_read(spec::HEADER) & spec::HEADER_TYPE,
         0,
@@ -52,7 +58,11 @@ pub fn enumeration<C: Chip>() {
         let cap = rc.cfg_read(MSIX_CAP);
         assert_eq!(cap & 0xff, u32::from(spec::CAP_MSIX), "MSI-X capability id");
         assert_eq!(cap >> 8 & 0xff, chip_caps, "next capability");
-        assert_eq!(cap >> 16 & 0x7ff, id.msix_vectors - 1, "MSI-X table size");
+        assert_eq!(
+            spec::msix::table_size(cap),
+            id.msix_vectors,
+            "MSI-X table size"
+        );
         let table = id.msix_offset as u32;
         assert_eq!(
             rc.cfg_read(MSIX_CAP + spec::msix::TABLE),
@@ -76,7 +86,10 @@ pub fn enumeration<C: Chip>() {
         ptr = rc.cfg_read(ptr as u16) >> 8 & 0xfc;
     }
     assert_eq!(ptr, 0, "the capability list ends");
+    extended_capabilities(rc, id);
+}
 
+fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, id: &Identity) {
     let ext: Vec<_> = spec::ext_caps(|reg| rc.cfg_read(reg)).collect();
     let mut want = Vec::new();
     if id.total_vfs != 0 {
@@ -194,6 +207,7 @@ pub fn unexpected_completions_are_dropped<C: Chip>() {
         tag: 0,
         lower_addr: 0,
         data: vec![0],
+        ..Completion::default()
     };
     assert_eq!(rc.send_tlp(&cpld.encode()), None, "no reply");
     let ids = rc.request(&Request::CfgRd {

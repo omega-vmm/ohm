@@ -235,7 +235,7 @@ fn the_app_sets_each_functions_msix_table_size() {
     let mut rc = vfs(2);
     rc.chip().device.vectors[2] = 1;
     rc.run();
-    let size = |rc: &mut RootComplex<Ep>, f| (read(rc, f, MSIX_CAP) >> 16 & 0x7ff) + 1;
+    let size = |rc: &mut RootComplex<Ep>, f| spec::msix::table_size(read(rc, f, MSIX_CAP));
     assert_eq!(
         size(&mut rc, EP_BDF),
         u32::from(IDENTITY.msix_vectors as u8)

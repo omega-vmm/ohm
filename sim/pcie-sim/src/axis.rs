@@ -40,7 +40,6 @@ pub mod rc_error {
 
 /// `tuser` bits of the CQ interface.
 pub mod cq_user {
-    pub const WIDTH: u32 = 88;
     pub const FIRST_BE: u32 = 0;
     pub const LAST_BE: u32 = 4;
     pub const BYTE_EN: u32 = 8;
@@ -49,7 +48,6 @@ pub mod cq_user {
 
 /// `tuser` bits of the RC interface.
 pub mod rc_user {
-    pub const WIDTH: u32 = 75;
     pub const BYTE_EN: u32 = 0;
     pub const IS_SOP: u32 = 32;
     pub const IS_EOP: u32 = 34;
@@ -58,13 +56,9 @@ pub mod rc_user {
 
 /// `tuser` bits of the RQ interface.
 pub mod rq_user {
-    pub const WIDTH: u32 = 62;
     pub const FIRST_BE: u32 = 0;
     pub const LAST_BE: u32 = 4;
 }
-
-/// The CC interface's `tuser` is 33 bits: discontinue and parity.
-pub const CC_USER_WIDTH: u32 = 33;
 
 /// The beats of a packet, `user` giving each one's `tuser` from its first
 /// DW's index and the number of DWs it carries.

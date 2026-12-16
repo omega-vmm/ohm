@@ -13,6 +13,7 @@ filesets:
       - rtl/virtio_vq.sv
       - rtl/virtio_pci.sv
       - rtl/virtio_net.sv
+      - rtl/virtio_pci.svh: {is_include_file: true}
     file_type: systemVerilogSource
 
 targets:

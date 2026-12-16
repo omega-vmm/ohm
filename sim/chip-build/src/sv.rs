@@ -3,11 +3,12 @@
 use crate::Chip;
 use crate::manifest::Pcie;
 use crate::rdl::Regs;
+use pcie_sim::config::CAPS;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// The configuration DW where the chip's capabilities start.
-const CAPS_DW: u32 = 0x90 / 4;
+const CAPS_DW: u16 = CAPS / 4;
 
 /// `<chip>_pcie_pkg`: the parameters of `chip.toml` the RTL uses, and the
 /// capabilities of each link's registers it serves on `cfg_ext`; a link's

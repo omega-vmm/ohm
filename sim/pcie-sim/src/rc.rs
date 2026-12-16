@@ -6,7 +6,7 @@ use log::{debug, warn};
 use pci_host::{BAR0, Function, MSI_WINDOW, VF_BAR0, Wire, iova};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
-use pcie_link::tlp::{self, Completion, CplStatus, Request};
+use pcie_link::tlp::{self, Completion, CplStatus, DecodeError, Request};
 use pcie_link::{Host, ROOT};
 use std::cell::{RefCell, RefMut};
 use std::fmt;
@@ -21,7 +21,7 @@ pub const EP_BDF: Bdf = Bdf::new(1, 0, 0);
 pub enum RcError {
     Timeout,
     Mismatch(Completion),
-    Malformed(String),
+    Malformed(DecodeError),
 }
 
 impl fmt::Display for RcError {
@@ -482,9 +482,7 @@ impl<C: Chip> Function for Port<C> {
     fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
         let f = self.function;
         if f != 0 && reg == spec::BAR0 {
-            let mask = (0..4)
-                .filter(|b| be & 1 << b != 0)
-                .fold(0, |m, b| m | 0xff << (8 * b));
+            let mask = tlp::byte_mask(be);
             self.bar0 = self.bar0 & !mask | data & mask;
         } else {
             self.rc().cfg_write_of(f, reg, be, data);

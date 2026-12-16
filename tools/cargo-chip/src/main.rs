@@ -5,7 +5,7 @@
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
-use chip_build::{Chip, Kit, Os};
+use chip_build::{Chip, Kit, Os, Tool};
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -255,9 +255,9 @@ fn make(kit: &Kit, targets: &[&str]) -> Result<()> {
     )
 }
 
-/// `PATH`, with the kit's tools first.
+/// `PATH`, with the directories of the kit's Verilator and `FuseSoC` first.
 fn path(kit: &Kit) -> std::ffi::OsString {
-    let dirs = [kit.root.join("build/bin"), kit.root.join(".venv/bin")];
+    let dirs = [Tool::Verilator, Tool::Fusesoc].map(|t| kit.root.join(t.path()).with_file_name(""));
     let rest = std::env::var_os("PATH").unwrap_or_default();
     std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&rest))).unwrap()
 }
@@ -372,7 +372,7 @@ fn lint(kit: &Kit, ctx: &Ctx) -> Result<()> {
     make(kit, &["fetch-cad", "venv"])?;
     let library = ctx.generate(kit)?;
     status(
-        Command::new(kit.root.join(".venv/bin/fusesoc"))
+        Command::new(kit.tool(Tool::Fusesoc)?)
             .arg("--config")
             .arg(kit.root.join("fusesoc.conf"))
             .arg("--cores-root")
@@ -389,13 +389,13 @@ fn synth(kit: &Kit, ctx: &Ctx) -> Result<()> {
     make(kit, &["fetch-cad", "venv"])?;
     let library = ctx.generate(kit)?;
     status(
-        Command::new(kit.root.join(".venv/bin/python"))
+        Command::new(kit.tool(Tool::Python)?)
             .arg(kit.root.join("tools/synth.py"))
             .arg(ctx.chip.core())
             .arg("--library")
             .arg(library)
             .arg("--yosys")
-            .arg(kit.root.join("build/oss-cad-suite/bin/yosys"))
+            .arg(kit.tool(Tool::Yosys)?)
             .arg("--build-root")
             .arg(ctx.out.join("fusesoc/synth"))
             .arg("--out")
@@ -408,16 +408,14 @@ fn synth(kit: &Kit, ctx: &Ctx) -> Result<()> {
 fn docs(kit: &Kit, ctx: &Ctx) -> Result<()> {
     make(kit, &["venv"])?;
     let docs = ctx.out.join("docs");
-    let mut peakrdl = Command::new(kit.root.join(".venv/bin/peakrdl"));
-    peakrdl
-        .arg("html")
-        .arg(ctx.chip.dir.join("regs.rdl"))
-        .arg("-o")
-        .arg(&docs);
-    for dir in kit.ip_dirs()? {
-        peakrdl.arg("-I").arg(dir);
-    }
-    status(&mut peakrdl)?;
+    let rdl = ctx.chip.dir.join("regs.rdl");
+    let args = [
+        "html".as_ref(),
+        rdl.as_os_str(),
+        "-o".as_ref(),
+        docs.as_os_str(),
+    ];
+    status(&mut kit.rdl(Tool::Peakrdl, args)?)?;
     eprintln!("{}", docs.join("index.html").display());
     Ok(())
 }

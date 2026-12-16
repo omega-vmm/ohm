@@ -16,9 +16,7 @@
 //! dropped.
 
 use crate::config::MAX_FNS;
-
-const CPL_SC: u32 = 0b000;
-const CPL_CA: u32 = 0b100;
+use pcie_link::tlp::CplStatus;
 
 #[derive(Clone, Copy, Debug)]
 struct Entry {
@@ -203,9 +201,9 @@ impl Atc {
 
     /// The Translation Completion of the outstanding Translation Request:
     /// its status and its entry, as its two DWs on the link.
-    pub fn complete(&mut self, status: u32, entry: u64, ats_enable: u8) {
+    pub fn complete(&mut self, status: CplStatus, entry: u64, ats_enable: u8) {
         let Some(f) = self.fetch.take() else { return };
-        if status == CPL_SC && !f.stale && bit(ats_enable, f.func) && entry & 3 != 0 {
+        if status == CplStatus::Success && !f.stale && bit(ats_enable, f.func) && entry & 3 != 0 {
             let mask = size_mask(entry >> 12, entry >> 11 & 1 != 0);
             self.entries[self.victim] = Some(Entry {
                 func: f.func,
@@ -220,7 +218,7 @@ impl Atc {
         } else {
             self.untranslated_once = true;
         }
-        if status != CPL_SC && status != CPL_CA {
+        if !matches!(status, CplStatus::Success | CplStatus::CompleterAbort) {
             self.ur |= 1 << f.func;
         }
     }

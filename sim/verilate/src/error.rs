@@ -7,7 +7,7 @@ use std::process::ExitStatus;
 #[derive(Debug)]
 pub enum BuildError {
     NotCargo(&'static str),
-    Missing { tool: PathBuf, setup: &'static str },
+    Missing { tool: PathBuf, setup: String },
     Spawn { command: String, source: io::Error },
     Failed { command: String, status: ExitStatus },
     Io { path: PathBuf, source: io::Error },

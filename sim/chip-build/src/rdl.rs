@@ -1,9 +1,9 @@
 //! `regs.rdl`, elaborated by `rdl.py`.
 
-use crate::{ChipError, Kit};
+use crate::{ChipError, Kit, Tool};
+use pcie_sim::config::CAPS;
 use serde::Deserialize;
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Regs {
@@ -43,11 +43,14 @@ pub(crate) struct Field {
 }
 
 pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<Regs, ChipError> {
-    let mut command = Command::new(kit.tool(".venv/bin/python")?);
-    command.arg(kit.root.join("sim/chip-build/rdl.py")).arg(rdl);
-    for dir in kit.ip_dirs()? {
-        command.arg("-I").arg(dir);
-    }
-    let json = crate::output(&mut command)?;
+    let script = kit.root.join("sim/chip-build/rdl.py");
+    let caps = CAPS.to_string();
+    let args = [
+        script.as_os_str(),
+        rdl.as_os_str(),
+        "--caps".as_ref(),
+        caps.as_ref(),
+    ];
+    let json = crate::output(&mut kit.rdl(Tool::Python, args)?)?;
     serde_json::from_str(&json).map_err(|e| ChipError::new(format!("rdl.py: {e}")))
 }

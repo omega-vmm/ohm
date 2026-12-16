@@ -10,7 +10,7 @@ use pcie_sim::Identity;
 use pcie_sim::axi::{Burst, Master, MasterOut, Response, Slave, SlaveOut};
 use pcie_sim::axis::Axis;
 use pcie_sim::bridge::{Access, Bar, Bus, Device};
-use pcie_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, LinkOut, words};
+use pcie_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, LinkOut};
 use pcie_sim::rtl::{Lanes, lanes};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -19,6 +19,11 @@ verilate::include_model!(pcie_axi_bridge_tb);
 
 /// `BAR0_W` and `BAR2_W` of the bridge as the testbench has it.
 const BAR_W: u32 = 16;
+
+/// A `tuser` wider than 64 bits, as a Verilated model has it.
+const fn words(v: u128) -> [u32; 3] {
+    [v as u32, (v >> 32) as u32, (v >> 64) as u32]
+}
 
 #[derive(Debug)]
 pub struct Rtl<D> {

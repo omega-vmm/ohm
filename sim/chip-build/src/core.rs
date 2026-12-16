@@ -309,7 +309,8 @@ impl Cycle {
             if model.port(&format!("{p}cfg_msix_table_size")).is_some() {
                 writeln!(
                     cycle.sample,
-                    "output.{at}cfg.msix_table_size = self.{p}cfg_msix_table_size;"
+                    "output.{at}cfg.msix_table_size = \
+                     ::pcie_sim::chip::msix_table_sizes(self.{p}cfg_msix_table_size);"
                 )
                 .unwrap();
             }

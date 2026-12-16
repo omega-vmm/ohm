@@ -3,14 +3,12 @@ mod driver;
 #[path = "nvme/virt.rs"]
 mod virt;
 
-use chip_server::backend::BAR0_REGION;
 use chip_server::testing::{PcieLink, TestServer};
 use driver::*;
 use nvme_spec::cns;
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
-use std::os::unix::fs::FileExt;
 
 const NS_BLOCKS: u64 = 2048;
 
@@ -401,32 +399,32 @@ fn shutdown_reports_complete() {
 
 #[test]
 fn over_vfio_user() {
-    let mut s = TestServer::new::<Top>();
-    s.enable();
-    let mem = s.map_memory(HOST, 3 * PAGE);
-    s.enable_msix();
-
-    s.write32(BAR0_REGION, AQA, 0x0003_0003);
-    s.write32(BAR0_REGION, ASQ_LO, HOST as u32);
-    s.write32(BAR0_REGION, ACQ_LO, (HOST + PAGE) as u32);
-    s.write32(BAR0_REGION, CC, CC_EN_MASK);
-    assert_eq!(s.read32(BAR0_REGION, CSTS), CSTS_RDY_MASK);
+    let mut s = TestServer::function::<Top>();
+    enable_master(&mut s);
+    enable_msix(&mut s);
+    s.mem_write(BAR0 + AQA, 0xf, 0x0003_0003);
+    s.mem_write(BAR0 + ASQ_LO, 0xf, iova(HOST) as u32);
+    s.mem_write(BAR0 + ASQ_HI, 0xf, (iova(HOST) >> 32) as u32);
+    s.mem_write(BAR0 + ACQ_LO, 0xf, iova(HOST + PAGE) as u32);
+    s.mem_write(BAR0 + ACQ_HI, 0xf, (iova(HOST + PAGE) >> 32) as u32);
+    s.mem_write(BAR0 + CC, 0xf, CC_EN_MASK);
+    assert_eq!(s.mem_read(BAR0 + CSTS, 0xf), CSTS_RDY_MASK);
     let mut identify = command(IDENTIFY);
     identify[0] |= 0x42 << 16;
-    identify[6] = (HOST + 2 * PAGE) as u32;
+    identify[6] = iova(HOST + 2 * PAGE) as u32;
+    identify[7] = (iova(HOST + 2 * PAGE) >> 32) as u32;
     identify[10] = 1;
     let sqe: Vec<u8> = identify.iter().flat_map(|d| d.to_le_bytes()).collect();
-    mem.write_all_at(&sqe, 0).unwrap();
-    s.write32(BAR0_REGION, DB_SQTDBL, 1);
+    s.ram_write(HOST, &sqe);
+    s.mem_write(BAR0 + DB_SQTDBL, 0xf, 1);
 
     let mut cqe = [0; 16];
-    mem.read_exact_at(&mut cqe, PAGE).unwrap();
+    s.ram_read(HOST + PAGE, &mut cqe);
     assert_eq!(le32(&cqe, 12), 1 << 16 | 0x42, "success, phase 1, CID");
     let mut vid = [0; 2];
-    mem.read_exact_at(&mut vid, 2 * PAGE).unwrap();
+    s.ram_read(HOST + 2 * PAGE, &mut vid);
     assert_eq!(u16::from_le_bytes(vid), IDENTITY.vendor_id);
-
-    assert_eq!(s.finish(), [1, 0, 0, 0], "vector 0, once");
+    assert_eq!(s.take_msis(), [0], "vector 0, once");
 }
 
 #[test]

@@ -15,7 +15,9 @@ mod rust;
 mod sv;
 
 pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
+pub use verilate::Tool;
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,21 +60,28 @@ impl Kit {
         }
     }
 
-    /// A tool the kit sets up, at `path` in it.
-    pub fn tool(&self, path: &str) -> Result<PathBuf, ChipError> {
-        let tool = self.root.join(path);
-        if !tool.exists() {
-            return Err(ChipError::new(format!(
-                "no {}: run `make -C {} fetch-cad venv`",
-                tool.display(),
-                self.root.display()
-            )));
+    /// A tool the kit pins.
+    pub fn tool(&self, tool: Tool) -> Result<PathBuf, ChipError> {
+        Ok(tool.find(&self.root)?)
+    }
+
+    /// `tool` on `SystemRDL`, with `args`, then `-I` and each IP block's
+    /// directory, where `include`s are found.
+    pub fn rdl<I, S>(&self, tool: Tool, args: I) -> Result<Command, ChipError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(self.tool(tool)?);
+        command.args(args);
+        for dir in self.ip_dirs()? {
+            command.arg("-I").arg(dir);
         }
-        Ok(tool)
+        Ok(command)
     }
 
     /// The directory of each IP block, where its RDL is.
-    pub fn ip_dirs(&self) -> Result<Vec<PathBuf>, ChipError> {
+    fn ip_dirs(&self) -> Result<Vec<PathBuf>, ChipError> {
         let ip = self.root.join("ip");
         let mut dirs: Vec<_> = (std::fs::read_dir(&ip).map_err(|e| io(&ip, &e))?)
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -108,15 +117,7 @@ impl Chip {
     }
 
     fn new(name: String, dir: &Path) -> Result<Self, ChipError> {
-        let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
-            && name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-        if !valid {
-            return Err(ChipError::new(format!(
-                "{name}: a chip's name is lower case letters, digits and _, as its top module's is"
-            )));
-        }
+        check_name(&name)?;
         Ok(Self {
             manifest: parse(&dir.join("chip.toml"))?,
             name,
@@ -201,15 +202,11 @@ impl Chip {
         (pcie.check(regs.size)).map_err(|e| {
             ChipError::new(format!("{}: {e}", self.dir.join("chip.toml").display()))
         })?;
-        let mut peakrdl = Command::new(kit.tool(".venv/bin/peakrdl")?);
-        peakrdl
-            .args(["regblock", "--cpuif", "axi4-lite-flat", "-o"])
-            .arg(scratch)
-            .arg(&rdl);
-        for dir in kit.ip_dirs()? {
-            peakrdl.arg("-I").arg(dir);
-        }
-        output(&mut peakrdl)?;
+        let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
+        let args = args
+            .into_iter()
+            .chain([scratch.as_os_str(), rdl.as_os_str()]);
+        output(&mut kit.rdl(Tool::Peakrdl, args)?)?;
         for file in [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")] {
             write(&library.join(&file), &read(&scratch.join(&file))?)?;
         }

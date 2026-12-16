@@ -1,10 +1,10 @@
 //! A chip in a simulated root complex.
 //!
 //! `Endpoint` clocks a `Chip` behind `HardIp`, the `PCIe` hard IP, on its
-//! user interface (`axis`). A chip is RTL with those ports (`impl_chip!`),
-//! or a shell with a `Device` on its AXI ports: `bridge::AxiBridge`, or a
-//! shell of its own. A device is Rust, or an RTL `rtl::Core`, which
-//! `chip-build` builds.
+//! user interface (`axis`). A chip is a shell with a `Device` on its AXI
+//! ports: `bridge::AxiBridge`, `pcie_axi_bridge`, or a shell of its own. A
+//! device is Rust, or an RTL `rtl::Core`, which `chip-build` builds.
+//!
 //! A chip may have several links, each to a hard IP and a root complex of
 //! its own. `RootComplex` drives the endpoint with TLPs and serves each
 //! link's DMA from its `Memory`; `Link` carries the frames of the chip's
@@ -46,4 +46,22 @@ pub struct Identity {
     /// The chip's own capabilities, as DWs of configuration space from
     /// `config::CAPS`, which it serves on `cfg_ext`.
     pub caps: &'static [u32],
+}
+
+impl Identity {
+    /// The Vendor ID and Device ID, as configuration DW `ID` holds them.
+    pub const fn id(&self) -> u32 {
+        (self.device_id as u32) << 16 | self.vendor_id as u32
+    }
+
+    /// The Class Code and Revision ID, as DW `CLASS` holds them.
+    pub const fn class(&self) -> u32 {
+        self.class_code << 8 | self.revision as u32
+    }
+
+    /// The Subsystem Vendor ID and Subsystem ID, as DW `SUBSYSTEM` holds
+    /// them.
+    pub const fn subsystem(&self) -> u32 {
+        (self.subsys_id as u32) << 16 | self.subsys_vendor_id as u32
+    }
 }
