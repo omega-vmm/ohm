@@ -4,12 +4,26 @@
 use crate::Identity;
 use crate::axi::{AxiResult, Beat, Burst, MAX_DWS, Master, MasterOut, Slave, SlaveOut};
 use crate::bridge::{Bar, Bus, Device};
-use crate::chip::{CfgIn, CfgOut, EthIn, EthOut};
+use crate::chip::{CfgIn, CfgOut, EthIn, EthOut, MAX_LINKS};
 use std::collections::VecDeque;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CoreIn {
+    pub links: [CoreLinkIn; MAX_LINKS],
+    pub eth: EthIn,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CoreOut {
+    pub links: [CoreLinkOut; MAX_LINKS],
+    pub busy: bool,
+    pub eth: EthOut,
+}
+
+/// A core's inputs from the shell of a link.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CoreLinkIn {
     pub rst_n: bool,
     pub bar0: MasterOut,
     pub bar2: MasterOut,
@@ -17,11 +31,11 @@ pub struct CoreIn {
     pub fn_active: u8,
     /// Its `cfg_ext_*` requests.
     pub cfg: CfgIn,
-    pub eth: EthIn,
 }
 
+/// A core's outputs to the shell of a link.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct CoreOut {
+pub struct CoreLinkOut {
     pub bar0: SlaveOut,
     pub bar2: SlaveOut,
     pub dma: MasterOut,
@@ -29,13 +43,15 @@ pub struct CoreOut {
     pub irq: Option<(u8, u8)>,
     /// Its `cfg_ext_*` read data and `cfg_msix_table_size`.
     pub cfg: CfgOut,
-    pub busy: bool,
-    pub eth: EthOut,
 }
 
 /// A core's model, as `chip-build` implements it for a Verilated one.
 pub trait Core: std::fmt::Debug + Sized + 'static {
+    /// Link 0's function.
     const IDENTITY: Identity;
+
+    /// The function on each link.
+    const LINKS: &'static [Identity] = &[Self::IDENTITY];
 
     const ETH: bool = false;
 
@@ -150,6 +166,12 @@ pub const fn lanes<L: Lanes>(_port: &L) -> usize {
 #[derive(Debug)]
 pub struct RtlDevice<C> {
     pub core: C,
+    links: [Agents; MAX_LINKS],
+}
+
+/// The AXI agents on a link's ports of the core.
+#[derive(Debug)]
+struct Agents {
     bar0: Master,
     bar2: Master,
     dma: Slave,
@@ -165,23 +187,9 @@ struct Pending {
     result: Option<AxiResult<Vec<u32>>>,
 }
 
-impl<C: Core> RtlDevice<C> {
-    fn reset(&mut self) {
-        let width = self.core.width();
-        (self.bar0, self.bar2, self.dma) = (Master::new(1), Master::new(width), Slave::new(width));
-        self.order.clear();
-    }
-}
-
-impl<C: Core> Device for RtlDevice<C> {
-    const IDENTITY: Identity = C::IDENTITY;
-    const ETH: bool = C::ETH;
-
-    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
-        let core = C::new(trace, plusargs);
-        let width = core.width();
+impl Agents {
+    fn new(width: usize) -> Self {
         Self {
-            core,
             bar0: Master::new(1),
             bar2: Master::new(width),
             dma: Slave::new(width),
@@ -189,15 +197,13 @@ impl<C: Core> Device for RtlDevice<C> {
         }
     }
 
-    fn cycle(&mut self, bus: &mut Bus) {
-        if bus.in_reset() {
-            self.reset();
-        }
+    /// The core's inputs from `bus`, whose BAR0 is `bar0_size` bytes.
+    fn input(&mut self, bus: &mut Bus, bar0_size: u64) -> CoreLinkIn {
         while let Some(a) = bus.access() {
             let (agent, addr) = match a.bar {
                 Bar::Bar0 => (
                     &mut self.bar0,
-                    u64::from(a.func) << C::IDENTITY.bar0_size.trailing_zeros() | a.offset,
+                    u64::from(a.func) << bar0_size.trailing_zeros() | a.offset,
                 ),
                 Bar::Bar2 => (&mut self.bar2, a.offset),
             };
@@ -224,16 +230,18 @@ impl<C: Core> Device for RtlDevice<C> {
             (cfg.ext_function_number, cfg.ext_register_number) = (c.func, c.reg);
             (cfg.ext_write_data, cfg.ext_write_byte_enable) = c.write.unwrap_or_default();
         }
-        let input = CoreIn {
+        CoreLinkIn {
             rst_n: !bus.in_reset(),
             bar0: self.bar0.drive(),
             bar2: self.bar2.drive(),
             dma: self.dma.drive(),
             fn_active: bus.fn_active(),
             cfg,
-            eth: bus.eth_in,
-        };
-        let out = self.core.cycle(&input);
+        }
+    }
+
+    /// Gives `bus` the core's outputs `out`, given its inputs `input`.
+    fn output(&mut self, bus: &mut Bus, input: &CoreLinkIn, out: &CoreLinkOut) {
         self.bar0.take(&input.bar0, &out.bar0);
         self.bar2.take(&input.bar2, &out.bar2);
         self.dma.take(&out.dma, &input.dma);
@@ -262,8 +270,46 @@ impl<C: Core> Device for RtlDevice<C> {
         for (f, size) in bus.msix_table_size.iter_mut().enumerate() {
             *size = (out.cfg.msix_table_size >> (6 * f) & 0x3f) as u8;
         }
-        bus.busy = out.busy || !self.order.is_empty() || self.dma.busy();
-        bus.eth_out = out.eth;
+    }
+
+    fn busy(&self) -> bool {
+        !self.order.is_empty() || self.dma.busy()
+    }
+}
+
+impl<C: Core> Device for RtlDevice<C> {
+    const IDENTITY: Identity = C::IDENTITY;
+    const LINKS: &'static [Identity] = C::LINKS;
+    const ETH: bool = C::ETH;
+
+    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
+        let core = C::new(trace, plusargs);
+        let width = core.width();
+        Self {
+            core,
+            links: std::array::from_fn(|_| Agents::new(width)),
+        }
+    }
+
+    fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut {
+        let width = self.core.width();
+        let mut input = CoreIn {
+            eth,
+            ..CoreIn::default()
+        };
+        for (i, bus) in links.iter_mut().enumerate() {
+            if bus.in_reset() {
+                self.links[i] = Agents::new(width);
+            }
+            input.links[i] = self.links[i].input(bus, C::LINKS[i].bar0_size);
+        }
+        let out = self.core.cycle(&input);
+        for (i, bus) in links.iter_mut().enumerate() {
+            let agents = &mut self.links[i];
+            agents.output(bus, &input.links[i], &out.links[i]);
+            bus.busy = out.busy || agents.busy();
+        }
+        out.eth
     }
 
     fn flush_trace(&mut self) {

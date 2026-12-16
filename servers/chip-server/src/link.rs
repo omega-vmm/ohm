@@ -74,7 +74,7 @@ impl<C: Chip> Server<C> {
                 Some(e)
             };
             match event {
-                Some(Event::Message(Message::Tlp(tlp))) => self.ep.send(tlp),
+                Some(Event::Message(Message::Tlp(tlp))) => self.ep.send(0, tlp),
                 Some(Event::Message(Message::Reset)) => {
                     info!("reset");
                     self.ep.reset();
@@ -91,7 +91,7 @@ impl<C: Chip> Server<C> {
     }
 
     fn cycle(&mut self) -> io::Result<()> {
-        if let Some(tlp) = self.ep.cycle(false) {
+        if let [Some(tlp), ..] = self.ep.cycle(false) {
             Message::Tlp(tlp).write(&mut self.link)?;
         }
         let frames = self.ep.eth.take();

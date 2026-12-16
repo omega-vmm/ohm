@@ -39,9 +39,12 @@ fn sizes(rc: &mut RootComplex<Ep>, mps: u32, mrrs: u32) {
 
 /// The length and tag of each request the device sent of type `fmt`.
 fn sent(rc: &mut RootComplex<Ep>, fmt: u32) -> Vec<(u32, u8)> {
-    (rc.requests.drain(..).filter(|h| h[0] >> 29 & 0b110 == fmt))
-        .map(|h| (h[0] & 0x3ff, (h[1] >> 8) as u8))
-        .collect()
+    (rc.upstream()
+        .requests
+        .drain(..)
+        .filter(|h| h[0] >> 29 & 0b110 == fmt))
+    .map(|h| (h[0] & 0x3ff, (h[1] >> 8) as u8))
+    .collect()
 }
 
 fn lengths(rc: &mut RootComplex<Ep>, fmt: u32) -> Vec<u32> {
@@ -146,7 +149,7 @@ fn reads_end_at_the_max_read_request_size() {
 fn writes_go_around_the_bytes_they_leave_out() {
     let mut rc = master();
     let mut b = vec![0xff; 16];
-    rc.memory.write(HOST, &b).unwrap();
+    rc.upstream().memory.write(HOST, &b).unwrap();
     dma(
         &mut rc,
         [Dma::Write {
@@ -156,7 +159,7 @@ fn writes_go_around_the_bytes_they_leave_out() {
         }],
     );
     assert_eq!(lengths(&mut rc, MWR), [1, 2], "byte 2 of DW 0 left out");
-    rc.memory.read(HOST, &mut b).unwrap();
+    rc.upstream().memory.read(HOST, &mut b).unwrap();
     assert_eq!(
         b,
         [

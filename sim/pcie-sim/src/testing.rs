@@ -4,9 +4,9 @@
 use crate::Identity;
 use crate::axi::{AxiError, Burst, Op};
 use crate::bridge::{Access, Bar, Bus, Device};
-use crate::chip::Chip;
+use crate::chip::{Chip, EthIn, EthOut};
 use crate::config::{CAPS, MAX_FNS};
-use crate::rc::RootComplex;
+use crate::rc::{Port, RootComplex};
 use pci_host::{HOST, HOST_SIZE, IOVA};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -23,16 +23,25 @@ pub fn endpoint<C: Chip>() -> RootComplex<C> {
 pub fn master<C: Chip>() -> RootComplex<C> {
     let mut rc = endpoint();
     pci_host::enable_master(&mut rc);
-    rc.memory.map_ram(HOST, HOST_SIZE);
+    rc.upstream().memory.map_ram(HOST, HOST_SIZE);
     rc
 }
 
-/// Chip `C` out of reset, as `Function` has it: it reaches the host's RAM
-/// at `IOVA`.
+/// Chip `C` out of reset, as `Function` has it: on each link, it reaches
+/// the RAM of the link's host at `IOVA`.
 pub fn function<C: Chip>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None, &[]));
-    rc.memory.map_ram(IOVA, HOST_SIZE);
+    for link in 0..C::LINKS.len() {
+        rc.select(link);
+        rc.upstream().memory.map_ram(IOVA, HOST_SIZE);
+    }
+    rc.select(0);
     rc
+}
+
+/// `function`, a port on each link.
+pub fn ports<C: Chip>() -> Vec<Port<C>> {
+    Port::all(function())
 }
 
 /// The device the bridges' tests drive: BAR0 and BAR2 as memories, and the
@@ -195,7 +204,8 @@ impl Device for App {
         }
     }
 
-    fn cycle(&mut self, bus: &mut Bus) {
+    fn cycle(&mut self, links: &mut [Bus], _eth: EthIn) -> EthOut {
+        let bus = &mut links[0];
         if bus.in_reset() {
             self.pending.clear();
         }
@@ -259,5 +269,6 @@ impl Device for App {
         self.active = bus.fn_active();
         bus.msix_table_size = self.vectors;
         bus.busy = !self.pending.is_empty() || self.in_flight > 0 || !self.msix.is_empty();
+        EthOut::default()
     }
 }

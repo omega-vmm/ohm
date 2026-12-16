@@ -10,7 +10,7 @@ use pcie_sim::Identity;
 use pcie_sim::axi::{Burst, Master, MasterOut, Response, Slave, SlaveOut};
 use pcie_sim::axis::Axis;
 use pcie_sim::bridge::{Access, Bar, Bus, Device};
-use pcie_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, words};
+use pcie_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, LinkOut, words};
 use pcie_sim::rtl::{Lanes, lanes};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -156,6 +156,7 @@ impl<D: Device> Chip for Rtl<D> {
     const ETH: bool = D::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
+        const { assert!(D::LINKS.len() == 1, "the bridge has one link") };
         let model = PcieAxiBridgeTb::new(trace, plusargs);
         let width = lanes(&model.m_axi_wdata);
         Self {
@@ -170,16 +171,18 @@ impl<D: Device> Chip for Rtl<D> {
     }
 
     fn cycle(&mut self, input: &ChipIn) -> ChipOut {
-        if !input.rst_n {
+        let link = &input.links[0];
+        if !link.rst_n {
             self.reset();
         }
         self.bus.set_state(
-            input.rst_n,
-            if input.rst_n { self.model.fn_active } else { 0 },
+            link.rst_n,
+            if link.rst_n { self.model.fn_active } else { 0 },
         );
-        self.bus.eth_in = input.eth;
-        self.bus.config_in(&input.cfg);
-        self.device.cycle(&mut self.bus);
+        self.bus.config_in(&link.cfg);
+        let eth = self
+            .device
+            .cycle(std::slice::from_mut(&mut self.bus), input.eth);
         while let Some(result) = self.bus.take_result() {
             let Some((bar, id, write)) = self.order.pop_front() else {
                 break;
@@ -196,25 +199,25 @@ impl<D: Device> Chip for Rtl<D> {
         }
 
         let m = &mut self.model;
-        m.rst_n = input.rst_n;
-        m.m_axis_cq_tvalid = input.cq.tvalid;
-        m.m_axis_cq_tdata = input.cq.tdata;
-        m.m_axis_cq_tkeep = input.cq.tkeep;
-        m.m_axis_cq_tlast = input.cq.tlast;
-        m.m_axis_cq_tuser = words(input.cq.tuser);
-        m.s_axis_cc_tready = input.cc_tready;
-        m.s_axis_rq_tready = input.rq_tready;
-        m.m_axis_rc_tvalid = input.rc.tvalid;
-        m.m_axis_rc_tdata = input.rc.tdata;
-        m.m_axis_rc_tkeep = input.rc.tkeep;
-        m.m_axis_rc_tlast = input.rc.tlast;
-        m.m_axis_rc_tuser = words(input.rc.tuser);
-        m.cfg_function_status = input.cfg.function_status;
-        m.cfg_vf_enable = input.cfg.vf_enable;
-        m.cfg_flr_in_process = input.cfg.flr_in_process;
-        m.cfg_ats_control_enable = input.cfg.ats_control_enable;
-        m.cfg_max_payload = input.cfg.max_payload;
-        m.cfg_max_read_req = input.cfg.max_read_req;
+        m.rst_n = link.rst_n;
+        m.m_axis_cq_tvalid = link.cq.tvalid;
+        m.m_axis_cq_tdata = link.cq.tdata;
+        m.m_axis_cq_tkeep = link.cq.tkeep;
+        m.m_axis_cq_tlast = link.cq.tlast;
+        m.m_axis_cq_tuser = words(link.cq.tuser);
+        m.s_axis_cc_tready = link.cc_tready;
+        m.s_axis_rq_tready = link.rq_tready;
+        m.m_axis_rc_tvalid = link.rc.tvalid;
+        m.m_axis_rc_tdata = link.rc.tdata;
+        m.m_axis_rc_tkeep = link.rc.tkeep;
+        m.m_axis_rc_tlast = link.rc.tlast;
+        m.m_axis_rc_tuser = words(link.rc.tuser);
+        m.cfg_function_status = link.cfg.function_status;
+        m.cfg_vf_enable = link.cfg.vf_enable;
+        m.cfg_flr_in_process = link.cfg.flr_in_process;
+        m.cfg_ats_control_enable = link.cfg.ats_control_enable;
+        m.cfg_max_payload = link.cfg.max_payload;
+        m.cfg_max_read_req = link.cfg.max_read_req;
         let (s0, s2, d) = self.drive();
         self.model.eval();
         self.take(&s0, &s2, &d);
@@ -224,7 +227,7 @@ impl<D: Device> Chip for Rtl<D> {
         }
 
         let m = &self.model;
-        let mut out = ChipOut {
+        let mut out = LinkOut {
             cq_tready: m.m_axis_cq_tready,
             cc: Axis {
                 tvalid: m.s_axis_cc_tvalid,
@@ -248,16 +251,18 @@ impl<D: Device> Chip for Rtl<D> {
                 interrupt_msix_data: m.cfg_interrupt_msix_data,
                 ..CfgOut::default()
             },
-            clkreq: m.busy
-                || self.bus.pending()
-                || self.bar0.busy()
-                || self.bar2.busy()
-                || self.dma.busy(),
-            eth: self.bus.eth_out,
         };
         self.bus.config_out(&mut out.cfg);
+        let clkreq =
+            m.busy || self.bus.pending() || self.bar0.busy() || self.bar2.busy() || self.dma.busy();
         self.model.tick();
-        out
+        let mut chip = ChipOut {
+            clkreq,
+            eth,
+            ..ChipOut::default()
+        };
+        chip.links[0] = out;
+        chip
     }
 
     fn flush_trace(&mut self) {

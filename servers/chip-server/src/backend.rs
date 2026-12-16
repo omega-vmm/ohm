@@ -235,12 +235,15 @@ impl<C: Chip> ServerBackend for Backend<C> {
         debug!("dma_map {flags:?} iova {address:#x} size {size:#x} offset {offset:#x}");
         let fd = fd.ok_or_else(|| io::Error::other("DMA without a file descriptor"))?;
         let writable = flags.contains(DmaMapFlags::WRITE);
-        self.rc.memory.map_file(address, size, fd, offset, writable)
+        self.rc
+            .upstream()
+            .memory
+            .map_file(address, size, fd, offset, writable)
     }
 
     fn dma_unmap(&mut self, flags: DmaUnmapFlags, address: u64, size: u64) -> io::Result<()> {
         debug!("dma_unmap {flags:?} iova {address:#x} size {size:#x}");
-        self.rc.memory.unmap(address, size);
+        self.rc.upstream().memory.unmap(address, size);
         Ok(())
     }
 

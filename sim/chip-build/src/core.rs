@@ -19,10 +19,10 @@ struct Bus {
 
 const fn bus(group: &str) -> Option<Bus> {
     let (prefix, path) = match group.as_bytes() {
-        b"PCIE_BAR0" => ("s_axil_", "bar0."),
-        b"PCIE_BAR2" => ("s_axi_", "bar2."),
-        b"PCIE_DMA" => ("m_axi_", "dma."),
-        b"PCIE_CFG_EXT" => ("cfg_ext_", "cfg.ext_"),
+        b"PCIE_BAR0" => ("s_axil_", "links[0].bar0."),
+        b"PCIE_BAR2" => ("s_axi_", "links[0].bar2."),
+        b"PCIE_DMA" => ("m_axi_", "links[0].dma."),
+        b"PCIE_CFG_EXT" => ("cfg_ext_", "links[0].cfg.ext_"),
         b"PCIE_ETH" => ("eth_", "eth."),
         _ => return None,
     };
@@ -169,27 +169,27 @@ impl Cycle {
 
     fn new(model: &Model, groups: &BTreeMap<String, Vec<String>>, present: &[&str]) -> Self {
         let mut cycle = Self {
-            drive: "self.rst_n = input.rst_n;\n".into(),
+            drive: "self.rst_n = input.links[0].rst_n;\n".into(),
             ..Self::default()
         };
         for &name in present {
             let Some(bus) = bus(name) else {
                 debug_assert_eq!(name, "PCIE_MSIX");
-                cycle.fields += "irq: self.irq_valid.then_some((self.irq_fn, self.irq_vector)),\n";
+                cycle.sample += "output.links[0].irq = self.irq_valid.then_some((self.irq_fn, self.irq_vector));\n";
                 continue;
             };
             for port in groups[name].iter().filter_map(|p| model.port(p)) {
                 cycle.connect(&bus, port);
             }
             if name == "PCIE_BAR0" {
-                cycle.sample += "output.bar0.rlast = true;\n";
+                cycle.sample += "output.links[0].bar0.rlast = true;\n";
             }
         }
         if model.port("fn_active").is_some() {
-            cycle.drive += "self.fn_active = input.fn_active;\n";
+            cycle.drive += "self.fn_active = input.links[0].fn_active;\n";
         }
         if model.port("cfg_msix_table_size").is_some() {
-            cycle.sample += "output.cfg.msix_table_size = self.cfg_msix_table_size;\n";
+            cycle.sample += "output.links[0].cfg.msix_table_size = self.cfg_msix_table_size;\n";
         }
         if model.port("busy").is_some() {
             cycle.fields += "busy: self.busy,\n";

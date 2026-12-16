@@ -179,16 +179,24 @@ impl Host {
 
     pub(crate) fn dw(&mut self, addr: u64) -> u32 {
         let mut b = [0; 4];
-        self.rc.memory.read(addr, &mut b).unwrap();
+        self.rc.upstream().memory.read(addr, &mut b).unwrap();
         u32::from_le_bytes(b)
     }
 
     pub(crate) fn set_dw(&mut self, addr: u64, value: u32) {
-        self.rc.memory.write(addr, &value.to_le_bytes()).unwrap();
+        self.rc
+            .upstream()
+            .memory
+            .write(addr, &value.to_le_bytes())
+            .unwrap();
     }
 
     pub(crate) fn set_qw(&mut self, addr: u64, value: u64) {
-        self.rc.memory.write(addr, &value.to_le_bytes()).unwrap();
+        self.rc
+            .upstream()
+            .memory
+            .write(addr, &value.to_le_bytes())
+            .unwrap();
     }
 
     pub(crate) fn queue(&mut self, entries: u16) -> Queue {
@@ -340,7 +348,11 @@ impl Host {
     pub(crate) fn fill(&mut self, buf: &Buffer, data: &[u8]) {
         let mut at = 0;
         for (addr, n) in buf.pieces() {
-            self.rc.memory.write(addr, &data[at..at + n]).unwrap();
+            self.rc
+                .upstream()
+                .memory
+                .write(addr, &data[at..at + n])
+                .unwrap();
             at += n;
         }
     }
@@ -349,7 +361,11 @@ impl Host {
         let mut data = vec![0; buf.len];
         let mut at = 0;
         for (addr, n) in buf.pieces() {
-            self.rc.memory.read(addr, &mut data[at..at + n]).unwrap();
+            self.rc
+                .upstream()
+                .memory
+                .read(addr, &mut data[at..at + n])
+                .unwrap();
             at += n;
         }
         data

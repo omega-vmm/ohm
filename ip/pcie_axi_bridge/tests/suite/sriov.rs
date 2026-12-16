@@ -162,7 +162,7 @@ fn each_vf_decodes_its_slice_of_the_vf_bar() {
 fn a_vf_masters_dma_as_itself() {
     let mut rc = vfs(2);
     rc.chip().device.func = 2;
-    rc.memory.write(HOST, &[1, 2, 3, 4]).unwrap();
+    rc.upstream().memory.write(HOST, &[1, 2, 3, 4]).unwrap();
     rc.chip()
         .device
         .dma

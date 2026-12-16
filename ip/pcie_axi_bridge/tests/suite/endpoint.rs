@@ -503,7 +503,7 @@ const NO_MSIS: [u32; 0] = [];
 /// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`.
 fn master() -> RootComplex<Ep> {
     let mut rc = pcie_sim::testing::master();
-    rc.memory.map_ram(HIGH, 0x1000);
+    rc.upstream().memory.map_ram(HIGH, 0x1000);
     rc
 }
 
@@ -515,7 +515,7 @@ fn pattern(seed: u32, n: usize) -> Vec<u32> {
 
 fn host_dws(rc: &mut RootComplex<Ep>, addr: u64, n: usize) -> Vec<u32> {
     let mut b = vec![0; 4 * n];
-    rc.memory.read(addr, &mut b).unwrap();
+    rc.upstream().memory.read(addr, &mut b).unwrap();
     b.chunks(4)
         .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
         .collect()
@@ -523,7 +523,7 @@ fn host_dws(rc: &mut RootComplex<Ep>, addr: u64, n: usize) -> Vec<u32> {
 
 fn set_host_dws(rc: &mut RootComplex<Ep>, addr: u64, dws: &[u32]) {
     let b: Vec<u8> = dws.iter().flat_map(|d| d.to_le_bytes()).collect();
-    rc.memory.write(addr, &b).unwrap();
+    rc.upstream().memory.write(addr, &b).unwrap();
 }
 
 fn dma(rc: &mut RootComplex<Ep>, requests: impl IntoIterator<Item = Dma>) {

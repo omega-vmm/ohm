@@ -56,7 +56,7 @@ fn read(rc: &mut RootComplex<Ep>, addr: u64, len: usize) -> Option<Vec<u32>> {
 
 fn host(rc: &mut RootComplex<Ep>, addr: u64) -> u32 {
     let mut b = [0; 4];
-    rc.memory.read(addr, &mut b).unwrap();
+    rc.upstream().memory.read(addr, &mut b).unwrap();
     u32::from_le_bytes(b)
 }
 
@@ -83,35 +83,48 @@ fn assert_covers(access: (Bdf, u64, usize, bool), addr: u64, len: usize) {
 #[test]
 fn requests_use_the_translation_they_cached() {
     let mut rc = ats();
-    rc.ta.map(EP_BDF, HIGH, rw(HOST + 0x2000, 0x1000));
+    rc.upstream()
+        .ta
+        .map(EP_BDF, HIGH, rw(HOST + 0x2000, 0x1000));
     write(&mut rc, HIGH + 0x10, &[0x1111, 0x2222]);
     assert_eq!(host(&mut rc, HOST + 0x2014), 0x2222);
     assert_eq!(read(&mut rc, HIGH + 0x10, 2), Some(vec![0x1111, 0x2222]));
-    assert_eq!(rc.ta.requests, [(EP_BDF, HIGH, true)], "one miss");
-    assert_eq!(rc.ta.accesses.len(), 2);
-    assert_eq!(rc.ta.accesses[0], (EP_BDF, HOST + 0x2010, 8, true));
-    assert_covers(rc.ta.accesses[1], HOST + 0x2010, 8);
+    assert_eq!(
+        rc.upstream().ta.requests,
+        [(EP_BDF, HIGH, true)],
+        "one miss"
+    );
+    assert_eq!(rc.upstream().ta.accesses.len(), 2);
+    assert_eq!(
+        rc.upstream().ta.accesses[0],
+        (EP_BDF, HOST + 0x2010, 8, true)
+    );
+    assert_covers(rc.upstream().ta.accesses[1], HOST + 0x2010, 8);
 }
 
 #[test]
 fn without_ats_enable_requests_go_untranslated() {
     let mut rc = ats();
     enable(&mut rc, 0, false);
-    rc.ta.map(EP_BDF, HOST, rw(HOST + 0x2000, 0x1000));
+    rc.upstream()
+        .ta
+        .map(EP_BDF, HOST, rw(HOST + 0x2000, 0x1000));
     write(&mut rc, HOST + 0x10, &[7]);
     assert_eq!(host(&mut rc, HOST + 0x10), 7);
-    assert!(rc.ta.requests.is_empty() && rc.ta.accesses.is_empty());
+    assert!(rc.upstream().ta.requests.is_empty() && rc.upstream().ta.accesses.is_empty());
 }
 
 #[test]
 fn a_large_translation_covers_each_of_its_pages() {
     let mut rc = ats();
-    rc.ta.map(EP_BDF, LOW, rw(HOST + 0x20_0000, 0x20_0000));
+    rc.upstream()
+        .ta
+        .map(EP_BDF, LOW, rw(HOST + 0x20_0000, 0x20_0000));
     write(&mut rc, LOW + 0x1000, &[1]);
     write(&mut rc, LOW + 0x1f_f000, &[2]);
     assert_eq!(host(&mut rc, HOST + 0x20_1000), 1);
     assert_eq!(host(&mut rc, HOST + 0x3f_f000), 2);
-    assert_eq!(rc.ta.requests, [(EP_BDF, LOW + 0x1000, true)]);
+    assert_eq!(rc.upstream().ta.requests, [(EP_BDF, LOW + 0x1000, true)]);
 }
 
 #[test]
@@ -121,73 +134,85 @@ fn requests_a_translation_does_not_allow_go_untranslated() {
         write: false,
         ..rw(HOST + 0x2000, 0x1000)
     };
-    rc.ta.map(EP_BDF, LOW, read_only);
+    rc.upstream().ta.map(EP_BDF, LOW, read_only);
     write(&mut rc, LOW, &[3]);
     assert_eq!(host(&mut rc, HOST + 0x2000), 0, "not written");
     assert_eq!(read(&mut rc, LOW, 1), Some(vec![0]), "but readable");
-    assert_eq!(rc.ta.requests.len(), 1);
+    assert_eq!(rc.upstream().ta.requests.len(), 1);
 
     let untranslated_only = Translation {
         untranslated_only: true,
         ..rw(HOST + 0x2000, 0x1000)
     };
-    rc.ta.map(EP_BDF, HOST + 0x3000, untranslated_only);
+    rc.upstream()
+        .ta
+        .map(EP_BDF, HOST + 0x3000, untranslated_only);
     write(&mut rc, HOST + 0x3000, &[4]);
     write(&mut rc, HOST + 0x3004, &[5]);
     assert_eq!(host(&mut rc, HOST + 0x3004), 5);
-    assert_eq!(rc.ta.requests.len(), 2, "the translation is cached");
+    assert_eq!(
+        rc.upstream().ta.requests.len(),
+        2,
+        "the translation is cached"
+    );
 
     assert_eq!(read(&mut rc, HIGH, 1), None, "no translation");
     assert_eq!(read(&mut rc, HIGH, 1), None);
-    assert_eq!(rc.ta.requests.len(), 4, "none is cached");
-    assert_eq!(rc.ta.accesses.len(), 1);
-    assert_covers(rc.ta.accesses[0], HOST + 0x2000, 4);
+    assert_eq!(rc.upstream().ta.requests.len(), 4, "none is cached");
+    assert_eq!(rc.upstream().ta.accesses.len(), 1);
+    assert_covers(rc.upstream().ta.accesses[0], HOST + 0x2000, 4);
 }
 
 #[test]
 fn an_unsupported_translation_turns_the_cache_off_until_ats_is_enabled_again() {
     let mut rc = ats();
-    rc.ta.unsupported = true;
+    rc.upstream().ta.unsupported = true;
     write(&mut rc, HOST, &[1]);
     write(&mut rc, HOST + 0x4000, &[2]);
-    assert_eq!(rc.ta.requests.len(), 1);
+    assert_eq!(rc.upstream().ta.requests.len(), 1);
     assert_eq!(host(&mut rc, HOST + 0x4000), 2, "untranslated");
-    rc.ta.unsupported = false;
+    rc.upstream().ta.unsupported = false;
     write(&mut rc, HOST, &[3]);
-    assert_eq!(rc.ta.requests.len(), 1, "still off");
+    assert_eq!(rc.upstream().ta.requests.len(), 1, "still off");
     enable(&mut rc, 0, false);
     enable(&mut rc, 0, true);
     write(&mut rc, HOST, &[4]);
-    assert_eq!(rc.ta.requests.len(), 2);
+    assert_eq!(rc.upstream().ta.requests.len(), 2);
 }
 
 #[test]
 fn an_invalidation_drops_the_translations_it_overlaps() {
     let mut rc = ats();
-    rc.ta.map(EP_BDF, LOW, rw(HOST + 0x2000, 0x1000));
-    rc.ta.map(EP_BDF, LOW + 0x1000, rw(HOST + 0x3000, 0x1000));
+    rc.upstream().ta.map(EP_BDF, LOW, rw(HOST + 0x2000, 0x1000));
+    rc.upstream()
+        .ta
+        .map(EP_BDF, LOW + 0x1000, rw(HOST + 0x3000, 0x1000));
     write(&mut rc, LOW, &[1]);
     write(&mut rc, LOW + 0x1000, &[2]);
-    assert_eq!(rc.ta.requests.len(), 2);
+    assert_eq!(rc.upstream().ta.requests.len(), 2);
 
-    rc.ta.unmap(EP_BDF, LOW);
-    rc.ta.map(EP_BDF, LOW, rw(HOST + 0x5000, 0x1000));
+    rc.upstream().ta.unmap(EP_BDF, LOW);
+    rc.upstream().ta.map(EP_BDF, LOW, rw(HOST + 0x5000, 0x1000));
     invalidate(&mut rc, EP_BDF, 3, LOW, 0x1000);
-    assert_eq!(rc.ta.completions, [(EP_BDF, 1 << 3)]);
+    assert_eq!(rc.upstream().ta.completions, [(EP_BDF, 1 << 3)]);
     write(&mut rc, LOW, &[3]);
     write(&mut rc, LOW + 0x1000, &[4]);
-    assert_eq!(rc.ta.requests.len(), 3, "only the first page again");
+    assert_eq!(
+        rc.upstream().ta.requests.len(),
+        3,
+        "only the first page again"
+    );
     assert_eq!(host(&mut rc, HOST + 0x5000), 3);
     assert_eq!(host(&mut rc, HOST + 0x3000), 4);
 
     invalidate(&mut rc, EP_BDF, 31, LOW + 0x20_0000, 0x20_0000);
     write(&mut rc, LOW, &[5]);
-    assert_eq!(rc.ta.requests.len(), 3, "elsewhere");
+    assert_eq!(rc.upstream().ta.requests.len(), 3, "elsewhere");
     invalidate(&mut rc, EP_BDF, 0, 0, 1 << 40);
     write(&mut rc, LOW + 0x1000, &[6]);
-    assert_eq!(rc.ta.requests.len(), 4, "everywhere");
+    assert_eq!(rc.upstream().ta.requests.len(), 4, "everywhere");
     let completions = [(EP_BDF, 1 << 3), (EP_BDF, 1 << 31), (EP_BDF, 1)];
-    assert_eq!(rc.ta.completions, completions);
+    assert_eq!(rc.upstream().ta.completions, completions);
 }
 
 #[test]
@@ -196,7 +221,7 @@ fn invalidations_complete_whether_or_not_ats_or_bus_mastering_is_on() {
     enable(&mut rc, 0, false);
     rc.cfg_write_of(0, spec::COMMAND, 0xf, spec::CMD_MEM);
     invalidate(&mut rc, EP_BDF, 9, LOW, 0x1000);
-    assert_eq!(rc.ta.completions, [(EP_BDF, 1 << 9)]);
+    assert_eq!(rc.upstream().ta.completions, [(EP_BDF, 1 << 9)]);
 }
 
 #[test]
@@ -205,41 +230,41 @@ fn each_function_caches_its_own_translations() {
     rc.cfg_write_of(2, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
     enable(&mut rc, 2, true);
     rc.chip().device.func = 2;
-    rc.ta.map(vf(2), LOW, rw(HOST + 0x6000, 0x1000));
+    rc.upstream().ta.map(vf(2), LOW, rw(HOST + 0x6000, 0x1000));
     write(&mut rc, LOW, &[1]);
     assert_eq!(host(&mut rc, HOST + 0x6000), 1);
-    assert_eq!(rc.ta.requests, [(vf(2), LOW, true)]);
+    assert_eq!(rc.upstream().ta.requests, [(vf(2), LOW, true)]);
 
     invalidate(&mut rc, EP_BDF, 1, LOW, 0x1000);
     invalidate(&mut rc, vf(1), 2, LOW, 0x1000);
     write(&mut rc, LOW, &[2]);
-    assert_eq!(rc.ta.requests.len(), 1, "another function's");
+    assert_eq!(rc.upstream().ta.requests.len(), 1, "another function's");
     invalidate(&mut rc, vf(2), 3, LOW, 0x1000);
     write(&mut rc, LOW, &[3]);
-    assert_eq!(rc.ta.requests.len(), 2);
+    assert_eq!(rc.upstream().ta.requests.len(), 2);
     let completions = [(EP_BDF, 1 << 1), (vf(1), 1 << 2), (vf(2), 1 << 3)];
-    assert_eq!(rc.ta.completions, completions);
+    assert_eq!(rc.upstream().ta.completions, completions);
 
     rc.cfg_write_of(2, spec::pcie::DEVCTL + PCIE_CAP, 0xf, 1 << 15);
     rc.cfg_write_of(2, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
     write(&mut rc, LOW, &[4]);
-    assert_eq!(rc.ta.requests.len(), 2, "FLR turns ATS off");
+    assert_eq!(rc.upstream().ta.requests.len(), 2, "FLR turns ATS off");
 }
 
 #[test]
 fn a_translation_an_invalidation_overtakes_goes_unused() {
     let mut rc = ats();
-    rc.ta.map(EP_BDF, LOW, rw(HOST + 0x2000, 0x1000));
+    rc.upstream().ta.map(EP_BDF, LOW, rw(HOST + 0x2000, 0x1000));
     rc.chip().device.dma.push_back(Dma::Write {
         addr: LOW,
         data: vec![1],
         be: [0xf; 2],
     });
     invalidate(&mut rc, EP_BDF, 4, LOW, 0x1000);
-    assert_eq!(rc.ta.requests.len(), 1);
-    assert_eq!(rc.ta.completions, [(EP_BDF, 1 << 4)]);
+    assert_eq!(rc.upstream().ta.requests.len(), 1);
+    assert_eq!(rc.upstream().ta.completions, [(EP_BDF, 1 << 4)]);
     assert_eq!(host(&mut rc, HOST + 0x2000), 0, "sent untranslated");
     write(&mut rc, LOW, &[2]);
-    assert_eq!(rc.ta.requests.len(), 2, "not cached");
+    assert_eq!(rc.upstream().ta.requests.len(), 2, "not cached");
     assert_eq!(host(&mut rc, HOST + 0x2000), 2);
 }

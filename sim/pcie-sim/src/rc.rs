@@ -8,7 +8,9 @@ use pci_spec::Bdf;
 use pcie_link::ats::Translation;
 use pcie_link::tlp::{self, Completion, CplStatus, Request};
 use pcie_link::{Host, ROOT};
+use std::cell::{RefCell, RefMut};
 use std::fmt;
+use std::rc::Rc;
 
 const CPL_TIMEOUT: u64 = 1000;
 const CLKREQ_LIMIT: u64 = 1 << 26;
@@ -34,12 +36,21 @@ impl fmt::Display for RcError {
 
 impl std::error::Error for RcError {}
 
+/// The root complex above each of a chip's links. Requests go on the
+/// selected link, link 0 unless `select` picks another.
 #[derive(Debug)]
 pub struct RootComplex<C> {
     ep: Endpoint<C>,
     next_tag: u8,
     cycle: u64,
     stall: fn(u64) -> bool,
+    link: usize,
+    upstream: Vec<Upstream>,
+}
+
+/// What a link's requests reach.
+#[derive(Debug, Default)]
+pub struct Upstream {
     pub memory: Memory,
     msis: Vec<u32>,
     pub ta: TranslationAgent,
@@ -92,11 +103,18 @@ impl<C: Chip> RootComplex<C> {
             next_tag: 0,
             cycle: 4,
             stall: |_| false,
-            memory: Memory::default(),
-            msis: Vec::new(),
-            ta: TranslationAgent::default(),
-            requests: Vec::new(),
+            link: 0,
+            upstream: C::LINKS.iter().map(|_| Upstream::default()).collect(),
         }
+    }
+
+    pub const fn select(&mut self, link: usize) {
+        self.link = link;
+    }
+
+    /// The selected link's.
+    pub fn upstream(&mut self) -> &mut Upstream {
+        &mut self.upstream[self.link]
     }
 
     pub const fn chip(&mut self) -> &mut C {
@@ -114,8 +132,16 @@ impl<C: Chip> RootComplex<C> {
     pub fn reset(&mut self) {
         self.ep.reset();
         self.cycle += 4;
-        self.msis.clear();
+        self.upstream.iter_mut().for_each(|u| u.msis.clear());
         debug!("endpoint reset");
+    }
+
+    /// Resets the selected link.
+    pub fn reset_link(&mut self) {
+        self.ep.reset_link(self.link);
+        self.cycle += 4;
+        self.upstream().msis.clear();
+        debug!("link {} reset", self.link);
     }
 
     pub fn post(&mut self, req: &Request) {
@@ -188,7 +214,7 @@ impl<C: Chip> RootComplex<C> {
     /// device's own requests meanwhile. None if the completions do not come.
     fn exchange(&mut self, tx: &[&[u32]], replies: usize) -> Option<Vec<Vec<u32>>> {
         for tlp in tx {
-            self.ep.send(tlp.to_vec());
+            self.ep.send(self.link, tlp.to_vec());
         }
         let mut rx: Vec<Vec<u32>> = Vec::new();
         let start = self.cycle;
@@ -205,20 +231,19 @@ impl<C: Chip> RootComplex<C> {
             let stall = (self.stall)(self.cycle);
             let out = self.ep.cycle(stall);
             self.cycle += 1;
-            match out {
-                Some(tlp) if tlp::is_completion(&tlp) => rx.push(tlp),
-                Some(tlp) => {
-                    self.requests.push(tlp::header(&tlp));
-                    let mut host = Upstream {
-                        memory: &mut self.memory,
-                        msis: &mut self.msis,
-                        ta: &mut self.ta,
-                    };
-                    for cpl in pcie_link::serve(&mut host, &tlp) {
-                        self.ep.send(cpl);
+            for (link, tlp) in out.into_iter().enumerate() {
+                let Some(tlp) = tlp else { continue };
+                if !tlp::is_completion(&tlp) {
+                    let upstream = &mut self.upstream[link];
+                    upstream.requests.push(tlp::header(&tlp));
+                    for cpl in pcie_link::serve(upstream, &tlp) {
+                        self.ep.send(link, cpl);
                     }
+                } else if link == self.link {
+                    rx.push(tlp);
+                } else {
+                    warn!("link {link}: unexpected completion {tlp:08x?}");
                 }
-                None => {}
             }
         }
         self.ep.flush_trace();
@@ -287,13 +312,7 @@ impl<C: Chip> RootComplex<C> {
     }
 }
 
-struct Upstream<'a> {
-    memory: &'a mut Memory,
-    msis: &'a mut Vec<u32>,
-    ta: &'a mut TranslationAgent,
-}
-
-impl Host for Upstream<'_> {
+impl Host for Upstream {
     fn read(&mut self, _: Bdf, addr: u64, data: &mut [u8]) -> bool {
         let read = self.memory.read(addr, data);
         if let Err(e) = &read {
@@ -336,8 +355,8 @@ impl Host for Upstream<'_> {
     }
 }
 
-/// The endpoint, which reaches the RAM at `HOST` that `memory` maps at
-/// `IOVA`.
+/// The selected link's function, which reaches the RAM at `HOST` that
+/// `memory` maps at `IOVA`.
 impl<C: Chip> Function for RootComplex<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
         self.cfg_read_of(0, reg)
@@ -356,15 +375,15 @@ impl<C: Chip> Function for RootComplex<C> {
     }
 
     fn ram_read(&mut self, addr: u64, data: &mut [u8]) {
-        self.memory.read(iova(addr), data).unwrap();
+        self.upstream().memory.read(iova(addr), data).unwrap();
     }
 
     fn ram_write(&mut self, addr: u64, data: &[u8]) {
-        self.memory.write(iova(addr), data).unwrap();
+        self.upstream().memory.write(iova(addr), data).unwrap();
     }
 
     fn take_msis(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.msis)
+        std::mem::take(&mut self.upstream().msis)
     }
 }
 
@@ -376,5 +395,73 @@ impl<C: Chip> Wire for RootComplex<C> {
 
     fn sent(&mut self) -> Vec<Vec<u8>> {
         self.ep.eth.take()
+    }
+}
+
+/// A link of a chip whose root complex is shared, as each link's driver
+/// has it.
+#[derive(Debug)]
+pub struct Port<C> {
+    rc: Rc<RefCell<RootComplex<C>>>,
+    link: usize,
+}
+
+impl<C: Chip> Port<C> {
+    /// A port on each of the chip's links.
+    pub fn all(rc: RootComplex<C>) -> Vec<Self> {
+        let rc = Rc::new(RefCell::new(rc));
+        (0..C::LINKS.len())
+            .map(|link| Self {
+                rc: Rc::clone(&rc),
+                link,
+            })
+            .collect()
+    }
+
+    /// The root complex, with the port's link selected.
+    pub fn rc(&self) -> RefMut<'_, RootComplex<C>> {
+        let mut rc = self.rc.borrow_mut();
+        rc.select(self.link);
+        rc
+    }
+}
+
+impl<C: Chip> Function for Port<C> {
+    fn cfg_read(&mut self, reg: u16) -> u32 {
+        self.rc().cfg_read(reg)
+    }
+
+    fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
+        self.rc().cfg_write(reg, be, data);
+    }
+
+    fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
+        self.rc().mem_read(addr, be)
+    }
+
+    fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
+        self.rc().mem_write(addr, be, data);
+    }
+
+    fn ram_read(&mut self, addr: u64, data: &mut [u8]) {
+        self.rc().ram_read(addr, data);
+    }
+
+    fn ram_write(&mut self, addr: u64, data: &[u8]) {
+        self.rc().ram_write(addr, data);
+    }
+
+    fn take_msis(&mut self) -> Vec<u32> {
+        self.rc().take_msis()
+    }
+}
+
+impl<C: Chip> Wire for Port<C> {
+    fn arrive(&mut self, frame: &[u8]) {
+        self.rc().arrive(frame);
+    }
+
+    fn sent(&mut self) -> Vec<Vec<u8>> {
+        self.rc().sent()
     }
 }

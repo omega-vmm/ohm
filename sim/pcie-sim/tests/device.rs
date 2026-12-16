@@ -6,6 +6,7 @@ use pci_host::{BAR0, Function, HOST, enable_msix};
 use pcie_sim::Identity;
 use pcie_sim::axi::{Burst, Op};
 use pcie_sim::bridge::{AxiBridge, Bus, Device};
+use pcie_sim::chip::{EthIn, EthOut};
 use pcie_sim::rc::RootComplex;
 use std::path::Path;
 
@@ -52,10 +53,11 @@ impl Device for Copier {
         Self::default()
     }
 
-    fn cycle(&mut self, bus: &mut Bus) {
+    fn cycle(&mut self, links: &mut [Bus], _eth: EthIn) -> EthOut {
+        let bus = &mut links[0];
         if bus.in_reset() {
             *self = Self::default();
-            return;
+            return EthOut::default();
         }
         while let Some(a) = bus.access() {
             let r = (a.offset / 4) as usize;
@@ -97,6 +99,7 @@ impl Device for Copier {
             }
         }
         bus.busy = self.status & STATUS_BUSY != 0;
+        EthOut::default()
     }
 }
 
@@ -120,11 +123,14 @@ fn copies_then_interrupts() {
     let mut rc = pcie_sim::testing::master::<Chip>();
     enable_msix(&mut rc);
     let data: Vec<u8> = (0..=255).collect();
-    rc.memory.write(HOST, &data).unwrap();
+    rc.upstream().memory.write(HOST, &data).unwrap();
 
     assert_eq!(copy(&mut rc, HOST, HOST + 0x1000, 64), 0);
     let mut copied = [0; 256];
-    rc.memory.read(HOST + 0x1000, &mut copied).unwrap();
+    rc.upstream()
+        .memory
+        .read(HOST + 0x1000, &mut copied)
+        .unwrap();
     assert_eq!(copied[..], data[..]);
     assert_eq!(rc.take_msis(), [0]);
 }

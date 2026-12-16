@@ -1,13 +1,32 @@
-//! A chip as the `PCIe` hard IP sees it: the PG213 user interface (see
-//! `axis`) and its configuration sideband, an Ethernet port, and a clock
-//! request.
+//! A chip as its `PCIe` hard IPs see it: on each link, the PG213 user
+//! interface (see `axis`) and its configuration sideband; an Ethernet
+//! port; and a clock request.
 
 use crate::Identity;
 use crate::axis::Axis;
 use std::path::Path;
 
+/// The links a chip may have, each to a hard IP of its own.
+pub const MAX_LINKS: usize = 2;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ChipIn {
+    pub links: [LinkIn; MAX_LINKS],
+    pub eth: EthIn,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChipOut {
+    pub links: [LinkOut; MAX_LINKS],
+    /// The chip has work in progress and needs its clock.
+    pub clkreq: bool,
+    pub eth: EthOut,
+}
+
+/// What a hard IP gives the chip.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinkIn {
+    /// The link's reset, which resets what the chip keeps for it.
     pub rst_n: bool,
     /// `m_axis_cq_*`
     pub cq: Axis,
@@ -18,7 +37,20 @@ pub struct ChipIn {
     /// `m_axis_rc_*`
     pub rc: Axis,
     pub cfg: CfgIn,
-    pub eth: EthIn,
+}
+
+/// What the chip gives a hard IP.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinkOut {
+    /// `m_axis_cq_tready`
+    pub cq_tready: bool,
+    /// `s_axis_cc_*`
+    pub cc: Axis,
+    /// `s_axis_rq_*`
+    pub rq: Axis,
+    /// `m_axis_rc_tready`
+    pub rc_tready: bool,
+    pub cfg: CfgOut,
 }
 
 /// The configuration status and requests the hard IP gives the user. Each
@@ -90,24 +122,12 @@ pub struct EthOut {
     pub tx_data: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ChipOut {
-    /// `m_axis_cq_tready`
-    pub cq_tready: bool,
-    /// `s_axis_cc_*`
-    pub cc: Axis,
-    /// `s_axis_rq_*`
-    pub rq: Axis,
-    /// `m_axis_rc_tready`
-    pub rc_tready: bool,
-    pub cfg: CfgOut,
-    /// The chip has work in progress and needs its clock.
-    pub clkreq: bool,
-    pub eth: EthOut,
-}
-
 pub trait Chip: std::fmt::Debug + Sized + 'static {
+    /// Link 0's function.
     const IDENTITY: Identity;
+
+    /// The function on each link.
+    const LINKS: &'static [Identity] = &[Self::IDENTITY];
 
     const ETH: bool = false;
 
@@ -126,8 +146,8 @@ pub const fn words(v: u128) -> [u32; 3] {
     [v as u32, (v >> 32) as u32, (v >> 64) as u32]
 }
 
-/// Implements `Chip` for a Verilated model with the ports `ChipIn` and
-/// `ChipOut` name, Ethernet's too with `eth`.
+/// Implements `Chip` for a Verilated model with the ports `LinkIn` and
+/// `LinkOut` name, on link 0, and Ethernet's too with `eth`.
 #[macro_export]
 macro_rules! impl_chip {
     ($model:ty, $id:expr) => {
@@ -160,34 +180,40 @@ macro_rules! impl_chip {
 
             fn cycle(&mut self, i: &$crate::chip::ChipIn) -> $crate::chip::ChipOut {
                 use $crate::chip::words;
-                self.rst_n = i.rst_n;
-                self.m_axis_cq_tvalid = i.cq.tvalid;
-                self.m_axis_cq_tdata = i.cq.tdata;
-                self.m_axis_cq_tkeep = i.cq.tkeep;
-                self.m_axis_cq_tlast = i.cq.tlast;
-                self.m_axis_cq_tuser = words(i.cq.tuser);
-                self.s_axis_cc_tready = i.cc_tready;
-                self.s_axis_rq_tready = i.rq_tready;
-                self.m_axis_rc_tvalid = i.rc.tvalid;
-                self.m_axis_rc_tdata = i.rc.tdata;
-                self.m_axis_rc_tkeep = i.rc.tkeep;
-                self.m_axis_rc_tlast = i.rc.tlast;
-                self.m_axis_rc_tuser = words(i.rc.tuser);
-                self.cfg_function_status = i.cfg.function_status;
-                self.cfg_vf_enable = i.cfg.vf_enable;
-                self.cfg_flr_in_process = i.cfg.flr_in_process;
-                self.cfg_ats_control_enable = i.cfg.ats_control_enable;
-                self.cfg_max_payload = i.cfg.max_payload;
-                self.cfg_max_read_req = i.cfg.max_read_req;
-                self.cfg_ext_read_received = i.cfg.ext_read_received;
-                self.cfg_ext_write_received = i.cfg.ext_write_received;
-                self.cfg_ext_register_number = i.cfg.ext_register_number;
-                self.cfg_ext_function_number = i.cfg.ext_function_number;
-                self.cfg_ext_write_data = i.cfg.ext_write_data;
-                self.cfg_ext_write_byte_enable = i.cfg.ext_write_byte_enable;
+                let l = &i.links[0];
+                self.rst_n = l.rst_n;
+                self.m_axis_cq_tvalid = l.cq.tvalid;
+                self.m_axis_cq_tdata = l.cq.tdata;
+                self.m_axis_cq_tkeep = l.cq.tkeep;
+                self.m_axis_cq_tlast = l.cq.tlast;
+                self.m_axis_cq_tuser = words(l.cq.tuser);
+                self.s_axis_cc_tready = l.cc_tready;
+                self.s_axis_rq_tready = l.rq_tready;
+                self.m_axis_rc_tvalid = l.rc.tvalid;
+                self.m_axis_rc_tdata = l.rc.tdata;
+                self.m_axis_rc_tkeep = l.rc.tkeep;
+                self.m_axis_rc_tlast = l.rc.tlast;
+                self.m_axis_rc_tuser = words(l.rc.tuser);
+                self.cfg_function_status = l.cfg.function_status;
+                self.cfg_vf_enable = l.cfg.vf_enable;
+                self.cfg_flr_in_process = l.cfg.flr_in_process;
+                self.cfg_ats_control_enable = l.cfg.ats_control_enable;
+                self.cfg_max_payload = l.cfg.max_payload;
+                self.cfg_max_read_req = l.cfg.max_read_req;
+                self.cfg_ext_read_received = l.cfg.ext_read_received;
+                self.cfg_ext_write_received = l.cfg.ext_write_received;
+                self.cfg_ext_register_number = l.cfg.ext_register_number;
+                self.cfg_ext_function_number = l.cfg.ext_function_number;
+                self.cfg_ext_write_data = l.cfg.ext_write_data;
+                self.cfg_ext_write_byte_enable = l.cfg.ext_write_byte_enable;
                 ($eth_in)(&mut *self, &i.eth);
                 self.eval();
-                let output = $crate::chip::ChipOut {
+                let mut output = $crate::chip::ChipOut {
+                    clkreq: self.clkreq,
+                    eth: ($eth_out)(&*self),
+                    ..::std::default::Default::default()
+                };
+                output.links[0] = $crate::chip::LinkOut {
                     cq_tready: self.m_axis_cq_tready,
                     cc: $crate::axis::Axis {
                         tvalid: self.s_axis_cc_tvalid,
@@ -213,8 +239,6 @@ macro_rules! impl_chip {
                         ext_read_data_valid: self.cfg_ext_read_data_valid,
                         msix_table_size: self.cfg_msix_table_size,
                     },
-                    clkreq: self.clkreq,
-                    eth: ($eth_out)(&*self),
                 };
                 self.tick();
                 output

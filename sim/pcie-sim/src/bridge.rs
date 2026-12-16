@@ -22,7 +22,9 @@ use crate::Identity;
 use crate::atc::{Atc, AtcRequest};
 use crate::axi::{AxiError, AxiResult, Burst, Op, Response};
 use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, req, rq_user};
-use crate::chip::{CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut};
+use crate::chip::{
+    CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
+};
 use crate::config::MAX_FNS;
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -56,8 +58,9 @@ pub struct ConfigAccess {
     pub write: Option<(u32, u8)>,
 }
 
-/// What a device sees of its shell, and the shell of it: the device calls
-/// the methods of the first block, the shell those of the second.
+/// What a device sees of its shell on a link, and the shell of it: the
+/// device calls the methods of the first block, the shell those of the
+/// second.
 #[derive(Debug, Default)]
 pub struct Bus {
     rst_n: bool,
@@ -73,8 +76,6 @@ pub struct Bus {
     pub busy: bool,
     /// The MSI-X Table Size each function offers, 0 for the configured one.
     pub msix_table_size: [u8; MAX_FNS],
-    pub eth_in: EthIn,
-    pub eth_out: EthOut,
 }
 
 impl Bus {
@@ -187,7 +188,11 @@ impl Bus {
 
 /// A device on an AXI bridge.
 pub trait Device: std::fmt::Debug + Sized + 'static {
+    /// Link 0's function.
     const IDENTITY: Identity;
+
+    /// The function on each link.
+    const LINKS: &'static [Identity] = &[Self::IDENTITY];
 
     const ETH: bool = false;
 
@@ -195,8 +200,8 @@ pub trait Device: std::fmt::Debug + Sized + 'static {
     /// `plusargs` such as `+name=value`.
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self;
 
-    /// One clock cycle.
-    fn cycle(&mut self, bus: &mut Bus);
+    /// One clock cycle, on the bus of each link and the Ethernet port.
+    fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut;
 
     fn flush_trace(&mut self) {}
 }
@@ -852,59 +857,37 @@ impl Requester {
     }
 }
 
-/// The standard shell: `Completer` and `Requester` between the hard IP and
-/// device `D`.
+/// The standard shell: on each link, `Completer` and `Requester` between
+/// the hard IP and device `D`.
 ///
 /// `D` keeps any capabilities of its own on `cfg_ext`.
 #[derive(Debug)]
 pub struct AxiBridge<D> {
     pub device: D,
-    bus: Bus,
+    buses: [Bus; MAX_LINKS],
+    bridges: [Bridge; MAX_LINKS],
+}
+
+/// A link's half of the shell.
+#[derive(Debug, Default)]
+struct Bridge {
     completer: Completer,
     requester: Requester,
 }
 
-impl<D: Device> AxiBridge<D> {
-    fn reset(&mut self) {
-        let bus = std::mem::take(&mut self.bus);
-        self.bus.eth_in = bus.eth_in;
-        self.completer = Completer::default();
-        self.requester = Requester::default();
-    }
-}
-
-impl<D: Device> Chip for AxiBridge<D> {
-    const IDENTITY: Identity = D::IDENTITY;
-    const ETH: bool = D::ETH;
-
-    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
-        Self {
-            device: D::new(trace, plusargs),
-            bus: Bus::default(),
-            completer: Completer::default(),
-            requester: Requester::default(),
-        }
-    }
-
-    fn cycle(&mut self, input: &ChipIn) -> ChipOut {
-        if !input.rst_n {
-            self.reset();
-        }
-        let fn_active = (input.cfg.vf_enable | 1) & !input.cfg.flr_in_process;
-        self.bus
-            .set_state(input.rst_n, if input.rst_n { fn_active } else { 0 });
-        self.bus.eth_in = input.eth;
-        self.bus.config_in(&input.cfg);
-        self.device.cycle(&mut self.bus);
-        while let Some(result) = self.bus.take_result() {
+impl Bridge {
+    /// The link's outputs, given the device's cycle on `bus`, and whether
+    /// the shell or device has work in progress on it.
+    fn cycle(&mut self, bus: &mut Bus, input: &LinkIn) -> (LinkOut, bool) {
+        while let Some(result) = bus.take_result() {
             self.completer.respond(result);
         }
-        while let Some(burst) = self.bus.take_burst() {
+        while let Some(burst) = bus.take_burst() {
             self.requester.start(burst);
         }
 
-        let irq = self.bus.take_interrupt();
-        let mut out = ChipOut {
+        let irq = bus.take_interrupt();
+        let mut out = LinkOut {
             cq_tready: self.completer.cq_tready(),
             cc: self.completer.cc(),
             rq: self.requester.rq(),
@@ -916,10 +899,8 @@ impl<D: Device> Chip for AxiBridge<D> {
                 interrupt_msix_data: irq.map_or(0, |(_, v)| u32::from(v)),
                 ..CfgOut::default()
             },
-            eth: self.bus.eth_out,
-            ..ChipOut::default()
         };
-        self.bus.config_out(&mut out.cfg);
+        bus.config_out(&mut out.cfg);
 
         if let Some((m, payload)) = self.completer.take(&input.cq, input.cc_tready, &input.cfg)
             && m.code == INVALIDATE_REQUEST
@@ -928,13 +909,52 @@ impl<D: Device> Chip for AxiBridge<D> {
         }
         self.requester.take(input.rq_tready, &input.rc, &input.cfg);
         while let Some(response) = self.requester.completion() {
-            self.bus.complete(response);
+            bus.complete(response);
         }
         while let Some(access) = self.completer.access() {
-            self.bus.offer(access);
+            bus.offer(access);
         }
-        out.clkreq =
-            self.bus.pending() || self.completer.busy() || self.requester.busy() || irq.is_some();
+        let busy = bus.pending() || self.completer.busy() || self.requester.busy() || irq.is_some();
+        (out, busy)
+    }
+}
+
+impl<D: Device> Chip for AxiBridge<D> {
+    const IDENTITY: Identity = D::IDENTITY;
+    const LINKS: &'static [Identity] = D::LINKS;
+    const ETH: bool = D::ETH;
+
+    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
+        const { assert!(D::LINKS.len() <= MAX_LINKS) };
+        Self {
+            device: D::new(trace, plusargs),
+            buses: Default::default(),
+            bridges: Default::default(),
+        }
+    }
+
+    fn cycle(&mut self, input: &ChipIn) -> ChipOut {
+        let links = D::LINKS.len();
+        for ((bus, bridge), l) in (self.buses.iter_mut().zip(&mut self.bridges))
+            .zip(&input.links)
+            .take(links)
+        {
+            if !l.rst_n {
+                (*bus, *bridge) = Default::default();
+            }
+            let fn_active = (l.cfg.vf_enable | 1) & !l.cfg.flr_in_process;
+            bus.set_state(l.rst_n, if l.rst_n { fn_active } else { 0 });
+            bus.config_in(&l.cfg);
+        }
+        let mut out = ChipOut {
+            eth: self.device.cycle(&mut self.buses[..links], input.eth),
+            ..ChipOut::default()
+        };
+        for i in 0..links {
+            let (link, busy) = self.bridges[i].cycle(&mut self.buses[i], &input.links[i]);
+            out.links[i] = link;
+            out.clkreq |= busy;
+        }
         out
     }
 
