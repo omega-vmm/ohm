@@ -30,7 +30,8 @@ enum Cmd {
     /// here, or out of this checkout, a package of its own that uses it
     New { path: PathBuf },
     /// Boot a guest with the chip on root port rp0, and give its shell;
-    /// Ctrl-A x quits
+    /// Ctrl-A x quits. A chip of more links has a guest on each, booted
+    /// first, its console in target/chip/CHIP/LINK-console.log
     Run {
         #[command(flatten)]
         chip: Which,
@@ -43,7 +44,8 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Boot a guest and run its check of the chip, chip.toml's e2e
+    /// Boot a guest and run its check of the chip, chip.toml's e2e; and on
+    /// each other link, first, a guest that runs the link's
     E2e {
         #[command(flatten)]
         chip: Which,
@@ -164,12 +166,19 @@ impl Ctx {
 
     /// The IOMMU in front of the chip: VT-d for one with Address
     /// Translation Services, which virtio-iommu lacks.
-    const fn iommu(&self) -> &'static str {
-        if self.chip.manifest.pcie.ats {
+    fn iommu(&self) -> &'static str {
+        let m = &self.chip.manifest;
+        if m.pcie.ats || m.link.values().any(|l| l.pcie.ats) {
             "intel"
         } else {
             "virtio"
         }
+    }
+
+    /// The names of the chip's links, link 0's first.
+    fn links(&self) -> Vec<&str> {
+        let others = self.chip.manifest.link.keys().map(String::as_str);
+        std::iter::once("host").chain(others).collect()
     }
 }
 
@@ -253,42 +262,31 @@ fn path(kit: &Kit) -> std::ffi::OsString {
     std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&rest))).unwrap()
 }
 
-/// Starts the chip's server on a `PCIe` link at `socket`, logging to
-/// `server.log`.
-fn serve(ctx: &Ctx, program: &Path, socket: &Path, args: &[&OsStr]) -> Result<Child> {
+/// Starts the chip's server with a `PCIe` link at each of `sockets`,
+/// logging to `server.log`.
+fn serve(ctx: &Ctx, program: &Path, sockets: &[PathBuf], args: &[&OsStr]) -> Result<Child> {
     let log = ctx.out.join("server.log");
-    let child = Command::new(program)
-        .arg("--pcie-link")
-        .arg(format!("unix:{}", socket.display()))
+    let mut server = Command::new(program);
+    for socket in sockets {
+        server
+            .arg("--pcie-link")
+            .arg(format!("unix:{}", socket.display()));
+    }
+    let child = server
         .args(args)
         .stdin(Stdio::null())
         .stderr(std::fs::File::create(&log)?)
         .spawn()
         .with_context(|| program.display().to_string())?;
-    eprintln!(
-        "{} on {}, logging to {}",
-        ctx.chip.name,
-        socket.display(),
-        log.display()
-    );
+    eprintln!("{} logging to {}", ctx.chip.name, log.display());
     Ok(child)
 }
 
-fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> Result<()> {
-    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
-    let program = ctx.server()?;
-    let socket =
-        std::env::temp_dir().join(format!("{}-{}.sock", ctx.chip.name, std::process::id()));
-    let trace = trace.then(|| ctx.out.join("trace.vcd"));
-    let mut server_args: Vec<&OsStr> = ctx.tap(server).into_iter().map(OsStr::new).collect();
-    if let Some(trace) = &trace {
-        server_args.extend([OsStr::new("--trace"), trace.as_os_str()]);
-    }
-    server_args.extend(args.iter().map(OsStr::new));
-    let mut child = serve(ctx, &program, &socket, &server_args)?;
+/// omega-vmm with the guest image and the chip's link on `socket`.
+fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path) -> Command {
     let build = kit.root.join("build");
-    let vm = Command::new(kit.root.join("target/release/omega-vmm"))
-        .arg("--kernel")
+    let mut vm = Command::new(kit.root.join("target/release/omega-vmm"));
+    vm.arg("--kernel")
         .arg(build.join("vmlinuz"))
         .arg("--initramfs")
         .arg(build.join("guest.cpio"))
@@ -299,11 +297,42 @@ fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> 
             "id=rp0,iommu=on",
             "--pcie-link",
         ])
-        .arg(format!("addr=unix:{},bus=rp0", socket.display()))
-        .status();
-    drop(child.kill());
-    drop(child.wait());
-    drop(std::fs::remove_file(&socket));
+        .arg(format!("addr=unix:{},bus=rp0", socket.display()));
+    vm
+}
+
+fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> Result<()> {
+    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
+    let program = ctx.server()?;
+    let pid = std::process::id();
+    let links = ctx.links();
+    let sockets: Vec<_> = (links.iter())
+        .map(|l| std::env::temp_dir().join(format!("{}-{l}-{pid}.sock", ctx.chip.name)))
+        .collect();
+    let trace = trace.then(|| ctx.out.join("trace.vcd"));
+    let mut server_args: Vec<&OsStr> = ctx.tap(server).into_iter().map(OsStr::new).collect();
+    if let Some(trace) = &trace {
+        server_args.extend([OsStr::new("--trace"), trace.as_os_str()]);
+    }
+    server_args.extend(args.iter().map(OsStr::new));
+    let mut children = vec![serve(ctx, &program, &sockets, &server_args)?];
+    for (link, socket) in links.iter().zip(&sockets).skip(1) {
+        let console = ctx.out.join(format!("{link}-console.log"));
+        let mut vm = vmm(kit, ctx, socket);
+        vm.arg("--serial")
+            .arg(format!("file={}", console.display()))
+            .stdin(Stdio::null());
+        children.push(vm.spawn().context("omega-vmm")?);
+        eprintln!("{link}'s guest: console in {}", console.display());
+    }
+    let vm = vmm(kit, ctx, &sockets[0]).status();
+    for child in &mut children {
+        drop(child.kill());
+        drop(child.wait());
+    }
+    for socket in &sockets {
+        drop(std::fs::remove_file(socket));
+    }
     if let Some(trace) = trace {
         eprintln!("waveform: {}", trace.display());
     }
@@ -318,17 +347,20 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
             ctx.chip.dir.join("chip.toml").display()
         );
     };
+    let mut runner = Command::new(kit.root.join("target/release/e2e"));
+    runner.args(["chip", "--iommu", ctx.iommu(), "--check", check]);
+    for (name, link) in &ctx.chip.manifest.link {
+        let Some(check) = &link.e2e else {
+            bail!("link {name} has no e2e, the check of the guest on it");
+        };
+        runner.arg("--link").arg(format!("{name}={check}"));
+    }
     make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
     let program = match bin {
         Some(bin) => bin,
         None => ctx.server()?,
     };
-    status(
-        Command::new(kit.root.join("target/release/e2e"))
-            .args(["chip", "--iommu", ctx.iommu(), "--check", check, "--"])
-            .arg(program)
-            .args(ctx.tap(server)),
-    )
+    status(runner.arg("--").arg(program).args(ctx.tap(server)))
 }
 
 fn lint(kit: &Kit, ctx: &Ctx) -> Result<()> {

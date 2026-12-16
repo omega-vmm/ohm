@@ -26,6 +26,8 @@ pub struct Manifest {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Link {
+    /// The check of the guest on the link, which boots before link 0's.
+    pub e2e: Option<String>,
     pub pcie: Pcie,
 }
 
