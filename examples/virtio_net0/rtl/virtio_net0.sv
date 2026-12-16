@@ -8,9 +8,10 @@ module virtio_net0
     parameter int BAR0_W = virtio_net0_pcie_pkg::BAR0_W,
     parameter int DATA_W = 512
 ) (
-    input  logic clk,
-    input  logic rst_n,
-    output logic busy,
+    input  logic       clk,
+    input  logic       rst_n,
+    input  logic [7:0] fn_active,
+    output logic       busy,
     `PCIE_BAR0,
     `PCIE_DMA,
     `PCIE_MSIX,
@@ -19,9 +20,6 @@ module virtio_net0
 );
 
   localparam int REGS_W = virtio_net0_regs_pkg::VIRTIO_NET0_REGS_MIN_ADDR_WIDTH;
-  localparam int DWS    = DATA_W / 32;
-  localparam int WORDS  = (BUF_DWS + DWS - 1) / DWS;
-  localparam int RAM_W  = $clog2(WORDS);
 
   logic              m_axil_awvalid, m_axil_awready, m_axil_wvalid, m_axil_wready;
   logic              m_axil_bvalid, m_axil_bready, m_axil_arvalid, m_axil_arready;
@@ -36,7 +34,7 @@ module virtio_net0
 
   virtio_net0_regs u_regs (
       .clk,
-      .rst           (!rst_n),
+      .rst           (!rst_n || !fn_active[0]),
       .s_axil_awvalid(m_axil_awvalid), .s_axil_awready(m_axil_awready),
       .s_axil_awaddr (m_axil_awaddr),  .s_axil_awprot (3'b000),
       .s_axil_wvalid (m_axil_wvalid),  .s_axil_wready (m_axil_wready),
@@ -62,6 +60,7 @@ module virtio_net0
   assign hwif_in.ISR.CONFIG.hwclr = dev_reset;
 
   virtio_pci #(
+      .NF       (1),
       .BAR0_W   (BAR0_W),
       .REGS_W   (REGS_W),
       .CAPS_DW  (virtio_net0_pcie_pkg::CAPS_DW),
@@ -75,6 +74,7 @@ module virtio_net0
       .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
+      .fn_active       (fn_active[0]),
       .common_req      (hwif_out.COMMON.req),
       .common_dw       (hwif_out.COMMON.addr[5:2]),
       .common_req_is_wr(hwif_out.COMMON.req_is_wr),
@@ -92,42 +92,20 @@ module virtio_net0
       .chain_queue     (chain_queue)
   );
 
-  logic              txb_we, txb_re, rxb_re;
-  logic [DWS-1:0]    rxb_we;
-  logic [RAM_W-1:0]  txb_addr, rxb_addr;
-  logic [31:0]       rxb_wdata;
-  logic [DATA_W-1:0] txb_wdata, txb_rdata, rxb_rdata;
-
-  virtio_net0_eth #(
-      .DATA_W(DATA_W),
-      .RAM_W (RAM_W)
-  ) u_eth (
+  virtio_net #(
+      .NP    (1),
+      .DATA_W(DATA_W)
+  ) u_net (
       .*,
-      .busy(eth_busy)
+      .eth_rx_pair (3'd0),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .eth_tx_pair (),
+      /* verilator lint_on PINCONNECTEMPTY */
+      .eth_tx_ready(1'b1),
+      .busy        (eth_busy)
   );
 
-  for (genvar i = 0; i < DWS; i++) begin : g_buf
-    spram #(
-        .WORDS(WORDS)
-    ) u_txb (
-        .clk,
-        .we   (txb_we),
-        .re   (txb_re),
-        .addr (txb_addr),
-        .wdata(txb_wdata[32*i+:32]),
-        .rdata(txb_rdata[32*i+:32])
-    );
-
-    spram #(
-        .WORDS(WORDS)
-    ) u_rxb (
-        .clk,
-        .we   (rxb_we[i]),
-        .re   (rxb_re),
-        .addr (rxb_addr),
-        .wdata(rxb_wdata),
-        .rdata(rxb_rdata[32*i+:32])
-    );
-  end
+  logic unused;
+  assign unused = ^fn_active[7:1];
 
 endmodule

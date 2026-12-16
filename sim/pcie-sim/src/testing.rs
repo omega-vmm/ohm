@@ -39,6 +39,18 @@ pub fn function<C: Chip>() -> RootComplex<C> {
     rc
 }
 
+/// `ports`, the VFs of each link enabled; `Port::function` gives each.
+pub fn vfs<C: Chip>() -> Vec<Port<C>> {
+    let mut ports = ports::<C>();
+    for (port, id) in ports.iter_mut().zip(C::LINKS) {
+        if id.total_vfs != 0 {
+            let n = id.total_vfs.try_into().expect("up to 7 VFs");
+            pci_host::enable_vfs(port, n);
+        }
+    }
+    ports
+}
+
 /// `function`, a port on each link.
 pub fn ports<C: Chip>() -> Vec<Port<C>> {
     Port::all(function())

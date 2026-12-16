@@ -3,8 +3,8 @@ use crate::endpoint::Endpoint;
 use crate::eth;
 use crate::mem::Memory;
 use log::{debug, warn};
-use pci_host::{Function, MSI_WINDOW, Wire, iova};
-use pci_spec::Bdf;
+use pci_host::{BAR0, Function, MSI_WINDOW, VF_BAR0, Wire, iova};
+use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
 use pcie_link::tlp::{self, Completion, CplStatus, Request};
 use pcie_link::{Host, ROOT};
@@ -398,24 +398,53 @@ impl<C: Chip> Wire for RootComplex<C> {
     }
 }
 
-/// A link of a chip whose root complex is shared, as each link's driver
-/// has it.
+/// A function of a chip whose root complex is shared, as the function's
+/// driver has it.
+///
+/// A VF's Vendor and Device IDs read 0xffff and its BARs 0, its PF's
+/// SR-IOV capability giving them (PCI Express Base 6.0, 9.3.4.1): as
+/// vfio-pci does, the port reads them from there, and puts the VF's BAR0
+/// where the PF's would be, at `BAR0`.
 #[derive(Debug)]
 pub struct Port<C> {
     rc: Rc<RefCell<RootComplex<C>>>,
     link: usize,
+    function: u8,
+    /// A VF's BAR0, as its driver wrote it.
+    bar0: u32,
 }
 
 impl<C: Chip> Port<C> {
-    /// A port on each of the chip's links.
+    /// The PF on each of the chip's links.
     pub fn all(rc: RootComplex<C>) -> Vec<Self> {
         let rc = Rc::new(RefCell::new(rc));
         (0..C::LINKS.len())
             .map(|link| Self {
                 rc: Rc::clone(&rc),
                 link,
+                function: 0,
+                bar0: 0,
             })
             .collect()
+    }
+
+    /// Function `n` of the port's link, with VFs from `VF_BAR0` once
+    /// enabled.
+    #[must_use]
+    pub fn function(&self, n: u8) -> Self {
+        Self {
+            rc: Rc::clone(&self.rc),
+            link: self.link,
+            function: n,
+            bar0: 0,
+        }
+    }
+
+    /// The register `reg` of the PF's SR-IOV capability.
+    fn sriov(&self, reg: u16) -> u32 {
+        let mut rc = self.rc();
+        let cap = spec::find_ext_cap(|r| rc.cfg_read_of(0, r), spec::EXT_CAP_SRIOV);
+        rc.cfg_read_of(0, cap.expect("an SR-IOV capability") + reg)
     }
 
     /// The root complex, with the port's link selected.
@@ -424,22 +453,51 @@ impl<C: Chip> Port<C> {
         rc.select(self.link);
         rc
     }
+
+    fn bar(&self, addr: u64) -> u64 {
+        let size = C::LINKS[self.link].bar0_size;
+        match (self.function, addr.checked_sub(BAR0)) {
+            (1.., Some(off)) if off < size => VF_BAR0 + u64::from(self.function - 1) * size + off,
+            _ => addr,
+        }
+    }
 }
 
 impl<C: Chip> Function for Port<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
-        self.rc().cfg_read(reg)
+        let f = self.function;
+        match (f, reg) {
+            (1.., spec::ID) => {
+                let vendor = self.rc().cfg_read_of(0, spec::ID) & 0xffff;
+                self.sriov(spec::sriov::VF_DEVICE) & 0xffff_0000 | vendor
+            }
+            (1.., spec::BAR0) => {
+                let size = C::LINKS[self.link].bar0_size as u32;
+                self.bar0 & !(size - 1)
+            }
+            _ => self.rc().cfg_read_of(f, reg),
+        }
     }
 
     fn cfg_write(&mut self, reg: u16, be: u8, data: u32) {
-        self.rc().cfg_write(reg, be, data);
+        let f = self.function;
+        if f != 0 && reg == spec::BAR0 {
+            let mask = (0..4)
+                .filter(|b| be & 1 << b != 0)
+                .fold(0, |m, b| m | 0xff << (8 * b));
+            self.bar0 = self.bar0 & !mask | data & mask;
+        } else {
+            self.rc().cfg_write_of(f, reg, be, data);
+        }
     }
 
     fn mem_read(&mut self, addr: u64, be: u8) -> u32 {
+        let addr = self.bar(addr);
         self.rc().mem_read(addr, be)
     }
 
     fn mem_write(&mut self, addr: u64, be: u8, data: u32) {
+        let addr = self.bar(addr);
         self.rc().mem_write(addr, be, data);
     }
 

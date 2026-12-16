@@ -1,4 +1,8 @@
-// Split virtqueues, one descriptor chain at a time.
+// Split virtqueues, one descriptor chain at a time, of NF functions with NQ
+// queues each: queue q of function f is f * NQ + q in want and chain_queue.
+// A function's live, notify and configuration vector are its own, and so
+// are the needs_reset and isr_queue its queues raise; its DMA and
+// interrupts carry its number.
 //
 // A queue's available index is read when it comes up and on each notify
 // pulse; notify_queue holds the queue from the next cycle. Chains are taken
@@ -25,79 +29,85 @@
 module virtio_vq
   import virtio_pkg::*;
 #(
+    parameter int NF,
     parameter int NQ,
     parameter int QSIZE,
-    parameter int DATA_W
+    parameter int DATA_W,
+    localparam int N = NF * NQ
 ) (
-    input  logic                clk,
-    input  logic                rst_n,
+    input  logic                  clk,
+    input  logic                  rst_n,
 
-    input  logic                live,
-    input  logic [NQ-1:0]       q_enable,
-    input  logic [15:0]         q_size[NQ],
-    input  logic [15:0]         q_vector[NQ],
-    input  logic [63:4]         q_desc[NQ],
-    input  logic [63:1]         q_driver[NQ],
-    input  logic [63:2]         q_device[NQ],
-    input  logic [15:0]         config_vector,
-    input  logic                notify,
-    input  logic [15:0]         notify_queue,
-    output logic                needs_reset,
-    output logic                isr_queue,
+    input  logic [NF-1:0]         live,
+    input  logic [N-1:0]          q_enable,
+    input  logic [15:0]           q_size[N],
+    input  logic [15:0]           q_vector[N],
+    input  logic [63:4]           q_desc[N],
+    input  logic [63:1]           q_driver[N],
+    input  logic [63:2]           q_device[N],
+    input  logic [NF-1:0][15:0]   config_vector,
+    input  logic [NF-1:0]         notify,
+    input  logic [NF-1:0][15:0]   notify_queue,
+    output logic [NF-1:0]         needs_reset,
+    output logic [NF-1:0]         isr_queue,
 
-    output logic                m_axi_awvalid,
-    input  logic                m_axi_awready,
-    output logic [63:0]         m_axi_awaddr,
-    output logic [7:0]          m_axi_awlen,
-    output logic [2:0]          m_axi_awsize,
-    output logic [1:0]          m_axi_awburst,
-    output logic                m_axi_wvalid,
-    input  logic                m_axi_wready,
-    output logic [DATA_W-1:0]   m_axi_wdata,
-    output logic [DATA_W/8-1:0] m_axi_wstrb,
-    output logic                m_axi_wlast,
-    input  logic                m_axi_bvalid,
-    output logic                m_axi_bready,
-    output logic                m_axi_arvalid,
-    input  logic                m_axi_arready,
-    output logic [63:0]         m_axi_araddr,
-    output logic [7:0]          m_axi_arlen,
-    output logic [2:0]          m_axi_arsize,
-    output logic [1:0]          m_axi_arburst,
-    input  logic                m_axi_rvalid,
-    output logic                m_axi_rready,
-    input  logic [DATA_W-1:0]   m_axi_rdata,
+    output logic [2:0]            m_axi_awuser,
+    output logic [2:0]            m_axi_aruser,
+    output logic                  m_axi_awvalid,
+    input  logic                  m_axi_awready,
+    output logic [63:0]           m_axi_awaddr,
+    output logic [7:0]            m_axi_awlen,
+    output logic [2:0]            m_axi_awsize,
+    output logic [1:0]            m_axi_awburst,
+    output logic                  m_axi_wvalid,
+    input  logic                  m_axi_wready,
+    output logic [DATA_W-1:0]     m_axi_wdata,
+    output logic [DATA_W/8-1:0]   m_axi_wstrb,
+    output logic                  m_axi_wlast,
+    input  logic                  m_axi_bvalid,
+    output logic                  m_axi_bready,
+    output logic                  m_axi_arvalid,
+    input  logic                  m_axi_arready,
+    output logic [63:0]           m_axi_araddr,
+    output logic [7:0]            m_axi_arlen,
+    output logic [2:0]            m_axi_arsize,
+    output logic [1:0]            m_axi_arburst,
+    input  logic                  m_axi_rvalid,
+    output logic                  m_axi_rready,
+    input  logic [DATA_W-1:0]     m_axi_rdata,
     /* verilator lint_off UNUSEDSIGNAL */
-    input  logic [1:0]          m_axi_rresp,  // SLVERR or DECERR
+    input  logic [1:0]            m_axi_rresp,  // SLVERR or DECERR
     /* verilator lint_on UNUSEDSIGNAL */
-    input  logic                m_axi_rlast,
-    output logic                irq_valid,
-    output logic [4:0]          irq_vector,
+    input  logic                  m_axi_rlast,
+    output logic                  irq_valid,
+    output logic [2:0]            irq_fn,
+    output logic [4:0]            irq_vector,
 
-    input  logic [NQ-1:0]       want,
-    output logic                chain,
-    output logic [15:0]         chain_queue,
-    output logic [31:0]         chain_rlen,
-    output logic [31:0]         chain_wlen,
-    output logic                op_ready,
-    input  logic                op_valid,
-    input  logic                op_write,
-    input  logic [31:0]         op_off,
-    input  logic [31:0]         op_len,
-    input  logic                fin,
-    output logic                op_done,
-    output logic                op_err,
-    output logic                rs_valid,
-    output logic [DATA_W-1:0]   rs_data,
-    input  logic                ws_valid,
-    output logic                ws_ready,
-    input  logic [DATA_W-1:0]   ws_data,
+    input  logic [N-1:0]          want,
+    output logic                  chain,
+    output logic [15:0]           chain_queue,
+    output logic [31:0]           chain_rlen,
+    output logic [31:0]           chain_wlen,
+    output logic                  op_ready,
+    input  logic                  op_valid,
+    input  logic                  op_write,
+    input  logic [31:0]           op_off,
+    input  logic [31:0]           op_len,
+    input  logic                  fin,
+    output logic                  op_done,
+    output logic                  op_err,
+    output logic                  rs_valid,
+    output logic [DATA_W-1:0]     rs_data,
+    input  logic                  ws_valid,
+    output logic                  ws_ready,
+    input  logic [DATA_W-1:0]     ws_data,
 
-    output logic                idle,
-    output logic                busy
+    output logic                  idle,
+    output logic                  busy
 );
 
-  localparam int QW  = NQ > 1 ? $clog2(NQ) : 1;
+  localparam int QW  = N > 1 ? $clog2(N) : 1;
+  localparam int FW  = NF > 1 ? $clog2(NF) : 1;
   localparam int CW  = $clog2(QSIZE);
   localparam int B   = DATA_W / 8;  // bytes a beat
   localparam int LB  = $clog2(B);
@@ -133,10 +143,17 @@ module virtio_vq
   get_t   get_q;
   put_t   put_q;
 
-  logic          notified_q;
-  logic [NQ-1:0] kick_q, kick;
-  logic [15:0]   avail_idx_q[NQ], last_avail_q[NQ], used_idx_q[NQ];
+  logic [NF-1:0] notified_q;
+  logic [N-1:0]  kick_q, kick;
+  logic [15:0]   avail_idx_q[N], last_avail_q[N], used_idx_q[N];
   logic [QW-1:0] cq_q;
+
+  // The function of the chain's queue, and whether it is live.
+  logic [FW-1:0] cf;
+  logic          cur_live;
+
+  assign cf       = FW'(int'(cq_q) / NQ);
+  assign cur_live = live[cf];
 
   // The cache holds the chain in order: nread_q readable, ndesc_q in all.
   logic [15:0] head_q, next_q;
@@ -155,15 +172,15 @@ module virtio_vq
     return d << {n, 3'b0} | d >> DATA_W - 8 * int'(n);
   endfunction
 
-  function automatic logic [QW-1:0] lowest(input logic [NQ-1:0] v);
+  function automatic logic [QW-1:0] lowest(input logic [N-1:0] v);
     lowest = '0;
-    for (int q = NQ - 1; q >= 0; q--) if (v[q]) lowest = QW'(q);
+    for (int q = N - 1; q >= 0; q--) if (v[q]) lowest = QW'(q);
   endfunction
 
-  logic [NQ-1:0] active, kicked, waiting;
-  for (genvar q = 0; q < NQ; q++) begin : g_q
-    assign kick[q]    = notified_q && notify_queue == 16'(q);
-    assign active[q]  = live && q_enable[q];
+  logic [N-1:0] active, kicked, waiting;
+  for (genvar q = 0; q < N; q++) begin : g_q
+    assign kick[q]    = notified_q[q / NQ] && notify_queue[q / NQ] == 16'(q % NQ);
+    assign active[q]  = live[q / NQ] && q_enable[q];
     assign kicked[q]  = active[q] && kick_q[q];
     assign waiting[q] = active[q] && want[q] && last_avail_q[q] != avail_idx_q[q];
   end
@@ -216,12 +233,12 @@ module virtio_vq
   n_t          out_q;  // bursts not yet answered
 
   always_comb begin
-    rq_valid = live && state_q inside {S_GET, S_PUT};
+    rq_valid = cur_live && state_q inside {S_GET, S_PUT};
     rq_write = state_q == S_PUT;
     rq_addr  = state_q == S_PUT ? {put_addr, 2'b0} : {get_addr[63:2], 2'b0};
     rq_len   = '0;
     if (state_q == S_REQ) begin
-      rq_valid = live && !err_q;
+      rq_valid = cur_live && !err_q;
       rq_write = write_q;
       rq_addr  = {seg_addr_q[63:2], 2'b0};
       rq_len   = 8'(reach >> LB);
@@ -242,6 +259,8 @@ module virtio_vq
   assign m_axi_bready  = 1'b1;
   assign m_axi_rready  = 1'b1;
 
+  assign m_axi_aruser = m_axi_awuser;
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       ax_q  <= 1'b0;
@@ -250,6 +269,7 @@ module virtio_vq
       if ((m_axi_awvalid && m_axi_awready) || (m_axi_arvalid && m_axi_arready)) ax_q <= 1'b0;
       if (rq_take) begin
         ax_q         <= 1'b1;
+        m_axi_awuser <= 3'(cf);
         ax_write_q   <= rq_write;
         m_axi_awaddr <= rq_addr;
         m_axi_awlen  <= rq_len;
@@ -423,10 +443,16 @@ module virtio_vq
   assign done     = ring_beat && !m_axi_rresp[1] && get_q == G_FLAGS;
   assign past_end = state_q == S_LOAD && idx_q == part_end;
 
-  assign needs_reset = fail;
-  assign isr_queue   = done && !field[0];  // VRING_AVAIL_F_NO_INTERRUPT
-  assign irq_valid   = (fail && config_vector != NO_VECTOR) || (isr_queue && vector != NO_VECTOR);
-  assign irq_vector  = fail ? config_vector[4:0] : vector[4:0];
+  logic        interrupt;
+  logic [15:0] cfg_vector;
+
+  assign interrupt   = done && !field[0];  // VRING_AVAIL_F_NO_INTERRUPT
+  assign cfg_vector  = config_vector[cf];
+  assign needs_reset = NF'(fail) << cf;
+  assign isr_queue   = NF'(interrupt) << cf;
+  assign irq_valid   = (fail && cfg_vector != NO_VECTOR) || (interrupt && vector != NO_VECTOR);
+  assign irq_fn      = 3'(cf);
+  assign irq_vector  = fail ? cfg_vector[4:0] : vector[4:0];
 
   assign chain       = state_q inside {S_READY, S_LOAD, S_SEEK, S_REQ, S_DRAIN};
   assign chain_queue = 16'(cq_q);
@@ -437,15 +463,15 @@ module virtio_vq
   assign op_err      = op_done && err_q;
 
   assign idle = state_q == S_IDLE && out_q == '0;
-  assign busy = !idle || notified_q || kicked != '0 || waiting != '0;
+  assign busy = !idle || notified_q != '0 || kicked != '0 || waiting != '0;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       state_q    <= S_IDLE;
-      notified_q <= 1'b0;
+      notified_q <= '0;
       flush_q    <= 1'b0;
       kick_q     <= '1;
-      for (int q = 0; q < NQ; q++) begin
+      for (int q = 0; q < N; q++) begin
         avail_idx_q[q]  <= '0;
         last_avail_q[q] <= '0;
         used_idx_q[q]   <= '0;
@@ -474,7 +500,7 @@ module virtio_vq
 
       case (state_q)
         S_IDLE: begin
-          for (int q = 0; q < NQ; q++) begin
+          for (int q = 0; q < N; q++) begin
             if (!active[q]) begin
               kick_q[q]       <= 1'b1;
               avail_idx_q[q]  <= '0;
@@ -495,7 +521,7 @@ module virtio_vq
         end
 
         S_GET: begin
-          if (!live) state_q <= S_IDLE;
+          if (!cur_live) state_q <= S_IDLE;
           else if (rq_take) state_q <= S_GET_DATA;
         end
 
@@ -539,7 +565,7 @@ module virtio_vq
         end
 
         S_READY: begin
-          if (!live) begin
+          if (!cur_live) begin
             state_q <= S_IDLE;
           end else if (fin) begin
             put_q   <= P_ID;
@@ -582,7 +608,7 @@ module virtio_vq
         end
 
         S_REQ: begin
-          if (!live || err_q) begin
+          if (!cur_live || err_q) begin
             err_q   <= 1'b1;
             state_q <= S_DRAIN;
           end else if (rq_take) begin
@@ -602,7 +628,7 @@ module virtio_vq
         S_DRAIN: if (op_done) state_q <= S_READY;
 
         S_PUT: begin
-          if (!live) state_q <= S_IDLE;
+          if (!cur_live) state_q <= S_IDLE;
           else if (rq_take) state_q <= S_PUT_DATA;
         end
 

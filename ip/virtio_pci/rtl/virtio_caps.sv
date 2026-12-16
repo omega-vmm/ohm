@@ -1,10 +1,11 @@
 // The chip's capabilities in configuration space, from CAPS_DW, served on
-// the hard IP's cfg_ext: CAPS, read-only, and in the PF a
+// the hard IP's cfg_ext: CAPS, read-only, and in each of the NF functions a
 // virtio_pci_cfg_cap at WINDOW_DW (virtio 1.4, 4.1.4.9). Its pci_cfg_data
-// is a window into BAR0: a 1, 2 or 4-byte access within a DW at the offset
-// bar 0 and length select is one on m_axil_*, memory enabled or not, and a
-// read loads what it read.
+// is a window into the function's BAR0: a 1, 2 or 4-byte access within a
+// DW at the offset bar 0 and length select is one on m_axil_*, at
+// {function, offset}, memory enabled or not, and a read loads what it read.
 module virtio_caps #(
+    parameter int          NF,
     parameter int          BAR0_W,
     parameter int          CAPS_DW,
     parameter int          CAPS_DWS,
@@ -25,7 +26,7 @@ module virtio_caps #(
 
     output logic              m_axil_awvalid,
     input  logic              m_axil_awready,
-    output logic [BAR0_W-1:0] m_axil_awaddr,
+    output logic [BAR0_W+2:0] m_axil_awaddr,
     output logic              m_axil_wvalid,
     input  logic              m_axil_wready,
     output logic [31:0]       m_axil_wdata,
@@ -34,7 +35,7 @@ module virtio_caps #(
     output logic              m_axil_bready,
     output logic              m_axil_arvalid,
     input  logic              m_axil_arready,
-    output logic [BAR0_W-1:0] m_axil_araddr,
+    output logic [BAR0_W+2:0] m_axil_araddr,
     input  logic              m_axil_rvalid,
     output logic              m_axil_rready,
     input  logic [31:0]       m_axil_rdata,
@@ -53,24 +54,36 @@ module virtio_caps #(
     return d;
   endfunction
 
-  logic [7:0]  bar_q;
-  logic [31:0] off_q, len_q, data_q;
+  // Each function's window registers; fn's are those of the access.
+  logic [7:0]  bar_q[NF];
+  logic [31:0] off_q[NF], len_q[NF], data_q[NF];
+  logic [7:0]  bar;
+  logic [31:0] off, len, data;
+  localparam int FW = NF > 1 ? $clog2(NF) : 1;
+
+  logic [FW-1:0] fn, win_fn_q;
   logic [3:0]  be;
-  logic        pf, win;
+  logic        ours, win;
+
+  assign ours = cfg_ext_function_number < 8'(NF);
+  assign fn   = cfg_ext_function_number[FW-1:0];
+  assign bar  = ours ? bar_q[fn] : '0;
+  assign off  = ours ? off_q[fn] : '0;
+  assign len  = ours ? len_q[fn] : '0;
+  assign data = ours ? data_q[fn] : '0;
 
   always_comb begin
-    case (len_q)
-      32'd1:   be = 4'b0001 << off_q[1:0];
-      32'd2:   be = off_q[0] ? 4'b0000 : 4'b0011 << off_q[1:0];
-      32'd4:   be = off_q[1:0] != 2'd0 ? 4'b0000 : 4'b1111;
+    case (len)
+      32'd1:   be = 4'b0001 << off[1:0];
+      32'd2:   be = off[0] ? 4'b0000 : 4'b0011 << off[1:0];
+      32'd4:   be = off[1:0] != 2'd0 ? 4'b0000 : 4'b1111;
       default: be = 4'b0000;
     endcase
-    if (bar_q != 8'd0) be = 4'b0000;
+    if (bar != 8'd0) be = 4'b0000;
   end
 
-  assign pf  = cfg_ext_function_number == 8'd0;
-  assign win = pf && cfg_ext_register_number == R_DATA && be != 4'b0000 &&
-               off_q[31:BAR0_W] == '0;
+  assign win = ours && cfg_ext_register_number == R_DATA && be != 4'b0000 &&
+               off[31:BAR0_W] == '0;
 
   logic [9:0]  caps_dw;
   logic [31:0] caps, regs;
@@ -79,24 +92,24 @@ module virtio_caps #(
   assign caps    = caps_dw < 10'(CAPS_DWS) ? CAPS[caps_dw[$clog2(CAPS_DWS)-1:0]] : '0;
 
   always_comb begin
-    regs = '0;
-    if (pf) begin
-      case (cfg_ext_register_number)
-        R_BAR:   regs = {24'h0, bar_q};
-        R_OFF:   regs = off_q;
-        R_LEN:   regs = len_q;
-        R_DATA:  regs = data_q;
-        default: ;
-      endcase
-    end
+    case (cfg_ext_register_number)
+      R_BAR:   regs = {24'h0, bar};
+      R_OFF:   regs = off;
+      R_LEN:   regs = len;
+      R_DATA:  regs = data;
+      default: regs = '0;
+    endcase
   end
 
-  // A window access: its address phases, then its response.
+  // A window read: its address phase, then its response, which loads the
+  // data register of function win_fn_q with the lanes be_q took.
   logic        aw_q, w_q, b_q, ar_q, r_q;
+  logic [3:0]  be_q;
+  logic [1:0]  lane_q;
   logic [31:0] mask, ldata;
 
-  assign mask  = {{8{be[3]}}, {8{be[2]}}, {8{be[1]}}, {8{be[0]}}} >> {off_q[1:0], 3'b0};
-  assign ldata = (data_q & ~mask) | (m_axil_rdata >> {off_q[1:0], 3'b0} & mask);
+  assign mask  = {{8{be_q[3]}}, {8{be_q[2]}}, {8{be_q[1]}}, {8{be_q[0]}}} >> {lane_q, 3'b0};
+  assign ldata = (data_q[win_fn_q] & ~mask) | (m_axil_rdata >> {lane_q, 3'b0} & mask);
 
   assign m_axil_awvalid = aw_q;
   assign m_axil_wvalid  = w_q;
@@ -107,10 +120,12 @@ module virtio_caps #(
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      bar_q                   <= '0;
-      off_q                   <= '0;
-      len_q                   <= '0;
-      data_q                  <= '0;
+      for (int f = 0; f < NF; f++) begin
+        bar_q[f]  <= '0;
+        off_q[f]  <= '0;
+        len_q[f]  <= '0;
+        data_q[f] <= '0;
+      end
       aw_q                    <= 1'b0;
       w_q                     <= 1'b0;
       b_q                     <= 1'b0;
@@ -125,17 +140,17 @@ module virtio_caps #(
       if (m_axil_bvalid) b_q <= 1'b0;
       if (r_q && m_axil_rvalid) begin
         r_q                     <= 1'b0;
-        data_q                  <= ldata;
+        data_q[win_fn_q]        <= ldata;
         cfg_ext_read_data       <= ldata;
         cfg_ext_read_data_valid <= 1'b1;
       end
 
-      if (cfg_ext_write_received && pf) begin
+      if (cfg_ext_write_received && ours) begin
         case (cfg_ext_register_number)
-          R_BAR:   if (cfg_ext_write_byte_enable[0]) bar_q <= cfg_ext_write_data[7:0];
-          R_OFF:   off_q <= merge(off_q, cfg_ext_write_data, cfg_ext_write_byte_enable);
-          R_LEN:   len_q <= merge(len_q, cfg_ext_write_data, cfg_ext_write_byte_enable);
-          R_DATA:  data_q <= merge(data_q, cfg_ext_write_data, cfg_ext_write_byte_enable);
+          R_BAR:   if (cfg_ext_write_byte_enable[0]) bar_q[fn] <= cfg_ext_write_data[7:0];
+          R_OFF:   off_q[fn] <= merge(off, cfg_ext_write_data, cfg_ext_write_byte_enable);
+          R_LEN:   len_q[fn] <= merge(len, cfg_ext_write_data, cfg_ext_write_byte_enable);
+          R_DATA:  data_q[fn] <= merge(data, cfg_ext_write_data, cfg_ext_write_byte_enable);
           default: ;
         endcase
       end
@@ -143,16 +158,19 @@ module virtio_caps #(
         aw_q          <= 1'b1;
         w_q           <= 1'b1;
         b_q           <= 1'b1;
-        m_axil_awaddr <= {off_q[BAR0_W-1:2], 2'b00};
-        m_axil_wdata  <= merge(data_q, cfg_ext_write_data, cfg_ext_write_byte_enable) <<
-                         {off_q[1:0], 3'b0};
+        m_axil_awaddr <= {3'(fn), off[BAR0_W-1:2], 2'b00};
+        m_axil_wdata  <= merge(data, cfg_ext_write_data, cfg_ext_write_byte_enable) <<
+                         {off[1:0], 3'b0};
         m_axil_wstrb  <= be;
       end
 
       if (cfg_ext_read_received && win) begin
         ar_q          <= 1'b1;
         r_q           <= 1'b1;
-        m_axil_araddr <= {off_q[BAR0_W-1:2], 2'b00};
+        win_fn_q      <= fn;
+        be_q          <= be;
+        lane_q        <= off[1:0];
+        m_axil_araddr <= {3'(fn), off[BAR0_W-1:2], 2'b00};
       end else if (cfg_ext_read_received) begin
         cfg_ext_read_data       <= caps | regs;
         cfg_ext_read_data_valid <= 1'b1;

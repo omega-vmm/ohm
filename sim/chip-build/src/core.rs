@@ -359,7 +359,19 @@ pub(crate) fn implement(
         )
     };
     Ok(format!(
-        "impl ::pcie_sim::rtl::Core for {ty} {{
+        "impl {ty} {{
+/// Drives the core's inputs from `input`.
+fn drive(&mut self, input: &::pcie_sim::rtl::CoreIn) {{
+{drive}}}
+
+/// The core's outputs.
+fn sample(&self) -> ::pcie_sim::rtl::CoreOut {{
+let mut output = ::pcie_sim::rtl::CoreOut::default();
+{sample}output
+}}
+}}
+
+impl ::pcie_sim::rtl::Core for {ty} {{
 const IDENTITY: ::pcie_sim::Identity = super::IDENTITY;
 {links}const ETH: bool = {eth};
 
@@ -372,9 +384,10 @@ fn width(&self) -> usize {{
 }}
 
 fn cycle(&mut self, input: &::pcie_sim::rtl::CoreIn) -> ::pcie_sim::rtl::CoreOut {{
-{drive}self.eval();
-let mut output = ::pcie_sim::rtl::CoreOut::default();
-{sample}self.tick();
+self.drive(input);
+self.eval();
+let output = self.sample();
+self.tick();
 output
 }}
 

@@ -67,7 +67,7 @@ fn a_short_receive_buffer_drops_the_frame() {
     n.post_chain(vec![short]);
     n.arrive(&f);
     assert_eq!(n.d.take_used(RXQ), Some((0, 0)), "returned empty");
-    n.rx.clear();
+    n.rx[0].clear();
     n.post(1);
     assert_eq!(n.recv(), None, "the frame is gone");
     n.arrive(&f);

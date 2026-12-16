@@ -151,29 +151,19 @@ impl Chip {
         let library = out.join("gen");
         let scratch = out.join("peakrdl");
         let regs = self.regblock(kit, "regs", &self.manifest.pcie, &scratch, &library)?;
-        if self.manifest.pcie.total_vfs() != 0 && regs.window != 0 {
-            return Err(ChipError::new(
-                "a virtio_pci_cfg_cap with VFs is not supported",
-            ));
-        }
         let groups = core::groups(&read(&kit.root.join(SVH))?);
         let mut links = Vec::new();
         for (name, link) in &self.manifest.link {
             core::check_link_name(name, &groups)
                 .map_err(|e| ChipError::new(format!("{}: {e}", manifest.display())))?;
             let regs = self.regblock(kit, name, &link.pcie, &scratch, &library)?;
-            if !regs.caps.is_empty() {
-                return Err(ChipError::new(format!(
-                    "{name}.rdl: capabilities are link 0's alone"
-                )));
-            }
             links.push((name.clone(), regs));
         }
 
         let (sv, svh) = self.sources()?;
         write(
             &library.join(format!("{}_pcie_pkg.sv", self.name)),
-            &sv::package(self, &regs),
+            &sv::package(self, &regs, &links),
         )?;
         write(
             &library.join(format!("{}.core", self.name)),

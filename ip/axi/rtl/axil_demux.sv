@@ -49,6 +49,7 @@ module axil_demux #(
 );
 
   localparam int SEL_W = $clog2(N + 1);
+  localparam int IDX_W = N > 1 ? $clog2(N) : 1;
 
   typedef enum logic [1:0] {D_IDLE, D_REQ, D_RESP} state_t;
   state_t state_q;
@@ -72,7 +73,10 @@ module axil_demux #(
     end
   end
 
+  logic [IDX_W-1:0] idx;  // sel_q, when it hits
+
   assign hit = sel_q != SEL_W'(N);
+  assign idx = IDX_W'(sel_q);
 
   assign s_axil_awready = take_w;
   assign s_axil_wready  = take_w;
@@ -95,19 +99,19 @@ module axil_demux #(
     s_axil_rdata   = '0;
     s_axil_rresp   = 2'b00;
     if (state_q == D_REQ && hit) begin
-      m_axil_awvalid[sel_q] = we_q && !aw_done_q;
-      m_axil_wvalid[sel_q]  = we_q && !w_done_q;
-      m_axil_arvalid[sel_q] = !we_q;
+      m_axil_awvalid[idx] = we_q && !aw_done_q;
+      m_axil_wvalid[idx]  = we_q && !w_done_q;
+      m_axil_arvalid[idx] = !we_q;
     end
     if (state_q == D_RESP) begin
       if (hit) begin
-        m_axil_bready[sel_q] = we_q && s_axil_bready;
-        m_axil_rready[sel_q] = !we_q && s_axil_rready;
-        s_axil_bvalid        = we_q && m_axil_bvalid[sel_q];
-        s_axil_bresp         = m_axil_bresp[sel_q];
-        s_axil_rvalid        = !we_q && m_axil_rvalid[sel_q];
-        s_axil_rdata         = m_axil_rdata[sel_q];
-        s_axil_rresp         = m_axil_rresp[sel_q];
+        m_axil_bready[idx] = we_q && s_axil_bready;
+        m_axil_rready[idx] = !we_q && s_axil_rready;
+        s_axil_bvalid        = we_q && m_axil_bvalid[idx];
+        s_axil_bresp         = m_axil_bresp[idx];
+        s_axil_rvalid        = !we_q && m_axil_rvalid[idx];
+        s_axil_rdata         = m_axil_rdata[idx];
+        s_axil_rresp         = m_axil_rresp[idx];
       end else begin
         s_axil_bvalid = we_q;
         s_axil_rvalid = !we_q;
@@ -116,8 +120,8 @@ module axil_demux #(
   end
 
   logic aw_ok, w_ok;
-  assign aw_ok = aw_done_q || (hit && m_axil_awready[sel_q]);
-  assign w_ok  = w_done_q || (hit && m_axil_wready[sel_q]);
+  assign aw_ok = aw_done_q || (hit && m_axil_awready[idx]);
+  assign w_ok  = w_done_q || (hit && m_axil_wready[idx]);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -143,7 +147,7 @@ module axil_demux #(
             aw_done_q <= !(aw_ok && w_ok) && aw_ok;
             w_done_q  <= !(aw_ok && w_ok) && w_ok;
             if (aw_ok && w_ok) state_q <= D_RESP;
-          end else if (m_axil_arready[sel_q]) begin
+          end else if (m_axil_arready[idx]) begin
             state_q <= D_RESP;
           end
         end

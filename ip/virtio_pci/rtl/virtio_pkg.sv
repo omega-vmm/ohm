@@ -3,6 +3,7 @@ package virtio_pkg;
   localparam logic [63:0] F_VERSION_1       = 64'h1 << 32;
   localparam logic [63:0] F_ACCESS_PLATFORM = 64'h1 << 33;
   localparam logic [63:0] F_ORDER_PLATFORM  = 64'h1 << 36;
+  localparam logic [63:0] F_SR_IOV          = 64'h1 << 37;
   // Offered by every chip, a PCIe device: its DMA crosses the platform,
   // IOMMU and all, and is ordered as a hardware device's.
   localparam logic [63:0] F_PLATFORM = F_VERSION_1 | F_ACCESS_PLATFORM | F_ORDER_PLATFORM;

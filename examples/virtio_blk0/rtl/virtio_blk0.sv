@@ -8,9 +8,10 @@ module virtio_blk0
     parameter int BAR0_W = virtio_blk0_pcie_pkg::BAR0_W,
     parameter int DATA_W = 512
 ) (
-    input  logic clk,
-    input  logic rst_n,
-    output logic busy,
+    input  logic       clk,
+    input  logic       rst_n,
+    input  logic [7:0] fn_active,
+    output logic       busy,
     `PCIE_BAR0,
     `PCIE_DMA,
     `PCIE_MSIX,
@@ -34,7 +35,7 @@ module virtio_blk0
 
   virtio_blk0_regs u_regs (
       .clk,
-      .rst           (!rst_n),
+      .rst           (!rst_n || !fn_active[0]),
       .s_axil_awvalid(m_axil_awvalid), .s_axil_awready(m_axil_awready),
       .s_axil_awaddr (m_axil_awaddr),  .s_axil_awprot (3'b000),
       .s_axil_wvalid (m_axil_wvalid),  .s_axil_wready (m_axil_wready),
@@ -62,6 +63,7 @@ module virtio_blk0
   assign hwif_in.ISR.CONFIG.hwclr = dev_reset;
 
   virtio_pci #(
+      .NF       (1),
       .BAR0_W   (BAR0_W),
       .REGS_W   (REGS_W),
       .CAPS_DW  (virtio_blk0_pcie_pkg::CAPS_DW),
@@ -75,6 +77,7 @@ module virtio_blk0
       .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
+      .fn_active       (fn_active[0]),
       .common_req      (hwif_out.COMMON.req),
       .common_dw       (hwif_out.COMMON.addr[5:2]),
       .common_req_is_wr(hwif_out.COMMON.req_is_wr),
@@ -115,5 +118,8 @@ module virtio_blk0
         .rdata(ram_rdata[32*i+:32])
     );
   end
+
+  logic unused;
+  assign unused = ^fn_active[7:1];
 
 endmodule
