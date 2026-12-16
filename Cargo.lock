@@ -235,6 +235,8 @@ dependencies = [
  "chip-server",
  "pci-host",
  "pcie-sim",
+ "virtio-bindings",
+ "virtio-pci",
 ]
 
 [[package]]
