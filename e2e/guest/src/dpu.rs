@@ -6,7 +6,8 @@
 //! default OVS bridge does. A frame missing in the eSwitch's flow table
 //! takes the slow path to OVS, which offloads a flow for those after it.
 //! Once the host is done, the flows offloaded each way between the host's
-//! PF and the uplink must have counted its pings.
+//! PF and the uplink must have counted its pings, and OVS must have
+//! offloaded its flood of the host's ARP request.
 //!
 //! The host's PF reaches the machine's tap through it, and its VFs come up.
 
@@ -109,6 +110,9 @@ fn ecpf() -> Result<()> {
         bridge.extend(["--", "add-port", "br0", rep]);
     }
     sys::run("ovs-vsctl", &bridge)?;
+    // The bridge's own port takes no floods: the eSwitch reaches the DPU's
+    // own stack only by its slow path, so a flood to it stays in software.
+    sys::run("ovs-ofctl", &["mod-port", "br0", "br0", "no-flood"])?;
     ok(format_args!("OVS bridge br0 of {}", reps.join(", ")));
 
     step(READY);
@@ -127,9 +131,14 @@ fn ecpf() -> Result<()> {
             "IPv4 flows offloaded from {from} to {to} counted {packets} frames"
         ));
     }
+    let floods = (flows.lines())
+        .filter(|f| f.contains("in_port(pf0hpf)"))
+        .filter(|f| f.split("actions:").nth(1).is_some_and(|a| a.contains(',')))
+        .count();
+    ensure!(floods > 0, "no flood from pf0hpf offloaded in\n{flows}");
+    ok(format_args!("floods offloaded from pf0hpf = {floods}"));
     let slow: u64 = attr(Path::new("/sys/class/net/pf0hpf/statistics"), "rx_packets")?.parse()?;
-    // Each ping would without offload; with it, those before a flow, and
-    // what OVS floods, which the eSwitch cannot.
+    // Each ping would without offload; with it, those before a flow.
     ensure!(
         slow < PINGS,
         "{slow} of the host PF's frames took the slow path, not fewer than its {PINGS} pings"
