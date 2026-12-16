@@ -3,8 +3,9 @@
 //!
 //! A chip's build script calls `build`, which generates its register block
 //! and packages, Verilates it, and writes `chip.rs` for its `lib.rs` to
-//! include: its `regs`, its `IDENTITY`, the core's model, and `Top`, the
-//! chip on the AXI bridge in Rust. The IP library and the tools come from
+//! include: its `regs`, its `IDENTITY`, those of each other link in a
+//! module named after it, the core's model, and `Top`, the chip on the AXI
+//! bridge in Rust. The IP library and the tools come from
 //! the checkout of this crate, `Kit::here`, so a chip may live anywhere.
 
 mod core;
@@ -13,7 +14,7 @@ mod rdl;
 mod rust;
 mod sv;
 
-pub use manifest::{Manifest, Msix, Pcie, Sriov};
+pub use manifest::{Link, Manifest, Msix, Pcie, Sriov};
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -141,45 +142,34 @@ impl Chip {
         Ok((sv, svh))
     }
 
-    /// Generates the register block, the chip's packages and its `FuseSoC`
-    /// core in `out`, the library to find the core in, and checks
-    /// `chip.toml` against `regs.rdl`. Files that would not change are
-    /// left alone.
+    /// Generates the register block of each link, the chip's packages and
+    /// its `FuseSoC` core in `out`, the library to find the core in, and
+    /// checks `chip.toml` against the registers. Files that would not
+    /// change are left alone.
     pub fn generate(&self, kit: &Kit, out: &Path) -> Result<Generated, ChipError> {
-        let rdl = self.dir.join("regs.rdl");
-        let regs = rdl::elaborate(kit, &rdl)?;
-        let addrmap = format!("{}_regs", self.name);
-        if regs.name != addrmap {
-            return Err(ChipError::new(format!(
-                "{}: the addrmap is {}; name it {addrmap}",
-                rdl.display(),
-                regs.name
-            )));
-        }
-        let pcie = &self.manifest.pcie;
-        (pcie.check(regs.size)).map_err(|e| {
-            ChipError::new(format!("{}: {e}", self.dir.join("chip.toml").display()))
-        })?;
-        if pcie.total_vfs() != 0 && regs.window != 0 {
+        let manifest = self.dir.join("chip.toml");
+        let library = out.join("gen");
+        let scratch = out.join("peakrdl");
+        let regs = self.regblock(kit, "regs", &self.manifest.pcie, &scratch, &library)?;
+        if self.manifest.pcie.total_vfs() != 0 && regs.window != 0 {
             return Err(ChipError::new(
                 "a virtio_pci_cfg_cap with VFs is not supported",
             ));
         }
+        let groups = core::groups(&read(&kit.root.join(SVH))?);
+        let mut links = Vec::new();
+        for (name, link) in &self.manifest.link {
+            core::check_link_name(name, &groups)
+                .map_err(|e| ChipError::new(format!("{}: {e}", manifest.display())))?;
+            let regs = self.regblock(kit, name, &link.pcie, &scratch, &library)?;
+            if !regs.caps.is_empty() {
+                return Err(ChipError::new(format!(
+                    "{name}.rdl: capabilities are link 0's alone"
+                )));
+            }
+            links.push((name.clone(), regs));
+        }
 
-        let library = out.join("gen");
-        let scratch = out.join("peakrdl");
-        let mut peakrdl = Command::new(kit.tool(".venv/bin/peakrdl")?);
-        peakrdl
-            .args(["regblock", "--cpuif", "axi4-lite-flat", "-o"])
-            .arg(&scratch)
-            .arg(&rdl);
-        for dir in kit.ip_dirs()? {
-            peakrdl.arg("-I").arg(dir);
-        }
-        output(&mut peakrdl)?;
-        for file in [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")] {
-            write(&library.join(&file), &read(&scratch.join(&file))?)?;
-        }
         let (sv, svh) = self.sources()?;
         write(
             &library.join(format!("{}_pcie_pkg.sv", self.name)),
@@ -189,7 +179,60 @@ impl Chip {
             &library.join(format!("{}.core", self.name)),
             &sv::core(self, &sv, &svh),
         )?;
-        Ok(Generated { library, regs })
+        Ok(Generated {
+            library,
+            regs,
+            links,
+        })
+    }
+
+    /// The register file of a link, `<file>.rdl`: the addrmap
+    /// `<chip>_regs` of link 0's `regs.rdl`, `<chip>_<file>_regs` of
+    /// another's. Generates its block in `library`, and checks that `pcie`
+    /// has room for it.
+    fn regblock(
+        &self,
+        kit: &Kit,
+        file: &str,
+        pcie: &Pcie,
+        scratch: &Path,
+        library: &Path,
+    ) -> Result<rdl::Regs, ChipError> {
+        let rdl = self.dir.join(format!("{file}.rdl"));
+        let regs = rdl::elaborate(kit, &rdl)?;
+        let addrmap = self.addrmap(file);
+        if regs.name != addrmap {
+            return Err(ChipError::new(format!(
+                "{}: the addrmap is {}; name it {addrmap}",
+                rdl.display(),
+                regs.name
+            )));
+        }
+        (pcie.check(regs.size)).map_err(|e| {
+            ChipError::new(format!("{}: {e}", self.dir.join("chip.toml").display()))
+        })?;
+        let mut peakrdl = Command::new(kit.tool(".venv/bin/peakrdl")?);
+        peakrdl
+            .args(["regblock", "--cpuif", "axi4-lite-flat", "-o"])
+            .arg(scratch)
+            .arg(&rdl);
+        for dir in kit.ip_dirs()? {
+            peakrdl.arg("-I").arg(dir);
+        }
+        output(&mut peakrdl)?;
+        for file in [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")] {
+            write(&library.join(&file), &read(&scratch.join(&file))?)?;
+        }
+        Ok(regs)
+    }
+
+    /// The addrmap of register file `<file>.rdl`.
+    pub(crate) fn addrmap(&self, file: &str) -> String {
+        if file == "regs" {
+            format!("{}_regs", self.name)
+        } else {
+            format!("{}_{file}_regs", self.name)
+        }
     }
 }
 
@@ -213,7 +256,12 @@ pub struct Generated {
     /// The directory of the chip's `FuseSoC` core, a library for `FuseSoC`.
     pub library: PathBuf,
     regs: rdl::Regs,
+    /// The registers of each link but link 0, by name.
+    links: Vec<(String, rdl::Regs)>,
 }
+
+/// The groups of ports a core declares.
+const SVH: &str = "ip/axi/rtl/pcie_core.svh";
 
 /// Builds the chip whose build script this is; a build that fails exits.
 #[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
@@ -230,7 +278,11 @@ fn try_build() -> Result<(), ChipError> {
     let dir = PathBuf::from(env("CARGO_MANIFEST_DIR")?);
     let out = PathBuf::from(env("OUT_DIR")?);
     let chip = Chip::new(env("CARGO_PKG_NAME")?, &dir)?;
-    for path in ["chip.toml", "regs.rdl", "rtl"] {
+    let rdls = chip.manifest.link.keys().map(|l| format!("{l}.rdl"));
+    for path in ["chip.toml".into(), "regs.rdl".into(), "rtl".into()]
+        .into_iter()
+        .chain(rdls)
+    {
         println!("cargo::rerun-if-changed={}", dir.join(path).display());
     }
     let kit = Kit::here();
@@ -240,8 +292,8 @@ fn try_build() -> Result<(), ChipError> {
         .library(&generated.library)
         .model(&chip.core())?;
     verilate::link()?;
-    let svh = read(&kit.root.join("ip/axi/rtl/pcie_core.svh"))?;
-    let code = rust::chip(&chip, &generated.regs, &model, &svh)
+    let svh = read(&kit.root.join(SVH))?;
+    let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
         .map_err(|e| ChipError::new(format!("{}/rtl/{}.sv:\n{e}", dir.display(), chip.name)))?;
     let path = out.join("chip.rs");
     write(&path, &code)?;

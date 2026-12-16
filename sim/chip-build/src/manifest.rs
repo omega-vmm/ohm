@@ -1,6 +1,7 @@
 //! `chip.toml`: what a chip is, beyond its registers and logic.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -13,10 +14,23 @@ pub struct Manifest {
     pub ethernet: bool,
     /// The guest's check of the chip: an `e2e-guest` command line.
     pub e2e: Option<String>,
+    /// Link 0's function.
+    pub pcie: Pcie,
+    /// The chip's other links, 1 and on in order of name, each a function
+    /// on a hard IP of its own. A link's name prefixes its core's ports,
+    /// and names `<name>.rdl`, its registers.
+    #[serde(default)]
+    pub link: BTreeMap<String, Link>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Link {
     pub pcie: Pcie,
 }
 
-/// The chip's PCI Express function, as its configuration space presents it.
+/// A PCI Express function of the chip, as its configuration space presents
+/// it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Pcie {

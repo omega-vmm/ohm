@@ -146,3 +146,5 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.virtio_net0]
 opt-level = 2
+[profile.dev.package.dpu0]
+opt-level = 2

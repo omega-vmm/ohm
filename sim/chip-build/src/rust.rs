@@ -1,6 +1,7 @@
 //! `chip.rs`, which a chip's `lib.rs` includes.
 
 use crate::Chip;
+use crate::manifest::Pcie;
 use crate::rdl::Regs;
 use std::fmt::Write as _;
 use verilate::Model;
@@ -68,8 +69,7 @@ fn regs(regs: &Regs) -> String {
     out
 }
 
-fn identity(chip: &Chip, regs: &Regs) -> String {
-    let p = &chip.manifest.pcie;
+fn identity(p: &Pcie, regs: &Regs) -> String {
     let mut caps = String::new();
     for dw in &regs.caps {
         write!(caps, "\n        {},", hex((*dw).into(), 32)).unwrap();
@@ -123,7 +123,13 @@ fn model_type(top: &str) -> String {
 }
 
 /// `chip.rs`, with the groups of ports `svh`, `pcie_core.svh`, defines.
-pub(crate) fn chip(chip: &Chip, r: &Regs, model: &Model, svh: &str) -> Result<String, String> {
+pub(crate) fn chip(
+    chip: &Chip,
+    r: &Regs,
+    links: &[(String, Regs)],
+    model: &Model,
+    svh: &str,
+) -> Result<String, String> {
     let name = &chip.name;
     let ty = model_type(&model.top);
     let core = crate::core::implement(model, &ty, svh, &chip.manifest, !r.caps.is_empty())?;
@@ -144,8 +150,8 @@ pub(crate) fn chip(chip: &Chip, r: &Regs, model: &Model, svh: &str) -> Result<St
 pub mod regs {{
 {regs}}}
 
-/// What `{name}` presents on PCI Express, from `chip.toml`.
-{identity}
+/// What `{name}` presents on PCI Express on link 0, from `chip.toml`.
+{identity}{links}
 mod model {{
     include!(concat!(env!(\"OUT_DIR\"), \"/{top}.rs\"));
 
@@ -160,11 +166,58 @@ pub type Top = ::pcie_sim::bridge::AxiBridge<::pcie_sim::rtl::RtlDevice<{ty}>>;
 mod conformance {{
     ::pcie_sim::endpoint_conformance!(crate::Top);
     ::chip_server::conformance!(crate::Top);
-}}
+{conformance}}}
 ",
         dir = chip.dir.display(),
         regs = regs(r),
-        identity = identity(chip, r),
+        identity = identity(&chip.manifest.pcie, r),
+        links = link_modules(chip, links),
+        conformance = link_conformance(links),
         top = model.top,
     ))
+}
+
+/// A module for each link but link 0: its `regs` and `IDENTITY`.
+fn link_modules(chip: &Chip, links: &[(String, Regs)]) -> String {
+    let mut out = String::new();
+    for (name, r) in links {
+        write!(
+            out,
+            "
+/// `{chip}`'s link `{name}`.
+pub mod {name} {{
+    /// Its registers, from `{name}.rdl`.
+    pub mod regs {{
+{regs}    }}
+
+    /// What it presents on PCI Express, from `chip.toml`.
+    {identity}}}
+",
+            chip = chip.name,
+            regs = regs(r),
+            identity = identity(&chip.manifest.link[name].pcie, r),
+        )
+        .unwrap();
+    }
+    out
+}
+
+/// The conformance tests of each link but link 0, as a chip of its own.
+fn link_conformance(links: &[(String, Regs)]) -> String {
+    let mut out = String::new();
+    for (i, (name, _)) in links.iter().enumerate() {
+        write!(
+            out,
+            "
+    mod {name} {{
+        type Link = ::pcie_sim::chip::Link<crate::Top, {link}>;
+        ::pcie_sim::endpoint_conformance!(Link);
+        ::chip_server::conformance!(Link);
+    }}
+",
+            link = i + 1,
+        )
+        .unwrap();
+    }
+    out
 }

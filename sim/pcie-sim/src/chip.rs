@@ -141,6 +141,39 @@ pub trait Chip: std::fmt::Debug + Sized + 'static {
     fn flush_trace(&mut self) {}
 }
 
+/// Chip `C` as its link `N` shows it: a chip of one link, its others
+/// reset with it, then up but idle.
+#[derive(Debug)]
+pub struct Link<C, const N: usize>(pub C);
+
+impl<C: Chip, const N: usize> Chip for Link<C, N> {
+    const IDENTITY: Identity = C::LINKS[N];
+    const ETH: bool = C::ETH;
+
+    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
+        Self(C::new(trace, plusargs))
+    }
+
+    fn cycle(&mut self, input: &ChipIn) -> ChipOut {
+        let mut links = [LinkIn {
+            rst_n: input.links[0].rst_n,
+            ..LinkIn::default()
+        }; MAX_LINKS];
+        links[N] = input.links[0];
+        let out = self.0.cycle(&ChipIn {
+            links,
+            eth: input.eth,
+        });
+        let mut links = [LinkOut::default(); MAX_LINKS];
+        links[0] = out.links[N];
+        ChipOut { links, ..out }
+    }
+
+    fn flush_trace(&mut self) {
+        self.0.flush_trace();
+    }
+}
+
 /// A `tuser` wider than 64 bits, as a Verilated model has it.
 pub const fn words(v: u128) -> [u32; 3] {
     [v as u32, (v >> 32) as u32, (v >> 64) as u32]
