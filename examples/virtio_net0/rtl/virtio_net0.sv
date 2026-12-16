@@ -53,8 +53,9 @@ module virtio_net0
   );
 
   virtio_net #(
-      .NP    (1),
-      .DATA_W(DATA_W)
+      .NP     (1),
+      .TAG_LEN(0),
+      .DATA_W (DATA_W)
   ) u_net (
       .*,
       .eth_rx_pair (3'd0),

@@ -6,8 +6,9 @@
 // to the next receive chain of pair eth_rx_pair behind a virtio_net_hdr with
 // only num_buffers set. No transmit chain is taken while a frame goes out.
 // Each pair holds one received frame: one that comes while it does is
-// dropped, as are frames shorter than an Ethernet header, longer than
-// FRAME_MAX, or too long for their receive chain.
+// dropped, as are frames shorter than an Ethernet header, longer than 1514
+// bytes, or too long for their receive chain. A frame each way may carry a
+// switch's tag of TAG_LEN bytes ahead of it, which these lengths leave out.
 //
 // The transmit buffer and each pair's receive buffer are a beat to a word,
 // a bank of spram for each DW lane: a frame goes out a DW at a time from
@@ -15,6 +16,7 @@
 // its header, which the stream fills.
 module virtio_net #(
     parameter int NP,
+    parameter int TAG_LEN,
     parameter int DATA_W
 ) (
     input  logic                clk,
@@ -59,11 +61,12 @@ module virtio_net #(
   localparam int RXQ       = 0;
   localparam int TXQ       = 1;
   localparam int HDR_LEN   = 12;  // struct virtio_net_hdr_mrg_rxbuf
-  localparam int FRAME_MAX = 1514;
-  // A buffer's DWs: a received frame follows the place of its header.
-  localparam int BUF_DWS   = (HDR_LEN + FRAME_MAX + 3) / 4;
-  localparam int DW_W      = $clog2(BUF_DWS);
   localparam int ETH_HLEN  = 14;
+  localparam int MIN_LEN   = TAG_LEN + ETH_HLEN;
+  localparam int MAX_LEN   = TAG_LEN + 1514;
+  // A buffer's DWs: a received frame follows the place of its header.
+  localparam int BUF_DWS   = (HDR_LEN + MAX_LEN + 3) / 4;
+  localparam int DW_W      = $clog2(BUF_DWS);
   localparam int HDR_DWS   = HDR_LEN / 4;
   localparam int DWS       = DATA_W / 32;
   localparam int LD        = $clog2(DWS);
@@ -109,7 +112,7 @@ module virtio_net #(
 
   assign rx_len  = rx_len_q[cp];
   assign tx_len  = chain_rlen - 32'(HDR_LEN);
-  assign tx_ok   = chain_rlen >= 32'(HDR_LEN + ETH_HLEN) && tx_len <= 32'(FRAME_MAX);
+  assign tx_ok   = chain_rlen >= 32'(HDR_LEN + MIN_LEN) && tx_len <= 32'(MAX_LEN);
   assign rx_fits = chain_wlen >= 32'(rx_len) + 32'(HDR_LEN);
 
   assign op_valid = !issued_q && state_q inside {N_TX, N_RX};
@@ -179,7 +182,7 @@ module virtio_net #(
 
     assign ours = state_q == N_RX && cp == PW'(p);
     assign we   = rx_beat && rx_keep && rx_pair == PW'(p) && !rx_long_q &&
-                  rx_n <= 12'(FRAME_MAX);
+                  rx_n <= 12'(MAX_LEN);
     assign addr = ours ? src_q : RAM_W'(rx_ptr_q >> LD);
 
     for (genvar i = 0; i < DWS; i++) begin : g_lane
@@ -239,12 +242,12 @@ module virtio_net #(
         rx_mid_q  <= !eth_rx_last;
         rx_pair_q   <= rx_pair;
         rx_drop_q <= !rx_keep;
-        if (rx_keep && !rx_long_q && rx_n <= 12'(FRAME_MAX)) rx_ptr_q <= rx_ptr_q + 1'b1;
-        if (rx_n > 12'(FRAME_MAX)) rx_long_q <= 1'b1;
+        if (rx_keep && !rx_long_q && rx_n <= 12'(MAX_LEN)) rx_ptr_q <= rx_ptr_q + 1'b1;
+        if (rx_n > 12'(MAX_LEN)) rx_long_q <= 1'b1;
         rx_n_q <= rx_n;
         if (eth_rx_last) begin
           if (rx_keep) begin
-            rx_full_q[rx_pair] <= !rx_long_q && rx_n >= 12'(ETH_HLEN) && rx_n <= 12'(FRAME_MAX);
+            rx_full_q[rx_pair] <= !rx_long_q && rx_n >= 12'(MIN_LEN) && rx_n <= 12'(MAX_LEN);
             rx_len_q[rx_pair]  <= rx_n[10:0];
           end
           rx_long_q <= 1'b0;
