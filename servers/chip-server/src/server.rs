@@ -1,5 +1,5 @@
 use crate::backend::{self, Backend};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser};
 use log::info;
 use pcie_link::Addr;
@@ -18,9 +18,10 @@ use vfio_user::{DmaMapFlags, DmaUnmapFlags, Server, ServerBackend};
     group(ArgGroup::new("listen").required(true).args(["pcie_link", "vfio_user"]))
 )]
 struct Args {
-    /// Serve a PCI Express link on unix:PATH or tcp:HOST:PORT
+    /// Serve a PCI Express link on unix:PATH or tcp:HOST:PORT; one for each
+    /// of the chip's links, link 0's first
     #[arg(long, value_name = "ADDR")]
-    pcie_link: Option<Addr>,
+    pcie_link: Vec<Addr>,
     /// Serve vfio-user on this Unix socket
     #[arg(long, value_name = "PATH")]
     vfio_user: Option<PathBuf>,
@@ -61,6 +62,13 @@ pub fn main<C: Chip>() -> ExitCode {
 }
 
 fn serve<C: Chip>(args: Args) -> Result<()> {
+    let links = C::LINKS.len();
+    if args.vfio_user.is_some() && links != 1 {
+        bail!("vfio-user serves one link; the chip has {links}: give a --pcie-link for each");
+    }
+    if args.vfio_user.is_none() && args.pcie_link.len() != links {
+        bail!("give a --pcie-link for each link: the chip has {links}");
+    }
     let tap = match args.tap {
         Some(name) if C::ETH => {
             info!("Ethernet port on tap {name}");
@@ -74,13 +82,15 @@ fn serve<C: Chip>(args: Args) -> Result<()> {
     };
     let plusargs: Vec<&str> = args.plusargs.iter().map(String::as_str).collect();
     let chip = C::new(args.trace.as_deref(), &plusargs);
-    if let Some(addr) = args.pcie_link {
-        let listener = addr.listen().with_context(|| addr.to_string())?;
-        info!("listening on {addr}");
-        let stream = listener.accept().context("accept")?;
-        crate::link::serve(stream, chip, tap)?;
-    } else if let Some(socket) = args.vfio_user {
+    if let Some(socket) = args.vfio_user {
         serve_vfio_user(&socket, chip, tap)?;
+    } else {
+        let mut listeners = Vec::new();
+        for (link, addr) in args.pcie_link.iter().enumerate() {
+            listeners.push(addr.listen().with_context(|| addr.to_string())?);
+            info!("link {link} listening on {addr}");
+        }
+        crate::link::serve(listeners, chip, tap)?;
     }
     info!("client disconnected");
     Ok(())

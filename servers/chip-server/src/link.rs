@@ -1,103 +1,148 @@
 use anyhow::{Context, Result};
 use log::{info, warn};
-use pcie_link::{Message, Stream};
+use pcie_link::{Listener, Message, Stream};
 use pcie_sim::chip::Chip;
 use pcie_sim::endpoint::Endpoint;
 use std::fs::File;
-use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 enum Event {
-    Message(Message),
+    Connected(usize, Stream),
+    Message(usize, Message),
+    Closed(usize),
     Frame(Vec<u8>),
-    Closed,
 }
 
-/// Runs `chip` on `stream`, and its Ethernet port on `tap`, until the far
-/// end closes the link. The chip is clocked only while it needs to be.
-pub fn serve<C: Chip>(stream: Stream, chip: C, tap: Option<File>) -> Result<()> {
+/// Runs `chip` with a link on each of `listeners`, link 0's first, and its
+/// Ethernet port on `tap`, until every link has connected and closed.
+///
+/// A link is down until its far end connects; what the chip sends on it
+/// meanwhile is lost. The chip is clocked only while it needs to be.
+pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<File>) -> Result<()> {
+    assert_eq!(listeners.len(), C::LINKS.len(), "a listener for each link");
     let (tx, events) = mpsc::channel();
-    read_link(stream.try_clone()?, tx.clone());
+    for (link, listener) in listeners.into_iter().enumerate() {
+        accept(link, listener, tx.clone());
+    }
     if let Some(tap) = &tap {
         crate::frames::read(tap.try_clone().context("tap")?, tx, Event::Frame);
     }
     let mut server = Server {
         ep: Endpoint::new(chip),
-        link: stream,
+        links: C::LINKS.iter().map(|_| Link::Down).collect(),
         tap,
     };
-    if let Err(e) = server.run(&events) {
-        info!("link: {e}");
-    }
+    server.run(&events);
     Ok(())
 }
 
-fn read_link(mut stream: Stream, tx: Sender<Event>) {
+/// Accepts `link`'s far end on a thread of its own, which then reads it.
+fn accept(link: usize, listener: Listener, tx: Sender<Event>) {
     std::thread::spawn(move || {
+        let mut stream = match listener.accept().and_then(|s| Ok((s.try_clone()?, s))) {
+            Ok((stream, writer)) => {
+                if tx.send(Event::Connected(link, writer)).is_err() {
+                    return;
+                }
+                stream
+            }
+            Err(e) => {
+                warn!("link {link}: accept: {e}");
+                drop(tx.send(Event::Closed(link)));
+                return;
+            }
+        };
         loop {
             match Message::read(&mut stream) {
                 Ok(Some(m)) => {
-                    if tx.send(Event::Message(m)).is_err() {
+                    if tx.send(Event::Message(link, m)).is_err() {
                         return;
                     }
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    warn!("link: {e}");
+                    warn!("link {link}: {e}");
                     break;
                 }
             }
         }
-        drop(tx.send(Event::Closed));
+        drop(tx.send(Event::Closed(link)));
     });
+}
+
+enum Link {
+    Down,
+    Up(Stream),
+    Closed,
 }
 
 struct Server<C> {
     ep: Endpoint<C>,
-    link: Stream,
+    links: Vec<Link>,
     tap: Option<File>,
 }
 
 impl<C: Chip> Server<C> {
-    /// Fails if writing the link does.
-    fn run(&mut self, events: &Receiver<Event>) -> io::Result<()> {
+    fn run(&mut self, events: &Receiver<Event>) {
         loop {
             let event = if self.ep.busy() {
                 match events.try_recv() {
                     Ok(e) => Some(e),
                     Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => return Ok(()),
+                    Err(TryRecvError::Disconnected) => return,
                 }
             } else {
                 self.ep.flush_trace();
-                let Ok(e) = events.recv() else { return Ok(()) };
+                let Ok(e) = events.recv() else { return };
                 Some(e)
             };
             match event {
-                Some(Event::Message(Message::Tlp(tlp))) => self.ep.send(0, tlp),
-                Some(Event::Message(Message::Reset)) => {
-                    info!("reset");
-                    self.ep.reset();
-                    Message::Reset.write(&mut self.link)?;
+                Some(Event::Connected(link, stream)) => {
+                    info!("link {link} up");
+                    self.links[link] = Link::Up(stream);
+                }
+                Some(Event::Message(link, Message::Tlp(tlp))) => self.ep.send(link, tlp),
+                Some(Event::Message(link, Message::Reset)) => {
+                    info!("link {link} reset");
+                    self.ep.reset_link(link);
+                    self.write(link, &Message::Reset);
                 }
                 Some(Event::Frame(frame)) => self.ep.eth.push(frame),
-                Some(Event::Closed) => return Ok(()),
+                Some(Event::Closed(link)) => {
+                    info!("link {link} closed");
+                    self.links[link] = Link::Closed;
+                    if self.links.iter().all(|l| matches!(l, Link::Closed)) {
+                        return;
+                    }
+                }
                 None => {}
             }
             if self.ep.busy() {
-                self.cycle()?;
+                self.cycle();
             }
         }
     }
 
-    fn cycle(&mut self) -> io::Result<()> {
-        if let [Some(tlp), ..] = self.ep.cycle(false) {
-            Message::Tlp(tlp).write(&mut self.link)?;
+    fn cycle(&mut self) {
+        for (link, tlp) in self.ep.cycle(false).into_iter().enumerate() {
+            if let Some(tlp) = tlp {
+                self.write(link, &Message::Tlp(tlp));
+            }
         }
         let frames = self.ep.eth.take();
         if let Some(tap) = &mut self.tap {
             crate::frames::write(tap, frames);
         }
-        Ok(())
+    }
+
+    /// Writes `message` on `link` if it is up; takes it down if the write
+    /// fails.
+    fn write(&mut self, link: usize, message: &Message) {
+        if let Link::Up(stream) = &mut self.links[link]
+            && let Err(e) = message.write(stream)
+        {
+            warn!("link {link}: {e}");
+            self.links[link] = Link::Closed;
+        }
     }
 }
