@@ -2,11 +2,11 @@
 //!
 //! The DPU's OS, Ubuntu on link ecpf, has the eSwitch manager's driver,
 //! dpu, make a representor of each vport, names them as NVIDIA's DPU OS
-//! does and bridges them, as its default OVS bridge does. A tc flower rule,
-//! in hardware alone, sends the host PF's frames out the uplink; what comes
-//! back takes the slow path, through the bridge. Once the host is done, its
-//! echo requests must have been counted by the rule and their replies sent
-//! on the PF's representor.
+//! does, and bridges them with Open vSwitch, hardware offload on, as its
+//! default OVS bridge does. A frame missing in the eSwitch's flow table
+//! takes the slow path to OVS, which offloads a flow for those after it.
+//! Once the host is done, the flows offloaded each way between the host's
+//! PF and the uplink must have counted its pings.
 //!
 //! The host's PF reaches the machine's tap through it, and its VFs come up.
 
@@ -16,10 +16,14 @@ use crate::sys::{attr, link, names, set_attr};
 use crate::virtio_net::{self, PINGS};
 use anyhow::{Context, Result, bail, ensure};
 use e2e_protocol::step::{DONE, READY};
-use serde_json::Value;
 use std::io::BufRead;
 use std::path::Path;
 use std::process::Command;
+
+/// Of the host's pings, those a flow must have carried in hardware each way:
+/// all but the first, which takes the slow path to OVS before it offloads a
+/// flow, and the next, which may come before the flow is in hardware.
+const MIN_OFFLOADED: u64 = PINGS - 2;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum Function {
@@ -64,10 +68,11 @@ fn ecpf() -> Result<()> {
     // Once more, from its removal.
     pci::rebind(&dev, Some("dpu"))?;
     expect("driver once more", &pci::driver(&dev), "dpu")?;
+    // Once udev has named the new representors.
+    run_cmd("udevadm", &["settle"])?;
 
     let mut switch = None;
     let mut reps = Vec::new();
-    run_cmd("ip", &["link", "add", "br0", "type", "bridge"])?;
     for ifc in names(&dev.join("net")) {
         let at = Path::new("/sys/class/net").join(&ifc);
         let port = attr(&at, "phys_port_name")?;
@@ -79,41 +84,59 @@ fn ecpf() -> Result<()> {
         )?;
         let name = bluefield_name(&port).with_context(|| format!("{ifc} is port {port}"))?;
         run_cmd("ip", &["link", "set", &ifc, "name", &name])?;
-        run_cmd("ip", &["link", "set", &name, "master", "br0", "up"])?;
-        ok(format_args!("{name} = representor of {port}, in br0"));
+        run_cmd("ip", &["link", "set", &name, "up"])?;
+        ok(format_args!("{name} = representor of {port}"));
         reps.push(name);
     }
     for rep in ["p0", "pf0hpf"] {
         ensure!(reps.iter().any(|r| r == rep), "no {rep} in {reps:?}");
     }
-    run_cmd("ip", &["link", "set", "br0", "up"])?;
 
-    run_cmd("tc", &["qdisc", "add", "dev", "pf0hpf", "ingress"])?;
+    // A flow idle for max-idle is removed, its counts with it.
     run_cmd(
-        "tc",
+        "ovs-vsctl",
         &[
-            "filter", "add", "dev", "pf0hpf", "ingress", "protocol", "all", "flower", "skip_sw",
-            "action", "mirred", "egress", "redirect", "dev", "p0",
+            "set",
+            "Open_vSwitch",
+            ".",
+            "other_config:hw-offload=true",
+            "other_config:max-idle=600000",
         ],
     )?;
-    expect("pf0hpf's rule in hardware", &rule("pf0hpf")?.0, &true)?;
+    run_cmd("systemctl", &["restart", "ovs-vswitchd"])?;
+    let mut bridge = vec!["add-br", "br0"];
+    for rep in &reps {
+        bridge.extend(["--", "add-port", "br0", rep]);
+    }
+    run_cmd("ovs-vsctl", &bridge)?;
+    ok(format_args!("OVS bridge br0 of {}", reps.join(", ")));
 
     step(READY);
     wait_for(DONE)?;
-    let (_, packets) = rule("pf0hpf")?;
+    let flows = output(
+        "ovs-appctl",
+        &["dpctl/dump-flows", "--names", "type=offloaded"],
+    )?;
+    for (from, to) in [("pf0hpf", "p0"), ("p0", "pf0hpf")] {
+        let packets = offloaded(&flows, from, to);
+        ensure!(
+            packets >= MIN_OFFLOADED,
+            "IPv4 flows offloaded from {from} to {to} counted {packets} frames, not {MIN_OFFLOADED}"
+        );
+        ok(format_args!(
+            "IPv4 flows offloaded from {from} to {to} counted {packets} frames"
+        ));
+    }
+    let slow: u64 = attr(Path::new("/sys/class/net/pf0hpf/statistics"), "rx_packets")?.parse()?;
+    // Each ping would without offload; with it, those before a flow, and
+    // what OVS floods, which the eSwitch cannot.
     ensure!(
-        packets >= PINGS,
-        "the rule counted {packets} frames, not {PINGS} pings"
+        slow < PINGS,
+        "{slow} of the host PF's frames took the slow path, not fewer than its {PINGS} pings"
     );
     ok(format_args!(
-        "the rule counted {packets} frames from the host's PF"
+        "{slow} of the host PF's frames took the slow path"
     ));
-    let sent: u64 = attr(Path::new("/sys/class/net/pf0hpf/statistics"), "tx_packets")?.parse()?;
-    ensure!(
-        sent >= PINGS,
-        "pf0hpf sent {sent} frames, not {PINGS} replies"
-    );
-    ok(format_args!("pf0hpf sent the host {sent} frames"));
     Ok(())
 }
 
@@ -130,21 +153,21 @@ fn bluefield_name(port: &str) -> Option<String> {
     }
 }
 
-/// Whether `ifc`'s ingress rule is in hardware, and the frames it counted.
-fn rule(ifc: &str) -> Result<(bool, u64)> {
-    let out = Command::new("tc")
-        .args(["-s", "-j", "filter", "show", "dev", ifc, "ingress"])
-        .output()?;
-    ensure!(out.status.success(), "tc filter show dev {ifc}");
-    let filters: Value = serde_json::from_slice(&out.stdout)?;
-    let options = (filters.as_array().into_iter().flatten())
-        .find_map(|f| f.get("options"))
-        .with_context(|| format!("no rule on {ifc}: {filters}"))?;
-    let in_hw = options["in_hw"].as_bool() == Some(true);
-    let packets = options["actions"][0]["stats"]["packets"]
-        .as_u64()
-        .unwrap_or(0);
-    Ok((in_hw, packets))
+/// The frames that IPv4 flows offloaded from `from` to `to` counted, in
+/// `ovs-appctl dpctl/dump-flows --names` output `flows`.
+fn offloaded(flows: &str, from: &str, to: &str) -> u64 {
+    let (from, to) = (format!("in_port({from})"), format!("actions:{to}"));
+    (flows.lines())
+        .filter(|f| f.contains(&from) && f.contains("eth_type(0x0800)") && f.ends_with(&to))
+        .filter_map(|f| {
+            f.split("packets:")
+                .nth(1)?
+                .split(',')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .sum()
 }
 
 /// Reads the console until the host writes `line`.
@@ -155,6 +178,12 @@ fn wait_for(line: &str) -> Result<()> {
         }
     }
     bail!("the console closed before {line}")
+}
+
+fn output(program: &str, args: &[&str]) -> Result<String> {
+    let out = Command::new(program).args(args).output()?;
+    ensure!(out.status.success(), "{program} {}", args.join(" "));
+    Ok(String::from_utf8(out.stdout)?)
 }
 
 fn run_cmd(program: &str, args: &[&str]) -> Result<()> {

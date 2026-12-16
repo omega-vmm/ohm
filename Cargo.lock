@@ -251,7 +251,6 @@ dependencies = [
  "nvme-spec",
  "pci-host",
  "pci-spec",
- "serde_json",
  "vfio-bindings",
  "vfio-ioctls",
  "virtio-bindings",

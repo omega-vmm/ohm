@@ -85,10 +85,10 @@ fetch_nvidia() {
     fi
 }
 
-# Ubuntu's cloud image as a raw disk, which --disk takes, and the kernel and
-# initrd it was built with.
+# Ubuntu's cloud image as a raw disk, which --disk takes, the kernel and
+# initrd it was built with, and in debs/ the packages a chip's guest adds.
 fetch_ubuntu() {
-    local image kernel initrd dir=$top/build/cloudimg
+    local image kernel initrd file sha dir=$top/build/cloudimg
     image=$(fetch "$CLOUDIMG_URL" "$CLOUDIMG_SHA256")
     kernel=$(fetch "$CLOUDIMG_KERNEL_URL" "$CLOUDIMG_KERNEL_SHA256")
     initrd=$(fetch "$CLOUDIMG_INITRD_URL" "$CLOUDIMG_INITRD_SHA256")
@@ -101,6 +101,13 @@ fetch_ubuntu() {
     fi
     ln -sfn "$kernel" "$dir/vmlinuz"
     ln -sfn "$initrd" "$dir/initrd"
+    rm -rf "$dir/debs"
+    mkdir "$dir/debs"
+    while read -r file sha; do
+        [[ -n $file ]] || continue
+        file=$(fetch "$UBUNTU_POOL/$file" "$sha")
+        ln -s "$file" "$dir/debs/"
+    done <<< "$CLOUDIMG_DEBS"
 }
 
 for group in "${@:-vm}"; do
