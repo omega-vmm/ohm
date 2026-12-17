@@ -9,6 +9,10 @@
 //! PF and the uplink must have counted its pings, and OVS must have
 //! offloaded its flood of the host's ARP request.
 //!
+//! OVS takes UDP through conntrack, offloaded as NVIDIA's DPUs offload it:
+//! the host's datagrams to the machine's echo, and the echoes, once their
+//! connection is established, must go by it in hardware.
+//!
 //! The host's PF reaches the machine's tap through it, and its VFs come up.
 
 use crate::check::{expect, ok, step, until};
@@ -17,14 +21,28 @@ use crate::sys::{self, attr, link, names, set_attr};
 use crate::virtio_net::{self, PINGS};
 use anyhow::{Context, Result, bail, ensure};
 use e2e_protocol::step::{DONE, READY};
+use e2e_protocol::udp;
 use std::io::BufRead;
+use std::net::UdpSocket;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 
 /// Of the host's pings, those a flow must have carried in hardware each way:
 /// all but the first, which takes the slow path to OVS before it offloads a
 /// flow, and the next, which may come before the flow is in hardware.
 const MIN_OFFLOADED: u64 = PINGS - 2;
+
+/// The host's UDP datagrams to the machine's echo, a gap apart, over the
+/// seconds conntrack takes to call a UDP connection a stream.
+const DATAGRAMS: u64 = 40;
+const GAP: Duration = Duration::from_millis(100);
+
+/// Of the datagrams and their echoes, those the flows of established
+/// connections must have forwarded in hardware: half, as conntrack offloads
+/// a UDP connection once it has been one for some seconds.
+const MIN_TRACKED: u64 = DATAGRAMS;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum Function {
@@ -45,6 +63,11 @@ pub(crate) fn run(function: Function) -> Result<()> {
 fn host() -> Result<()> {
     let pf = pci::virtio(VIRTIO_ID_NET)?;
     virtio_net::run()?;
+    expect(
+        &format!("echoes of {DATAGRAMS} UDP datagrams"),
+        &echoes()?,
+        &DATAGRAMS,
+    )?;
     let n: u16 = attr(&pf, "sriov_totalvfs")?.parse()?;
     set_attr(&pf, "sriov_numvfs", &n.to_string()).context("enabling VFs")?;
     for i in 0..n {
@@ -59,6 +82,26 @@ fn host() -> Result<()> {
         ok(format_args!("{} on VF {i}", ifc.unwrap_or_default()));
     }
     Ok(())
+}
+
+/// The echoes of `DATAGRAMS` datagrams to `udp::ECHO`.
+fn echoes() -> Result<u64> {
+    let socket = UdpSocket::bind("10.0.0.2:0")?;
+    socket.connect(udp::ECHO)?;
+    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut echoes = 0;
+    for i in 0..DATAGRAMS {
+        socket.send(&i.to_le_bytes())?;
+        let mut buf = [0; 8];
+        if socket
+            .recv(&mut buf)
+            .is_ok_and(|n| buf[..n] == i.to_le_bytes())
+        {
+            echoes += 1;
+        }
+        thread::sleep(GAP);
+    }
+    Ok(echoes)
 }
 
 /// The representors, by the names devlink gives their ports: the uplink's
@@ -113,6 +156,13 @@ fn ecpf() -> Result<()> {
     // The bridge's own port takes no floods: the eSwitch reaches the DPU's
     // own stack only by its slow path, so a flood to it stays in software.
     sys::run("ovs-ofctl", &["mod-port", "br0", "br0", "no-flood"])?;
+    for flow in [
+        "table=0,priority=10,udp,ct_state=-trk,actions=ct(table=1)",
+        "table=1,udp,ct_state=+trk+new,actions=ct(commit),NORMAL",
+        "table=1,udp,ct_state=+trk+est,actions=NORMAL",
+    ] {
+        sys::run("ovs-ofctl", &["add-flow", "br0", flow])?;
+    }
     ok(format_args!("OVS bridge br0 of {}", reps.join(", ")));
 
     step(READY);
@@ -137,6 +187,14 @@ fn ecpf() -> Result<()> {
         .count();
     ensure!(floods > 0, "no flood from pf0hpf offloaded in\n{flows}");
     ok(format_args!("floods offloaded from pf0hpf = {floods}"));
+    let tracked: u64 = reps.iter().map(|r| tracked(r)).sum::<Result<_>>()?;
+    ensure!(
+        tracked >= MIN_TRACKED,
+        "flows of established connections forwarded {tracked} frames in hardware, fewer than {MIN_TRACKED}"
+    );
+    ok(format_args!(
+        "flows of established connections forwarded {tracked} frames in hardware"
+    ));
     let slow: u64 = attr(Path::new("/sys/class/net/pf0hpf/statistics"), "rx_packets")?.parse()?;
     // Each ping would without offload; with it, those before a flow.
     ensure!(
@@ -177,6 +235,24 @@ fn offloaded(flows: &str, from: &str, to: &str) -> u64 {
                 .ok()
         })
         .sum()
+}
+
+/// The frames the tc rules on `rep` of established connections forwarded in
+/// hardware, from `tc -s filter show`'s statistics of each.
+fn tracked(rep: &str) -> Result<u64> {
+    let filters = sys::output("tc", &["-s", "filter", "show", "dev", rep, "ingress"])?;
+    Ok((filters.split("filter protocol"))
+        .filter(|f| f.contains("ct_state +trk+est"))
+        .filter_map(|f| {
+            let sent = f.split("Sent hardware ").nth(1)?;
+            sent.split(" bytes ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+        .sum())
 }
 
 /// Reads the console until the host writes `line`.
