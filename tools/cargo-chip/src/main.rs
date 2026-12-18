@@ -358,6 +358,9 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
             runner.args(["--ubuntu", name]);
         }
     }
+    if ctx.chip.manifest.ethernet {
+        runner.arg("--echo");
+    }
     let ubuntu = ctx.chip.manifest.link.values().any(|l| l.os == Os::Ubuntu);
     let fetch = if ubuntu { "fetch-ubuntu" } else { "fetch" };
     make(kit, &["fetch-cad", "venv", "vmm", "guest", fetch])?;
