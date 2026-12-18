@@ -30,11 +30,13 @@ fn master() -> RootComplex<Ep> {
     pcie_sim::testing::master()
 }
 
-/// Sets Device Control's Max Payload Size and Max Read Request Size.
+/// Sets each PF's Device Control's Max Payload Size and Max Read Request Size.
 fn sizes(rc: &mut RootComplex<Ep>, mps: u32, mrrs: u32) {
     let devctl = PCIE_CAP + spec::pcie::DEVCTL;
-    let old = rc.cfg_read(devctl);
-    rc.cfg_write(devctl, 0xf, old & !0x70e0 | mrrs << 12 | mps << 5);
+    for pf in 0..2 {
+        let old = rc.cfg_read_of(pf, devctl);
+        rc.cfg_write_of(pf, devctl, 0xf, old & !0x70e0 | mrrs << 12 | mps << 5);
+    }
 }
 
 /// The length and tag of each request the device sent of type `fmt`.

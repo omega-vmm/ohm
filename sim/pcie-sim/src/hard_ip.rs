@@ -128,9 +128,10 @@ pub struct HardIp {
 }
 
 impl HardIp {
-    pub fn new(identity: Identity) -> Self {
+    /// The hard IP of a link of `pfs`.
+    pub fn new(pfs: &'static [Identity]) -> Self {
         Self {
-            config: Config::new(identity),
+            config: Config::new(pfs),
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
             cq: VecDeque::new(),
@@ -146,7 +147,7 @@ impl HardIp {
 
     /// Back to its state at power-on, losing the TLPs on the link.
     pub fn reset(&mut self) {
-        *self = Self::new(*self.config.identity());
+        *self = Self::new(self.config.pfs());
     }
 
     pub fn send(&mut self, tlp: Vec<u32>) {
@@ -274,7 +275,7 @@ impl HardIp {
         };
         CfgIn {
             function_status: self.config.function_status(),
-            vf_enable: bits(|c, f| f != 0 && c.is_present(f)),
+            vf_enable: bits(Config::is_vf),
             flr_in_process: bits(Config::flr),
             ats_control_enable: bits(Config::ats_enable),
             max_payload: self.config.max_payload(),
@@ -365,9 +366,6 @@ impl HardIp {
             .map(|d| d.swap_bytes())
             .collect();
 
-        let id = self.config.identity();
-        let (bar0_size, bar2_size) = (id.bar0_size, id.bar2_size);
-        let bar0_w = bar0_size.trailing_zeros();
         let cfg_fn = (dw(2) >> 16) as u8;
         if h.ty == TYPE_CFG0
             && hdr == 3
@@ -378,7 +376,7 @@ impl HardIp {
             return;
         }
 
-        let hit = self.decode(addr);
+        let hit = self.config.decode(addr);
         let (f, bar2_hit) = hit.unwrap_or_default();
         if !(is_mem && well_formed && hit.is_some()) {
             if !posted {
@@ -394,7 +392,8 @@ impl HardIp {
             return;
         }
 
-        let msix_page = (bar0_size - 1) & !0xfff;
+        let id = self.config.identity(usize::from(f));
+        let msix_page = (id.bar0_size - 1) & !0xfff;
         let msix_hit = id.msix_vectors != 0
             && !bar2_hit
             && (u64::from(addr_lo) ^ id.msix_offset) & msix_page == 0;
@@ -403,9 +402,9 @@ impl HardIp {
         }
 
         let (bar_id, bar_aperture) = if bar2_hit {
-            (2, bar2_size.trailing_zeros())
+            (2, id.bar2_size.trailing_zeros())
         } else {
-            (0, bar0_w)
+            (0, id.bar0_size.trailing_zeros())
         };
         let desc = Cq {
             at: dw(0) >> 10 & 3,
@@ -432,7 +431,7 @@ impl HardIp {
     fn receive_config(&mut self, h: &Header, dw2: u32, payload: &[u32]) {
         let cfg_fn = (dw2 >> 16) as u8;
         let reg = (dw2 & 0xffc) as u16;
-        let extended = self.config.is_extended(reg);
+        let extended = self.config.is_extended(usize::from(cfg_fn), reg);
         if h.has_data() {
             self.config.bus = (dw2 >> 24) as u8;
             if extended {
@@ -458,24 +457,6 @@ impl HardIp {
             let data = vec![self.config.read(usize::from(cfg_fn), reg)];
             self.complete_request(cfg_fn, h, CplStatus::Success, 4, 0, data);
         }
-    }
-
-    /// The function whose BAR `addr` is in, and whether it is BAR2.
-    fn decode(&self, addr: u64) -> Option<(u8, bool)> {
-        let c = &self.config;
-        let (bar0_w, bar2_size) = (
-            c.identity().bar0_size.trailing_zeros(),
-            c.identity().bar2_size,
-        );
-        if c.memory_enable() && addr >> bar0_w == u64::from(c.bar0()) >> bar0_w {
-            return Some((0, false));
-        }
-        if bar2_size != 0 && c.memory_enable() && (addr ^ c.bar2()) & !(bar2_size - 1) == 0 {
-            return Some((0, true));
-        }
-        let vf = addr.wrapping_sub(u64::from(c.vf_bar0())) >> bar0_w;
-        (c.vf_memory_enable() && addr >= u64::from(c.vf_bar0()) && vf < c.num_vfs() as u64)
-            .then(|| (vf as u8 + 1, false))
     }
 
     /// A request in the MSI-X page of function `f`.
@@ -535,14 +516,13 @@ impl HardIp {
     fn receive_message(&mut self, tlp: &[u32], h: &Header, overflow: bool) {
         let code = tlp[1] as u8;
         let target = tlp.get(2).map_or(0, |d| d >> 16);
-        let invalidate = self.config.identity().ats
-            && h.fmt == FMT_4DW | FMT_DATA
+        let invalidate = h.fmt == FMT_4DW | FMT_DATA
             && h.ty == TYPE_MSG_ID
             && code == INVALIDATE_REQUEST
             && h.length == 2
             && tlp.len() == 6
             && !overflow
-            && self.function(target).is_some();
+            && (self.function(target)).is_some_and(|f| self.config.identity(usize::from(f)).ats);
         if !invalidate {
             return;
         }

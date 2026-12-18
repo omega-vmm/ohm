@@ -347,16 +347,16 @@ pub(crate) fn implement(
     let links = if manifest.link.is_empty() {
         String::new()
     } else {
-        let names: Vec<_> = std::iter::once("super::IDENTITY".to_owned())
+        let names: Vec<_> = std::iter::once("&[super::IDENTITY]".to_owned())
             .chain(
                 manifest
                     .link
                     .keys()
-                    .map(|n| format!("super::{n}::IDENTITY")),
+                    .map(|n| format!("&[super::{n}::IDENTITY]")),
             )
             .collect();
         format!(
-            "const LINKS: &'static [::pcie_sim::Identity] = &[{}];\n",
+            "const LINKS: &'static [&'static [::pcie_sim::Identity]] = &[{}];\n",
             names.join(", ")
         )
     };

@@ -3,7 +3,7 @@ use pci_host::{HOST, enable_vfs};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
 use pcie_link::tlp::Request;
-use pcie_sim::config::{ATS_SRIOV_CAP, PCIE_CAP, SRIOV_CAP};
+use pcie_sim::config::{ATS_ARI_CAP, PCIE_CAP, SRIOV_CAP};
 use pcie_sim::rc::{EP_BDF, RootComplex};
 use pcie_sim::testing::Dma;
 
@@ -12,8 +12,9 @@ use pcie_sim::testing::Dma;
 const LOW: u64 = 0x7000_0000;
 const HIGH: u64 = 0x12_3456_7000;
 
+/// VF `n`, from 1, of the first of 2 PFs.
 const fn vf(n: u8) -> Bdf {
-    Bdf::new(EP_BDF.bus, 0, n)
+    Bdf::new(EP_BDF.bus, 0, 1 + n)
 }
 
 const fn rw(addr: u64, size: u64) -> Translation {
@@ -36,7 +37,7 @@ fn ats() -> RootComplex<Ep> {
 
 fn enable(rc: &mut RootComplex<Ep>, func: u8, on: bool) {
     let ctl = if on { spec::ats::ENABLE } else { 0 };
-    rc.cfg_write_of(func, ATS_SRIOV_CAP + spec::ats::CAP, 0xf, ctl);
+    rc.cfg_write_of(func, ATS_ARI_CAP + spec::ats::CAP, 0xf, ctl);
 }
 
 fn write(rc: &mut RootComplex<Ep>, addr: u64, data: &[u32]) {
@@ -227,9 +228,9 @@ fn invalidations_complete_whether_or_not_ats_or_bus_mastering_is_on() {
 #[test]
 fn each_function_caches_its_own_translations() {
     let mut rc = ats();
-    rc.cfg_write_of(2, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
-    enable(&mut rc, 2, true);
-    rc.chip().device.func = 2;
+    rc.cfg_write_of(vf(2).devfn, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
+    enable(&mut rc, vf(2).devfn, true);
+    rc.chip().device.func = vf(2).devfn;
     rc.upstream().ta.map(vf(2), LOW, rw(HOST + 0x6000, 0x1000));
     write(&mut rc, LOW, &[1]);
     assert_eq!(host(&mut rc, HOST + 0x6000), 1);
@@ -245,8 +246,8 @@ fn each_function_caches_its_own_translations() {
     let completions = [(EP_BDF, 1 << 1), (vf(1), 1 << 2), (vf(2), 1 << 3)];
     assert_eq!(rc.upstream().ta.completions, completions);
 
-    rc.cfg_write_of(2, spec::pcie::DEVCTL + PCIE_CAP, 0xf, 1 << 15);
-    rc.cfg_write_of(2, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
+    rc.cfg_write_of(vf(2).devfn, spec::pcie::DEVCTL + PCIE_CAP, 0xf, 1 << 15);
+    rc.cfg_write_of(vf(2).devfn, spec::COMMAND, 0xf, spec::CMD_BUS_MASTER);
     write(&mut rc, LOW, &[4]);
     assert_eq!(rc.upstream().ta.requests.len(), 2, "FLR turns ATS off");
 }

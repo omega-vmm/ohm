@@ -19,7 +19,7 @@ impl<C: Chip> Endpoint<C> {
         let mut ep = Self {
             chip,
             eth: eth::Link::default(),
-            hard_ips: C::LINKS.iter().map(|&id| HardIp::new(id)).collect(),
+            hard_ips: C::LINKS.iter().map(|&pfs| HardIp::new(pfs)).collect(),
             clkreq: false,
         };
         ep.reset();

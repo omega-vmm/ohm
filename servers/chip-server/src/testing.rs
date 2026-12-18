@@ -480,8 +480,8 @@ pub fn pcie_link<C: Chip>() {
 /// Each of the chip's links presents its function, and resets alone.
 pub fn pcie_links<C: Chip>() {
     let mut links = PcieLink::unix_links::<C>();
-    for (t, id) in links.iter_mut().zip(C::LINKS) {
-        assert_eq!(t.cfg_read(0), id.id());
+    for (t, pfs) in links.iter_mut().zip(C::LINKS) {
+        assert_eq!(t.cfg_read(0), pfs[0].id());
         enable_bar0(t);
     }
     for reset in 0..links.len() {

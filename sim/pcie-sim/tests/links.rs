@@ -44,7 +44,7 @@ struct Relay {
 
 impl Device for Relay {
     const IDENTITY: Identity = LINK0;
-    const LINKS: &'static [Identity] = &[LINK0, LINK1];
+    const LINKS: &'static [&'static [Identity]] = &[&[LINK0], &[LINK1]];
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self::default()

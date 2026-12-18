@@ -51,7 +51,7 @@ pub trait Core: std::fmt::Debug + Sized + 'static {
     const IDENTITY: Identity;
 
     /// The function on each link.
-    const LINKS: &'static [Identity] = &[Self::IDENTITY];
+    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
 
     const ETH: bool = false;
 
@@ -277,7 +277,7 @@ impl Agents {
 
 impl<C: Core> Device for RtlDevice<C> {
     const IDENTITY: Identity = C::IDENTITY;
-    const LINKS: &'static [Identity] = C::LINKS;
+    const LINKS: &'static [&'static [Identity]] = C::LINKS;
     const ETH: bool = C::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
@@ -299,7 +299,7 @@ impl<C: Core> Device for RtlDevice<C> {
             if bus.in_reset() {
                 self.links[i] = Agents::new(width);
             }
-            input.links[i] = self.links[i].input(bus, C::LINKS[i].bar0_size);
+            input.links[i] = self.links[i].input(bus, C::LINKS[i][0].bar0_size);
         }
         let out = self.core.cycle(&input);
         for (i, bus) in links.iter_mut().enumerate() {

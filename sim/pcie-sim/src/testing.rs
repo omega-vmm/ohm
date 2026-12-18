@@ -40,12 +40,12 @@ pub fn function<C: Chip>() -> RootComplex<C> {
     rc
 }
 
-/// `ports`, the VFs of each link enabled; `Port::function` gives each.
+/// `ports`, the VFs of each link's first PF enabled; `Port::function` gives each.
 pub fn vfs<C: Chip>() -> Vec<Port<C>> {
     let mut ports = ports::<C>();
-    for (port, id) in ports.iter_mut().zip(C::LINKS) {
-        if id.total_vfs != 0 {
-            let n = id.total_vfs.try_into().expect("up to 7 VFs");
+    for (port, pfs) in ports.iter_mut().zip(C::LINKS) {
+        if pfs[0].total_vfs != 0 {
+            let n = pfs[0].total_vfs.try_into().expect("up to 7 VFs");
             pci_host::enable_vfs(port, n);
         }
     }
@@ -58,7 +58,7 @@ pub fn ports<C: Chip>() -> Vec<Port<C>> {
 }
 
 /// The device the bridges' tests drive: BAR0 and BAR2 as memories, and the
-/// bursts and interrupts it is given.
+/// bursts and interrupts it is given. It is functions 0, 2 and 3.
 pub const IDENTITY: Identity = Identity {
     vendor_id: 0x1234,
     device_id: 0x0e90,
@@ -74,6 +74,20 @@ pub const IDENTITY: Identity = Identity {
     vf_device_id: 0x0e91,
     ats: true,
     caps: &[0x0008_9809, 0x0001_e000, 0x0008_0009, 0xdead_beef],
+};
+
+/// Its second PF: functions 1 and 4.
+pub const SECOND: Identity = Identity {
+    device_id: 0x0e92,
+    class_code: 0x00ff_0100,
+    subsys_id: 0x0002,
+    bar2_size: 0,
+    msix_vectors: 2,
+    total_vfs: 1,
+    vf_device_id: 0x0e93,
+    ats: false,
+    caps: &[],
+    ..IDENTITY
 };
 
 /// An access to BAR0.
@@ -178,6 +192,7 @@ impl App {
 
 impl Device for App {
     const IDENTITY: Identity = IDENTITY;
+    const LINKS: &'static [&'static [Identity]] = &[&[IDENTITY, SECOND]];
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self {

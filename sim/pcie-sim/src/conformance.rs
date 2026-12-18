@@ -1,7 +1,7 @@
 use crate::Identity;
 use crate::chip::Chip;
 use crate::config::{
-    ARI_CAP, ATS_CAP, ATS_SRIOV_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+    ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
 use crate::rc::{EP_BDF, RootComplex};
 use pci_host::{BAR0, Function, enable_bar0};
@@ -86,25 +86,27 @@ pub fn enumeration<C: Chip>() {
         ptr = rc.cfg_read(ptr as u16) >> 8 & 0xfc;
     }
     assert_eq!(ptr, 0, "the capability list ends");
-    extended_capabilities(rc, id);
+    extended_capabilities(rc, C::LINKS[0]);
 }
 
-fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, id: &Identity) {
+fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, pfs: &[Identity]) {
+    let id = &pfs[0];
+    let multi = pfs.len() > 1;
     let ext: Vec<_> = spec::ext_caps(|reg| rc.cfg_read(reg)).collect();
     let mut want = Vec::new();
-    if id.total_vfs != 0 {
-        want.extend([
-            (spec::EXT_CAP_ARI, ARI_CAP),
-            (spec::EXT_CAP_SRIOV, SRIOV_CAP),
-        ]);
+    let ari = multi || id.total_vfs != 0;
+    if ari {
+        want.push((spec::EXT_CAP_ARI, ARI_CAP));
     }
+    if id.total_vfs != 0 {
+        want.push((spec::EXT_CAP_SRIOV, SRIOV_CAP));
+    }
+    let ats = if ari { ATS_ARI_CAP } else { ATS_CAP };
     if id.ats {
-        let at = if id.total_vfs == 0 {
-            ATS_CAP
-        } else {
-            ATS_SRIOV_CAP
-        };
-        want.push((spec::EXT_CAP_ATS, at));
+        want.push((spec::EXT_CAP_ATS, ats));
+    }
+    if multi {
+        want.push((spec::EXT_CAP_ACS, ACS_CAP));
     }
     assert_eq!(ext, want, "extended capabilities");
     if id.total_vfs != 0 {
@@ -114,13 +116,33 @@ fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, id: &Identity) {
         assert_eq!(vf_device, u32::from(id.vf_device_id), "VF Device ID");
     }
     if id.ats {
-        let at = ext.last().unwrap().1;
-        let cap = rc.cfg_read(at + spec::ats::CAP);
+        let cap = rc.cfg_read(ats + spec::ats::CAP);
         assert_eq!(
             cap,
             spec::ats::PAGE_ALIGNED_REQUEST,
             "ATS off, no flow control"
         );
+    }
+}
+
+/// The PFs are functions 0 and on, each with its own identity, which a host
+/// finds by the Multi-Function Device bit, or by ARI's Next Function Number.
+pub fn each_pf_presents_itself<C: Chip>() {
+    let rc = &mut rc::<C>();
+    let pfs = C::LINKS[0];
+    let multi = pfs.len() > 1;
+    for (f, id) in (0..).zip(pfs) {
+        assert_eq!(rc.cfg_read_of(f, spec::ID), id.id(), "PF {f}'s ID");
+        assert_eq!(rc.cfg_read_of(f, spec::CLASS), id.class(), "PF {f}'s class");
+        let header = rc.cfg_read_of(f, spec::HEADER);
+        assert_eq!(header & spec::MULTI_FUNCTION != 0, multi, "PF {f}'s header");
+        if multi {
+            let next = rc.cfg_read_of(f, ARI_CAP + 4) >> 8 & 0xff;
+            let want = (u32::from(f) + 1) % pfs.len() as u32;
+            assert_eq!(next, want, "PF {f}'s Next Function Number");
+            let acs = rc.cfg_read_of(f, ACS_CAP + spec::acs::CAP);
+            assert_eq!(acs, 0, "PF {f} has no peer-to-peer to control");
+        }
     }
 }
 
@@ -171,7 +193,7 @@ pub fn completer_id_is_captured_from_config_write<C: Chip>() {
 
 pub fn other_functions_are_unsupported<C: Chip>() {
     let rc = &mut rc::<C>();
-    let bdf = Bdf::new(1, 0, 1);
+    let bdf = Bdf::new(1, 0, C::LINKS[0].len() as u8);
     let cpl = rc
         .request(&Request::CfgRd {
             bdf,
@@ -260,6 +282,7 @@ macro_rules! endpoint_conformance {
 
             $crate::endpoint_conformance!(@tests $chip;
                 enumeration,
+                each_pf_presents_itself,
                 bar_sizing,
                 completer_id_is_captured_from_config_write,
                 other_functions_are_unsupported,

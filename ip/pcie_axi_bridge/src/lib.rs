@@ -158,6 +158,7 @@ impl<D: Device> Rtl<D> {
 
 impl<D: Device> Chip for Rtl<D> {
     const IDENTITY: Identity = D::IDENTITY;
+    const LINKS: &'static [&'static [Identity]] = D::LINKS;
     const ETH: bool = D::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

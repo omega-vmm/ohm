@@ -1,5 +1,5 @@
 // The bridge as the pcie_axi_bridge tests drive it: BAR0 and BAR2 of
-// 64 KiB, AXI4 ports of 512 bits, ATS on. IDENTITY in src/lib.rs matches.
+// 64 KiB, AXI4 ports of 512 bits, ATS on, 2 PFs, as pcie_sim::testing's App.
 module pcie_axi_bridge_tb
   import pcie_axis_pkg::*;
 #(
@@ -143,7 +143,8 @@ module pcie_axi_bridge_tb
       .BAR0_W(BAR0_W),
       .BAR2_W(BAR2_W),
       .DATA_W(DATA_W),
-      .ATS   (1'b1)
+      .ATS   (1'b1),
+      .PFS   (2)
   ) u_bridge (.*);
 
 endmodule

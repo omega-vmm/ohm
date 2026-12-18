@@ -14,8 +14,8 @@
 // The AXI4 ports are DATA_W bits wide, 32 to 512, with INCR bursts as wide
 // as the bus and 16-bit IDs; the BAR2 master's are 0. cfg_max_payload and
 // cfg_max_read_req are Device Control's Max Payload Size and Max Read
-// Request Size. fn_active holds each function the hard IP has enabled, not
-// in an FLR; the bridge completes an FLR at once. busy holds while a
+// Request Size. fn_active holds each function the hard IP has enabled, the
+// PFS PFs from function 0 and the VFs of cfg_vf_enable, not in an FLR; the bridge completes an FLR at once. busy holds while a
 // request arrives or is in progress.
 module pcie_axi_bridge
   import pcie_axis_pkg::*;
@@ -24,7 +24,8 @@ module pcie_axi_bridge
     parameter int BAR2_W      = 12,
     parameter int DATA_W      = 512,
     parameter bit ATS         = 1'b0,
-    parameter int ATC_ENTRIES = 4
+    parameter int ATC_ENTRIES = 4,
+    parameter int PFS         = 1
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -179,7 +180,7 @@ module pcie_axi_bridge
     assign bus_master[i] = cfg_function_status[4*i+2];
   end
 
-  assign fn_active    = (cfg_vf_enable | MAX_FNS'(1)) & ~cfg_flr_in_process;
+  assign fn_active    = (cfg_vf_enable | MAX_FNS'((1 << PFS) - 1)) & ~cfg_flr_in_process;
   assign cfg_flr_done = cfg_flr_in_process;
 
   assign cfg_interrupt_msix_int            = irq_valid;

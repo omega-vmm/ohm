@@ -191,11 +191,11 @@ impl Bus {
 
 /// A device on an AXI bridge.
 pub trait Device: std::fmt::Debug + Sized + 'static {
-    /// Link 0's function.
+    /// Link 0's first PF.
     const IDENTITY: Identity;
 
-    /// The function on each link.
-    const LINKS: &'static [Identity] = &[Self::IDENTITY];
+    /// The PFs on each link.
+    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
 
     const ETH: bool = false;
 
@@ -841,6 +841,11 @@ impl Requester {
     }
 }
 
+/// A bit for each of `pfs`, the link's functions from 0.
+pub const fn pf_mask(pfs: &[Identity]) -> u8 {
+    u8::MAX >> (MAX_FNS - pfs.len())
+}
+
 /// The standard shell: on each link, `Completer` and `Requester` between
 /// the hard IP and device `D`.
 ///
@@ -905,7 +910,7 @@ impl Bridge {
 
 impl<D: Device> Chip for AxiBridge<D> {
     const IDENTITY: Identity = D::IDENTITY;
-    const LINKS: &'static [Identity] = D::LINKS;
+    const LINKS: &'static [&'static [Identity]] = D::LINKS;
     const ETH: bool = D::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
@@ -919,14 +924,14 @@ impl<D: Device> Chip for AxiBridge<D> {
 
     fn cycle(&mut self, input: &ChipIn) -> ChipOut {
         let links = D::LINKS.len();
-        for ((bus, bridge), l) in (self.buses.iter_mut().zip(&mut self.bridges))
+        for (((bus, bridge), l), pfs) in (self.buses.iter_mut().zip(&mut self.bridges))
             .zip(&input.links)
-            .take(links)
+            .zip(D::LINKS)
         {
             if !l.rst_n {
                 (*bus, *bridge) = Default::default();
             }
-            let fn_active = (l.cfg.vf_enable | 1) & !l.cfg.flr_in_process;
+            let fn_active = (l.cfg.vf_enable | pf_mask(pfs)) & !l.cfg.flr_in_process;
             bus.set_state(l.rst_n, if l.rst_n { fn_active } else { 0 });
             bus.config_in(&l.cfg);
         }

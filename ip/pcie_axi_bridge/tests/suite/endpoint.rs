@@ -6,7 +6,7 @@ use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 use pcie_sim::chip::Chip;
 use pcie_sim::config::{
-    ARI_CAP, ATS_SRIOV_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+    ACS_CAP, ARI_CAP, ATS_ARI_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
 use pcie_sim::rc::{EP_BDF, RootComplex};
 use pcie_sim::testing::{AppReq, Dma, IDENTITY};
@@ -426,7 +426,7 @@ fn config_registers_keep_only_writable_bits() {
         (spec::ID, id.id(), 0),
         (spec::COMMAND, spec::STATUS_CAP_LIST, COMMAND_WRITABLE),
         (spec::CLASS, id.class(), 0),
-        (spec::HEADER, 0, 0x0000_00ff),
+        (spec::HEADER, spec::MULTI_FUNCTION, 0x0000_00ff),
         (spec::BAR0, 0, !(id.bar0_size as u32 - 1)),
         (spec::BAR0 + 8, 0xc, !(id.bar2_size as u32 - 1)),
         (spec::BAR0 + 12, 0, !0),
@@ -448,23 +448,24 @@ fn config_registers_keep_only_writable_bits() {
         (CAPS + 8, id.caps[2], 0),
         (CAPS + 12, id.caps[3], 0),
         (ARI_CAP, 0x1101_000e, 0),
-        (ARI_CAP + 4, 0, 0),
+        (ARI_CAP + 4, 0x0000_0100, 0),
         (SRIOV_CAP, 0x1501_0010, 0),
         (SRIOV_CAP + sriov::CAPS, 0, 0),
         (SRIOV_CAP + sriov::CTRL, 0, 0x19),
         (SRIOV_CAP + sriov::VFS, 0x0002_0002, 0),
         (SRIOV_CAP + sriov::NUM_VFS, 0, 0xffff),
-        (SRIOV_CAP + sriov::ROUTING, 0x0001_0001, 0),
+        (SRIOV_CAP + sriov::ROUTING, 0x0001_0002, 0),
         (SRIOV_CAP + sriov::VF_DEVICE, 0x0e91_0000, 0),
         (SRIOV_CAP + sriov::PAGE_SIZES, 1, 0),
         (SRIOV_CAP + sriov::PAGE_SIZE, 1, 1),
         (SRIOV_CAP + sriov::VF_BAR0, 0, 0xffff_0000),
-        (ATS_SRIOV_CAP, 0x0001_000f, 0),
+        (ATS_ARI_CAP, 0x1601_000f, 0),
         (
-            ATS_SRIOV_CAP + ats::CAP,
+            ATS_ARI_CAP + ats::CAP,
             ats::PAGE_ALIGNED_REQUEST,
             ats::STU | ats::ENABLE,
         ),
+        (ACS_CAP, 0x0001_000d, 0),
     ];
     let mut rc = RootComplex::new(Ep::new(None, &[]));
     for (reg, reset, writable) in registers {

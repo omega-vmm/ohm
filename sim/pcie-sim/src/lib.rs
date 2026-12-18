@@ -25,6 +25,7 @@ pub mod rc;
 pub mod rtl;
 pub mod testing;
 
+/// A PF, as its configuration space presents it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub vendor_id: u16,
@@ -38,10 +39,10 @@ pub struct Identity {
     pub bar2_size: u64,
     pub msix_vectors: u32,
     pub msix_offset: u64,
-    /// SR-IOV VFs, 0 for none; VF n is function n.
+    /// SR-IOV VFs, 0 for none, numbered as `config` has them.
     pub total_vfs: u32,
     pub vf_device_id: u16,
-    /// Address Translation Services in every function.
+    /// Address Translation Services in the PF and its VFs.
     pub ats: bool,
     /// The chip's own capabilities, as DWs of configuration space from
     /// `config::CAPS`, which it serves on `cfg_ext`.

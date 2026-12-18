@@ -56,8 +56,8 @@ pub struct LinkOut {
 }
 
 /// The configuration status and requests the hard IP gives the user. Each
-/// per-function bit or field is function n's at bit n: the PF, then its
-/// VFs.
+/// per-function bit or field is function n's at bit n, as `config`
+/// numbers them.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CfgIn {
     /// `cfg_function_status`: per function, 4 bits: I/O Space Enable,
@@ -69,8 +69,8 @@ pub struct CfgIn {
     pub flr_in_process: u8,
     /// `cfg_ats_control_enable`: ATS Enable of each function.
     pub ats_control_enable: u8,
-    /// `cfg_max_payload` and `cfg_max_read_req`: the PF's Max Payload Size
-    /// and Max Read Request Size, encoded as in Device Control: 128 bytes
+    /// `cfg_max_payload` and `cfg_max_read_req`: the link's Max Payload
+    /// Size and Max Read Request Size, encoded as in Device Control: 128 bytes
     /// shifted left by each.
     pub max_payload: u8,
     pub max_read_req: u8,
@@ -133,11 +133,11 @@ pub struct EthOut {
 pub const ETH_BEAT: usize = 4 * MAX_DWS;
 
 pub trait Chip: std::fmt::Debug + Sized + 'static {
-    /// Link 0's function.
+    /// Link 0's first PF.
     const IDENTITY: Identity;
 
-    /// The function on each link.
-    const LINKS: &'static [Identity] = &[Self::IDENTITY];
+    /// The PFs on each link.
+    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
 
     const ETH: bool = false;
 
@@ -157,7 +157,8 @@ pub trait Chip: std::fmt::Debug + Sized + 'static {
 pub struct Link<C, const N: usize>(pub C);
 
 impl<C: Chip, const N: usize> Chip for Link<C, N> {
-    const IDENTITY: Identity = C::LINKS[N];
+    const IDENTITY: Identity = C::LINKS[N][0];
+    const LINKS: &'static [&'static [Identity]] = &[C::LINKS[N]];
     const ETH: bool = C::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

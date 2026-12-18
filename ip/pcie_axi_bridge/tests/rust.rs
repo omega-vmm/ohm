@@ -8,5 +8,7 @@ mod ats;
 mod endpoint;
 #[path = "suite/flow.rs"]
 mod flow;
+#[path = "suite/functions.rs"]
+mod functions;
 #[path = "suite/sriov.rs"]
 mod sriov;

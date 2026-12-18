@@ -1,9 +1,10 @@
 use crate::chip::Chip;
+use crate::config;
 use crate::endpoint::Endpoint;
 use crate::eth;
 use crate::mem::Memory;
 use log::{debug, warn};
-use pci_host::{BAR0, Function, MSI_WINDOW, VF_BAR0, Wire, iova};
+use pci_host::{BAR0, Function, MSI_WINDOW, Wire, iova};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
 use pcie_link::tlp::{self, Completion, CplStatus, DecodeError, Request};
@@ -401,21 +402,23 @@ impl<C: Chip> Wire for RootComplex<C> {
 /// A function of a chip whose root complex is shared, as the function's
 /// driver has it.
 ///
+/// The port has the function's BAR0 at `BAR0`: PF n's is n times its size
+/// past that on the link, and a VF's in its PF's VF BAR0.
+///
 /// A VF's Vendor and Device IDs read 0xffff and its BARs 0, its PF's
 /// SR-IOV capability giving them (PCI Express Base 6.0, 9.3.4.1): as
-/// vfio-pci does, the port reads them from there, and puts the VF's BAR0
-/// where the PF's would be, at `BAR0`.
+/// vfio-pci does, the port reads them from there.
 #[derive(Debug)]
 pub struct Port<C> {
     rc: Rc<RefCell<RootComplex<C>>>,
     link: usize,
     function: u8,
-    /// A VF's BAR0, as its driver wrote it.
+    /// BAR0 of a function but the first, as its driver wrote it.
     bar0: u32,
 }
 
 impl<C: Chip> Port<C> {
-    /// The PF on each of the chip's links.
+    /// The first PF on each of the chip's links.
     pub fn all(rc: RootComplex<C>) -> Vec<Self> {
         let rc = Rc::new(RefCell::new(rc));
         (0..C::LINKS.len())
@@ -440,11 +443,23 @@ impl<C: Chip> Port<C> {
         }
     }
 
-    /// The register `reg` of the PF's SR-IOV capability.
-    fn sriov(&self, reg: u16) -> u32 {
+    /// The register `reg` of PF `pf`'s SR-IOV capability.
+    fn sriov(&self, pf: u8, reg: u16) -> u32 {
         let mut rc = self.rc();
-        let cap = spec::find_ext_cap(|r| rc.cfg_read_of(0, r), spec::EXT_CAP_SRIOV);
-        rc.cfg_read_of(0, cap.expect("an SR-IOV capability") + reg)
+        let cap = spec::find_ext_cap(|r| rc.cfg_read_of(pf, r), spec::EXT_CAP_SRIOV);
+        rc.cfg_read_of(pf, cap.expect("an SR-IOV capability") + reg)
+    }
+
+    /// The PF the port's function is, or is a VF of, and then which.
+    fn locate(&self) -> (u8, Option<usize>) {
+        let at = config::locate(C::LINKS[self.link], self.function.into());
+        let (pf, vf) = at.expect("a function of the link");
+        (pf as u8, vf)
+    }
+
+    /// BAR0's size, in each of the link's functions.
+    fn bar0_size(&self) -> u64 {
+        C::LINKS[self.link][0].bar0_size
     }
 
     /// The root complex, with the port's link selected.
@@ -455,27 +470,27 @@ impl<C: Chip> Port<C> {
     }
 
     fn bar(&self, addr: u64) -> u64 {
-        let size = C::LINKS[self.link].bar0_size;
-        match (self.function, addr.checked_sub(BAR0)) {
-            (1.., Some(off)) if off < size => VF_BAR0 + u64::from(self.function - 1) * size + off,
-            _ => addr,
+        let size = self.bar0_size();
+        let Some(off) = addr.checked_sub(BAR0).filter(|&off| off < size) else {
+            return addr;
+        };
+        off + match self.locate() {
+            (pf, None) => BAR0 + u64::from(pf) * size,
+            (pf, Some(vf)) => u64::from(self.sriov(pf, spec::sriov::VF_BAR0)) + vf as u64 * size,
         }
     }
 }
 
 impl<C: Chip> Function for Port<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
-        let f = self.function;
-        match (f, reg) {
-            (1.., spec::ID) => {
-                let vendor = self.rc().cfg_read_of(0, spec::ID) & 0xffff;
-                self.sriov(spec::sriov::VF_DEVICE) & 0xffff_0000 | vendor
+        let (pf, vf) = self.locate();
+        match reg {
+            spec::ID if vf.is_some() => {
+                let vendor = self.rc().cfg_read_of(pf, spec::ID) & 0xffff;
+                self.sriov(pf, spec::sriov::VF_DEVICE) & 0xffff_0000 | vendor
             }
-            (1.., spec::BAR0) => {
-                let size = C::LINKS[self.link].bar0_size as u32;
-                self.bar0 & !(size - 1)
-            }
-            _ => self.rc().cfg_read_of(f, reg),
+            spec::BAR0 if self.function != 0 => self.bar0 & !(self.bar0_size() as u32 - 1),
+            _ => self.rc().cfg_read_of(self.function, reg),
         }
     }
 
@@ -484,6 +499,10 @@ impl<C: Chip> Function for Port<C> {
         if f != 0 && reg == spec::BAR0 {
             let mask = tlp::byte_mask(be);
             self.bar0 = self.bar0 & !mask | data & mask;
+            if let (pf, None) = self.locate() {
+                let bar0 = BAR0 as u32 + u32::from(pf) * self.bar0_size() as u32;
+                self.rc().cfg_write_of(f, reg, 0xf, bar0);
+            }
         } else {
             self.rc().cfg_write_of(f, reg, be, data);
         }
