@@ -9,9 +9,11 @@
 //! PF and the uplink must have counted its pings, and OVS must have
 //! offloaded its flood of the host's ARP request.
 //!
-//! OVS takes UDP through conntrack, offloaded as NVIDIA's DPUs offload it:
-//! the host's datagrams to the machine's echo, and the echoes, once their
-//! connection is established, must go by it in hardware.
+//! OVS takes UDP and TCP through conntrack, offloaded as NVIDIA's DPUs
+//! offload it: the host's messages to the machine's echo by each, and the
+//! echoes, once their connection is established, must go by it in hardware.
+//! The driver must then let go of its rules and connections, unbound from
+//! the eSwitch manager, without a kernel warning.
 //!
 //! The host's PF reaches the machine's tap through it, and its VFs come up.
 
@@ -20,10 +22,10 @@ use crate::pci;
 use crate::sys::{self, attr, link, names, set_attr};
 use crate::virtio_net::{self, PINGS};
 use anyhow::{Context, Result, bail, ensure};
+use e2e_protocol::echo;
 use e2e_protocol::step::{DONE, READY};
-use e2e_protocol::udp;
-use std::io::BufRead;
-use std::net::UdpSocket;
+use std::io::{self, BufRead, Read, Write};
+use std::net::{TcpStream, UdpSocket};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -34,15 +36,18 @@ use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 /// flow, and the next, which may come before the flow is in hardware.
 const MIN_OFFLOADED: u64 = PINGS - 2;
 
-/// The host's UDP datagrams to the machine's echo, a gap apart, over the
-/// seconds conntrack takes to call a UDP connection a stream.
-const DATAGRAMS: u64 = 40;
+/// The host's messages to the machine's echo by each of UDP and TCP, a gap
+/// apart, over longer than conntrack takes to offload a connection.
+const MESSAGES: u64 = 40;
 const GAP: Duration = Duration::from_millis(100);
 
-/// Of the datagrams and their echoes, those the flows of established
-/// connections must have forwarded in hardware: half, as conntrack offloads
-/// a UDP connection once it has been one for some seconds.
-const MIN_TRACKED: u64 = DATAGRAMS;
+/// Of a protocol's messages and their echoes, the frames that flows of
+/// established connections must have forwarded in hardware: half, as those
+/// before conntrack offloads the connection go by software.
+const MIN_TRACKED: u64 = MESSAGES;
+
+/// The kernel's taints of an oops and of a warning.
+const TAINTS: u64 = 1 << 7 | 1 << 9;
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum Function {
@@ -63,10 +68,22 @@ pub(crate) fn run(function: Function) -> Result<()> {
 fn host() -> Result<()> {
     let pf = pci::virtio(VIRTIO_ID_NET)?;
     virtio_net::run()?;
+    let timeout = Some(Duration::from_secs(1));
+    let udp = UdpSocket::bind("10.0.0.2:0")?;
+    udp.connect(echo::ADDR)?;
+    udp.set_read_timeout(timeout)?;
     expect(
-        &format!("echoes of {DATAGRAMS} UDP datagrams"),
-        &echoes()?,
-        &DATAGRAMS,
+        &format!("echoes of {MESSAGES} messages by UDP"),
+        &echoes(|b| udp.send(b).map(drop), |b| udp.recv(b).map(drop))?,
+        &MESSAGES,
+    )?;
+    let tcp = TcpStream::connect(echo::ADDR)?;
+    tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(timeout)?;
+    expect(
+        &format!("echoes of {MESSAGES} messages by TCP"),
+        &echoes(|b| (&tcp).write_all(b), |b| (&tcp).read_exact(b))?,
+        &MESSAGES,
     )?;
     let n: u16 = attr(&pf, "sriov_totalvfs")?.parse()?;
     set_attr(&pf, "sriov_numvfs", &n.to_string()).context("enabling VFs")?;
@@ -84,19 +101,16 @@ fn host() -> Result<()> {
     Ok(())
 }
 
-/// The echoes of `DATAGRAMS` datagrams to `udp::ECHO`.
-fn echoes() -> Result<u64> {
-    let socket = UdpSocket::bind("10.0.0.2:0")?;
-    socket.connect(udp::ECHO)?;
-    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+/// The echoes of `MESSAGES` messages `send` sends and `recv` receives.
+fn echoes(
+    mut send: impl FnMut(&[u8]) -> io::Result<()>,
+    mut recv: impl FnMut(&mut [u8]) -> io::Result<()>,
+) -> Result<u64> {
     let mut echoes = 0;
-    for i in 0..DATAGRAMS {
-        socket.send(&i.to_le_bytes())?;
-        let mut buf = [0; 8];
-        if socket
-            .recv(&mut buf)
-            .is_ok_and(|n| buf[..n] == i.to_le_bytes())
-        {
+    for i in 0..MESSAGES {
+        send(&i.to_le_bytes())?;
+        let mut echo = [0; 8];
+        if recv(&mut echo).is_ok() && echo == i.to_le_bytes() {
             echoes += 1;
         }
         thread::sleep(GAP);
@@ -156,12 +170,14 @@ fn ecpf() -> Result<()> {
     // The bridge's own port takes no floods: the eSwitch reaches the DPU's
     // own stack only by its slow path, so a flood to it stays in software.
     sys::run("ovs-ofctl", &["mod-port", "br0", "br0", "no-flood"])?;
-    for flow in [
-        "table=0,priority=10,udp,ct_state=-trk,actions=ct(table=1)",
-        "table=1,udp,ct_state=+trk+new,actions=ct(commit),NORMAL",
-        "table=1,udp,ct_state=+trk+est,actions=NORMAL",
-    ] {
-        sys::run("ovs-ofctl", &["add-flow", "br0", flow])?;
+    for proto in ["udp", "tcp"] {
+        for flow in [
+            format!("table=0,priority=10,{proto},ct_state=-trk,actions=ct(table=1)"),
+            format!("table=1,{proto},ct_state=+trk+new,actions=ct(commit),NORMAL"),
+            format!("table=1,{proto},ct_state=+trk+est,actions=NORMAL"),
+        ] {
+            sys::run("ovs-ofctl", &["add-flow", "br0", &flow])?;
+        }
     }
     ok(format_args!("OVS bridge br0 of {}", reps.join(", ")));
 
@@ -187,14 +203,16 @@ fn ecpf() -> Result<()> {
         .count();
     ensure!(floods > 0, "no flood from pf0hpf offloaded in\n{flows}");
     ok(format_args!("floods offloaded from pf0hpf = {floods}"));
-    let tracked: u64 = reps.iter().map(|r| tracked(r)).sum::<Result<_>>()?;
-    ensure!(
-        tracked >= MIN_TRACKED,
-        "flows of established connections forwarded {tracked} frames in hardware, fewer than {MIN_TRACKED}"
-    );
-    ok(format_args!(
-        "flows of established connections forwarded {tracked} frames in hardware"
-    ));
+    for proto in ["udp", "tcp"] {
+        let frames: u64 = (reps.iter().map(|r| tracked(r, proto))).sum::<Result<_>>()?;
+        ensure!(
+            frames >= MIN_TRACKED,
+            "flows of established {proto} connections forwarded {frames} frames in hardware, fewer than {MIN_TRACKED}"
+        );
+        ok(format_args!(
+            "flows of established {proto} connections forwarded {frames} frames in hardware"
+        ));
+    }
     let slow: u64 = attr(Path::new("/sys/class/net/pf0hpf/statistics"), "rx_packets")?.parse()?;
     // Each ping would without offload; with it, those before a flow.
     ensure!(
@@ -204,6 +222,14 @@ fn ecpf() -> Result<()> {
     ok(format_args!(
         "{slow} of the host PF's frames took the slow path"
     ));
+
+    pci::rebind(&dev, Some("dpu"))?;
+    expect("driver after its rules", &pci::driver(&dev), "dpu")?;
+    let tainted: u64 = attr(Path::new("/proc/sys/kernel"), "tainted")?.parse()?;
+    if tainted & TAINTS != 0 {
+        bail!("the kernel warned:\n{}", sys::output("dmesg", &[])?);
+    }
+    ok("no kernel warning");
     Ok(())
 }
 
@@ -237,12 +263,13 @@ fn offloaded(flows: &str, from: &str, to: &str) -> u64 {
         .sum()
 }
 
-/// The frames the tc rules on `rep` of established connections forwarded in
-/// hardware, from `tc -s filter show`'s statistics of each.
-fn tracked(rep: &str) -> Result<u64> {
+/// The frames the tc rules on `rep` of established connections of `proto`
+/// forwarded in hardware, from `tc -s filter show`'s statistics of each.
+fn tracked(rep: &str, proto: &str) -> Result<u64> {
     let filters = sys::output("tc", &["-s", "filter", "show", "dev", rep, "ingress"])?;
     Ok((filters.split("filter protocol"))
         .filter(|f| f.contains("ct_state +trk+est"))
+        .filter(|f| f.contains(&format!("ip_proto {proto}")))
         .filter_map(|f| {
             let sent = f.split("Sent hardware ").nth(1)?;
             sent.split(" bytes ")
@@ -257,7 +284,7 @@ fn tracked(rep: &str) -> Result<u64> {
 
 /// Reads the console until the host writes `line`.
 fn wait_for(line: &str) -> Result<()> {
-    for l in std::io::stdin().lock().lines() {
+    for l in io::stdin().lock().lines() {
         if l?.trim() == line {
             return Ok(());
         }
