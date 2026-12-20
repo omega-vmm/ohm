@@ -139,7 +139,7 @@ pub(crate) fn chip(
 pub mod regs {{
 {regs}}}
 
-/// What `{name}` presents on PCI Express on link 0, from `chip.toml`.
+/// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
 {identity}{links}
 mod model {{
     include!(concat!(env!(\"OUT_DIR\"), \"/{top}.rs\"));
@@ -179,7 +179,7 @@ pub mod {name} {{
     pub mod regs {{
 {regs}    }}
 
-    /// What it presents on PCI Express, from `chip.toml`.
+    /// What it presents on PCI Express, from its `[chip]`.
     {identity}}}
 ",
             chip = chip.name,

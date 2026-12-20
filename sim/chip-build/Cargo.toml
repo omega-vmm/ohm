@@ -1,11 +1,12 @@
 [package]
 name = "chip-build"
-description = "Builds a chip from its directory: chip.toml, regs.rdl, rtl/"
+description = "Builds a chip from its directory: ohm.toml, regs.rdl, rtl/"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ohm-package.workspace = true
 pcie-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true

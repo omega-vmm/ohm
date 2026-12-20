@@ -1,0 +1,4 @@
+[package]
+name = "axi"
+version = "0.1.0"
+description = "AXI4-Lite arbiter and demultiplexer, and the ports of a chip's core"

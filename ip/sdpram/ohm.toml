@@ -1,0 +1,4 @@
+[package]
+name = "sdpram"
+version = "0.1.0"
+description = "Simple dual-port RAM"

@@ -1,3 +1,3 @@
 fn main() {
-    verilate::build(&["omega:ip:pcie_axi_bridge"]);
+    verilate::build(&["pcie_axi_bridge_tb"]);
 }

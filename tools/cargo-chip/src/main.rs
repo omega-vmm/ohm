@@ -5,7 +5,7 @@
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
-use chip_build::{Chip, Kit, Os, Tool};
+use chip_build::{Chip, Kit, Os, Sources, Tool};
 use clap::{Args, Parser, Subcommand};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -44,7 +44,7 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Boot a guest and run its check of the chip, chip.toml's e2e; and on
+    /// Boot a guest and run its check of the chip, its [chip]'s e2e; and on
     /// each other link, first, a guest that runs the link's
     E2e {
         #[command(flatten)]
@@ -144,9 +144,10 @@ impl Ctx {
         self.chip.dir.join("Cargo.toml")
     }
 
-    /// Generates the chip's RTL, for the tools that take its `FuseSoC` core.
-    fn generate(&self, kit: &Kit) -> Result<PathBuf> {
-        Ok(self.chip.generate(kit, &self.out)?.library)
+    /// Generates the chip's RTL, and its design's sources.
+    fn sources(&self, kit: &Kit) -> Result<Sources> {
+        let generated = self.chip.generate(kit, &self.out)?;
+        Ok(self.chip.design(kit, &generated)?.sources()?)
     }
 
     /// Builds the chip's server, for release.
@@ -185,7 +186,7 @@ impl Ctx {
 /// The directory of chip `name`: one of `examples/`, a directory, or the one
 /// the current directory is in.
 fn find(kit: &Kit, name: Option<&str>) -> Result<PathBuf> {
-    let is_chip = |d: &Path| d.join("chip.toml").is_file();
+    let is_chip = |d: &Path| Chip::open(d).is_ok();
     let Some(name) = name else {
         let cwd = std::env::current_dir()?;
         let dir = cwd.ancestors().find(|d| is_chip(d));
@@ -253,13 +254,6 @@ fn make(kit: &Kit, targets: &[&str]) -> Result<()> {
             .arg(&kit.root)
             .args(targets),
     )
-}
-
-/// `PATH`, with the directories of the kit's Verilator and `FuseSoC` first.
-fn path(kit: &Kit) -> std::ffi::OsString {
-    let dirs = [Tool::Verilator, Tool::Fusesoc].map(|t| kit.root.join(t.path()).with_file_name(""));
-    let rest = std::env::var_os("PATH").unwrap_or_default();
-    std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&rest))).unwrap()
 }
 
 /// Starts the chip's server with a `PCIe` link at each of `sockets`,
@@ -348,7 +342,7 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
     let Some(check) = &ctx.chip.manifest.e2e else {
         bail!(
             "{}: no e2e, the guest's check of the chip",
-            ctx.chip.dir.join("chip.toml").display()
+            ctx.chip.manifest_path().display()
         );
     };
     let mut runner = Command::new(kit.root.join("target/release/chip-e2e"));
@@ -379,39 +373,86 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
 
 fn lint(kit: &Kit, ctx: &Ctx) -> Result<()> {
     make(kit, &["fetch-cad", "venv"])?;
-    let library = ctx.generate(kit)?;
+    let sources = ctx.sources(kit)?;
     status(
-        Command::new(kit.tool(Tool::Fusesoc)?)
-            .arg("--config")
-            .arg(kit.root.join("fusesoc.conf"))
-            .arg("--cores-root")
-            .arg(library)
-            .args(["run", "--no-export", "--target", "lint", "--build-root"])
-            .arg(ctx.out.join("fusesoc/lint"))
-            .arg(ctx.chip.core())
-            .current_dir(&kit.root)
-            .env("PATH", path(kit)),
+        Command::new(kit.tool(Tool::Verilator)?)
+            .args(["--lint-only", "-Wall"])
+            .args(verilator_args(&sources))
+            .args(["--top-module", &ctx.chip.name]),
     )
 }
 
+fn verilator_args(sources: &Sources) -> Vec<String> {
+    let configs = sources.configs.iter().map(|c| c.display().to_string());
+    let include_dirs = (sources.include_dirs.iter()).map(|d| format!("+incdir+{}", d.display()));
+    let files = sources.files.iter().map(|f| f.display().to_string());
+    configs.chain(include_dirs).chain(files).collect()
+}
+
+/// Synthesizes the chip to generic gates with Yosys, and fails on code it
+/// cannot synthesize, latches, or problems its `check` finds. RAMs marked
+/// `(* ram_block *)` stay memories, as macros would.
 fn synth(kit: &Kit, ctx: &Ctx) -> Result<()> {
     make(kit, &["fetch-cad", "venv"])?;
-    let library = ctx.generate(kit)?;
-    status(
-        Command::new(kit.tool(Tool::Python)?)
-            .arg(kit.root.join("tools/synth.py"))
-            .arg(ctx.chip.core())
-            .arg("--library")
-            .arg(library)
-            .arg("--yosys")
-            .arg(kit.tool(Tool::Yosys)?)
-            .arg("--build-root")
-            .arg(ctx.out.join("fusesoc/synth"))
-            .arg("--out")
-            .arg(&ctx.out)
-            .current_dir(&kit.root)
-            .env("PATH", path(kit)),
-    )
+    let sources = ctx.sources(kit)?;
+    let top = &ctx.chip.name;
+    let (stat, ltp, log) = (
+        ctx.out.join("synth-stat.json"),
+        ctx.out.join("synth-ltp.txt"),
+        ctx.out.join("synth.log"),
+    );
+    let includes = (sources.include_dirs.iter()).map(|d| format!("-I {}", d.display()));
+    let files = sources.files.iter().map(|f| f.display().to_string());
+    let read = std::iter::once(format!("read_slang --top {top}"))
+        .chain(includes)
+        .chain(files)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let script = [
+        read,
+        format!("synth -flatten -top {top} -run :fine"),
+        "opt -fast -full".into(),
+        "memory_map -attr !ram_block".into(),
+        "opt -full".into(),
+        "techmap".into(),
+        "opt -fast".into(),
+        "abc".into(),
+        "opt -fast".into(),
+        "hierarchy -check".into(),
+        "check -assert".into(),
+        "select -assert-none t:$_DLATCH*".into(),
+        format!("tee -q -o {} stat -json", stat.display()),
+        format!("tee -q -o {} ltp -noff", ltp.display()),
+    ]
+    .join("; ");
+    let ok = Command::new(kit.tool(Tool::Yosys)?)
+        .args(["-m", "slang", "-q", "-l"])
+        .arg(&log)
+        .args(["-p", &script])
+        .status()?
+        .success();
+    ensure!(ok, "synthesis failed; full log: {}", log.display());
+
+    let stat: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&stat)?)?;
+    let module = &stat["modules"][format!("\\{top}")];
+    let cells = module["num_cells_by_type"]
+        .as_object()
+        .context("no cells in Yosys's stat")?;
+    let count = |cell: &serde_json::Value| cell.as_u64().unwrap_or(0);
+    let flops: u64 = (cells.iter())
+        .filter(|(c, _)| c.contains("DFF"))
+        .map(|(_, n)| count(n))
+        .sum();
+    let rams = cells.get("$mem_v2").map_or(0, count);
+    let ltp = std::fs::read_to_string(&ltp)?;
+    let depth = (ltp.split("length=").nth(1))
+        .and_then(|d| d.split(|c: char| !c.is_ascii_digit()).next())
+        .context("no logic depth in Yosys's ltp")?;
+    println!(
+        "{top}: {} cells, {flops} flip-flops, {rams} RAMs, logic depth {depth}",
+        count(&module["num_cells"])
+    );
+    Ok(())
 }
 
 fn docs(kit: &Kit, ctx: &Ctx) -> Result<()> {

@@ -1,0 +1,4 @@
+[package]
+name = "verilate_tests"
+version = "0.1.0"
+description = "Modules that test Verilated models"

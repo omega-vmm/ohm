@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["sim/*", "ip/pcie_axi_bridge", "examples/*", "servers/*", "e2e/*", "tools/cargo-chip"]
+members = ["package", "sim/*", "ip/pcie_axi_bridge", "examples/*", "servers/*", "e2e/*", "tools/cargo-chip"]
 
 [workspace.package]
 edition = "2024"
@@ -23,14 +23,17 @@ pcie-sim = { path = "sim/pcie-sim" }
 verilate = { path = "sim/verilate" }
 chip-build = { path = "sim/chip-build" }
 chip-server = { path = "servers/chip-server" }
+ohm-package = { path = "package" }
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
 libc = "0.2.191"
 log = "0.4.35"
+semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+thiserror = "2.0.21"
 toml = "1.2.3"
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"

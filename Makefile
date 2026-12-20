@@ -1,8 +1,7 @@
-CHIPS := $(patsubst examples/%/chip.toml,%,$(wildcard examples/*/chip.toml))
+CHIPS := $(patsubst examples/%/ohm.toml,%,$(wildcard examples/*/ohm.toml))
 VMM := $(MAKE) -C ../omega-vmm
 
 export UV_LOCKED := 1
-FUSESOC := uv run --quiet fusesoc --config fusesoc.conf
 export OBJCACHE ?= $(shell command -v ccache)
 
 .DEFAULT_GOAL := help
@@ -11,9 +10,8 @@ help: ## List targets; `cargo chip help` for a chip's, `make -C ../omega-vmm` fo
 	@echo "usage: make <target>   chips: $(CHIPS)"
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
-lint: fetch-cad venv ## Verilator -Wall on every chip and the RTL bridge, rustfmt and clippy
+lint: fetch-cad venv ## Verilator -Wall on every chip, rustfmt and clippy
 	$(foreach c,$(CHIPS),cargo chip lint $(c) &&) true
-	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_axi_bridge --target lint omega:ip:pcie_axi_bridge
 	cargo fmt --all --check
 	cargo clippy --all-targets -- -D warnings
 
@@ -67,7 +65,6 @@ check: lint test ## Lint and test; synthesize and boot every chip; `e2e`; omega-
 clean: ## Remove build outputs (keeps downloads)
 	cargo clean
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) clean &&) true
-	rm -rf build/fusesoc
 	$(VMM) clean
 
 distclean: clean ## Also remove build/ and .venv; keeps the download cache

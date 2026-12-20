@@ -1,6 +1,11 @@
+[package]
+name = "accel0"
+version = "0.1.0"
+
+[chip]
 e2e = "chip-guest accel"
 
-[pcie]
+[chip.pcie]
 vendor-id = 0x1234
 device-id = 0xbeef
 revision-id = 0x01

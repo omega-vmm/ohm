@@ -7,7 +7,6 @@ use crate::BuildError;
 pub enum Tool {
     Verilator,
     Yosys,
-    Fusesoc,
     Python,
     Peakrdl,
 }
@@ -18,7 +17,6 @@ impl Tool {
         match self {
             Self::Verilator => "build/bin/verilator",
             Self::Yosys => "build/oss-cad-suite/bin/yosys",
-            Self::Fusesoc => ".venv/bin/fusesoc",
             Self::Python => ".venv/bin/python",
             Self::Peakrdl => ".venv/bin/peakrdl",
         }
@@ -28,7 +26,7 @@ impl Tool {
     const fn target(self) -> &'static str {
         match self {
             Self::Verilator | Self::Yosys => "fetch-cad",
-            Self::Fusesoc | Self::Python | Self::Peakrdl => "venv",
+            Self::Python | Self::Peakrdl => "venv",
         }
     }
 

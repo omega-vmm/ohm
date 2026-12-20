@@ -187,22 +187,22 @@ fn present<'a>(
             (
                 "PCIE_BAR2",
                 pcie.bar2 != 0,
-                "chip.toml gives bar2",
-                "chip.toml has no bar2",
+                "[chip] gives bar2",
+                "[chip] has no bar2",
             ),
             (
                 "PCIE_MSIX",
                 pcie.msix_vectors() != 0,
-                "chip.toml gives msix",
-                "chip.toml has no msix",
+                "[chip] gives msix",
+                "[chip] has no msix",
             ),
         ];
         if link.index == 0 {
             needs.push((
                 "PCIE_ETH",
                 manifest.ethernet,
-                "chip.toml has ethernet",
-                "chip.toml has no ethernet",
+                "[chip] has ethernet",
+                "[chip] has no ethernet",
             ));
         }
         for (group, needed, given, not_given) in needs {

@@ -12,6 +12,7 @@ pub enum BuildError {
     Failed { command: String, status: ExitStatus },
     Io { path: PathBuf, source: io::Error },
     Compile(cc::Error),
+    Package(ohm_package::PackageError),
     Unsupported(String),
 }
 
@@ -29,9 +30,16 @@ impl fmt::Display for BuildError {
             Self::Failed { command, status } => write!(f, "`{command}` failed ({status})"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Compile(e) => write!(f, "compiling the shim: {e}"),
+            Self::Package(e) => e.fmt(f),
             Self::Unsupported(what) => f.write_str(what),
         }
     }
 }
 
 impl std::error::Error for BuildError {}
+
+impl From<ohm_package::PackageError> for BuildError {
+    fn from(e: ohm_package::PackageError) -> Self {
+        Self::Package(e)
+    }
+}

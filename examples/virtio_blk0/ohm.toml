@@ -1,7 +1,15 @@
-ip = ["spram", "virtio_pci"]
+[package]
+name = "virtio_blk0"
+version = "0.1.0"
+
+[dependencies]
+spram = { path = "../../ip/spram" }
+virtio_pci = { path = "../../ip/virtio_pci" }
+
+[chip]
 e2e = "e2e-guest virtio-blk --serial 0001 --sectors 2048"
 
-[pcie]
+[chip.pcie]
 vendor-id = 0x1af4
 device-id = 0x1042
 revision-id = 0x01

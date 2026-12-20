@@ -1,5 +1,6 @@
-//! Builds a chip from its directory: `chip.toml`, `regs.rdl` and the RTL in
-//! `rtl/`, its top module named after the chip.
+//! Builds a chip from its directory: an ohm package, whose `ohm.toml` has a
+//! `[chip]` table, `regs.rdl` and the RTL in `rtl/`, its top module named
+//! after the chip.
 //!
 //! A chip's build script calls `build`, which generates its register block
 //! and packages, Verilates it, and writes `chip.rs` for its `lib.rs` to
@@ -15,7 +16,8 @@ mod rust;
 mod sv;
 
 pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
-pub use verilate::Tool;
+pub use ohm_package::Design;
+pub use verilate::{Sources, Tool};
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -38,6 +40,12 @@ impl fmt::Display for ChipError {
 }
 
 impl std::error::Error for ChipError {}
+
+impl From<ohm_package::PackageError> for ChipError {
+    fn from(e: ohm_package::PackageError) -> Self {
+        Self(e.to_string())
+    }
+}
 
 impl From<verilate::BuildError> for ChipError {
     fn from(e: verilate::BuildError) -> Self {
@@ -95,60 +103,39 @@ impl Kit {
 /// A chip's directory.
 #[derive(Clone, Debug)]
 pub struct Chip {
-    /// Its Cargo package's name, which its top module and registers share.
+    /// Its package's name, which its top module and registers share.
     pub name: String,
     pub dir: PathBuf,
+    /// Its `[chip]`.
     pub manifest: Manifest,
 }
 
 impl Chip {
     /// The chip in `dir`.
     pub fn open(dir: &Path) -> Result<Self, ChipError> {
-        #[derive(serde::Deserialize)]
-        struct Cargo {
-            package: Package,
-        }
-        #[derive(serde::Deserialize)]
-        struct Package {
-            name: String,
-        }
-        let cargo: Cargo = parse(&dir.join("Cargo.toml"))?;
-        Self::new(cargo.package.name, dir)
-    }
-
-    fn new(name: String, dir: &Path) -> Result<Self, ChipError> {
-        check_name(&name)?;
+        let package = ohm_package::Package::open(dir)?;
+        let path = package.manifest();
+        let table = (package.tables.get("chip").cloned())
+            .ok_or_else(|| ChipError::new(format!("{}: no [chip]", path.display())))?;
+        let manifest = (table.try_into())
+            .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
         Ok(Self {
-            manifest: parse(&dir.join("chip.toml"))?,
-            name,
-            dir: dir.to_path_buf(),
+            name: package.name,
+            dir: package.dir,
+            manifest,
         })
     }
 
-    /// The `FuseSoC` core of the chip's RTL.
-    pub fn core(&self) -> String {
-        format!("omega:chip:{}", self.name)
+    /// Its manifest, `ohm.toml`.
+    pub fn manifest_path(&self) -> PathBuf {
+        self.dir.join(ohm_package::MANIFEST)
     }
 
-    /// Its RTL, packages first: `rtl/*.sv`, and the headers there.
-    pub fn sources(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ChipError> {
-        let rtl = self.dir.join("rtl");
-        let mut files: Vec<_> = (std::fs::read_dir(&rtl).map_err(|e| io(&rtl, &e))?)
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .collect();
-        files.sort_by_key(|p| (!p.to_string_lossy().ends_with("_pkg.sv"), p.clone()));
-        let ext = |p: &PathBuf, e| p.extension().is_some_and(|x| x == e);
-        let sv = files.iter().filter(|p| ext(p, "sv")).cloned().collect();
-        let svh = files.iter().filter(|p| ext(p, "svh")).cloned().collect();
-        Ok((sv, svh))
-    }
-
-    /// Generates the register block of each link, the chip's packages and
-    /// its `FuseSoC` core in `out`, the library to find the core in, and
-    /// checks `chip.toml` against the registers. Files that would not
-    /// change are left alone.
+    /// Generates the register block of each link and the chip's package in
+    /// `out`, and checks `[chip]` against the registers. Files that would
+    /// not change are left alone.
     pub fn generate(&self, kit: &Kit, out: &Path) -> Result<Generated, ChipError> {
-        let manifest = self.dir.join("chip.toml");
+        let manifest = self.manifest_path();
         let library = out.join("gen");
         let scratch = out.join("peakrdl");
         let regs = self.regblock(kit, "regs", &self.manifest.pcie, &scratch, &library)?;
@@ -161,20 +148,25 @@ impl Chip {
             links.push((name.clone(), regs));
         }
 
-        let (sv, svh) = self.sources()?;
-        write(
-            &library.join(format!("{}_pcie_pkg.sv", self.name)),
-            &sv::package(self, &regs, &links),
-        )?;
-        write(
-            &library.join(format!("{}.core", self.name)),
-            &sv::core(self, &sv, &svh),
-        )?;
-        Ok(Generated {
-            library,
-            regs,
-            links,
-        })
+        let package = library.join(format!("{}_pcie_pkg.sv", self.name));
+        write(&package, &sv::package(self, &regs, &links))?;
+        let mut files = vec![package];
+        for addrmap in std::iter::once(&regs).chain(links.iter().map(|(_, r)| r)) {
+            let name = &addrmap.name;
+            files.push(library.join(format!("{name}_pkg.sv")));
+            files.push(library.join(format!("{name}.sv")));
+        }
+        Ok(Generated { files, regs, links })
+    }
+
+    /// The chip's design: its package, the kit's `axi`, whose ports it
+    /// has, those it depends on, and what `generate` made.
+    pub fn design(&self, kit: &Kit, generated: &Generated) -> Result<Design, ChipError> {
+        let mut design = Design::new();
+        design.package(&kit.root.join("ip/axi"))?;
+        design.package(&self.dir)?;
+        design.files(generated.files.iter().cloned());
+        Ok(design)
     }
 
     /// The register file of a link, `<file>.rdl`: the addrmap
@@ -199,9 +191,8 @@ impl Chip {
                 regs.name
             )));
         }
-        (pcie.check(regs.size)).map_err(|e| {
-            ChipError::new(format!("{}: {e}", self.dir.join("chip.toml").display()))
-        })?;
+        (pcie.check(regs.size))
+            .map_err(|e| ChipError::new(format!("{}: {e}", self.manifest_path().display())))?;
         let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
         let args = args
             .into_iter()
@@ -240,8 +231,8 @@ pub fn check_name(name: &str) -> Result<(), ChipError> {
 /// What `Chip::generate` made.
 #[derive(Debug)]
 pub struct Generated {
-    /// The directory of the chip's `FuseSoC` core, a library for `FuseSoC`.
-    pub library: PathBuf,
+    /// The chip's package and register blocks.
+    pub files: Vec<PathBuf>,
     regs: rdl::Regs,
     /// The registers of each link but link 0, by name.
     links: Vec<(String, rdl::Regs)>,
@@ -264,20 +255,25 @@ fn try_build() -> Result<(), ChipError> {
         |var| std::env::var(var).map_err(|_| ChipError::new(format!("{var}: not a build script")));
     let dir = PathBuf::from(env("CARGO_MANIFEST_DIR")?);
     let out = PathBuf::from(env("OUT_DIR")?);
-    let chip = Chip::new(env("CARGO_PKG_NAME")?, &dir)?;
+    let chip = Chip::open(&dir)?;
+    let crate_name = env("CARGO_PKG_NAME")?;
+    if crate_name != chip.name {
+        return Err(ChipError::new(format!(
+            "{}: the chip is {}, its crate {crate_name}",
+            chip.manifest_path().display(),
+            chip.name
+        )));
+    }
     let rdls = chip.manifest.link.keys().map(|l| format!("{l}.rdl"));
-    for path in ["chip.toml".into(), "regs.rdl".into(), "rtl".into()]
-        .into_iter()
-        .chain(rdls)
-    {
+    for path in std::iter::once("regs.rdl".to_owned()).chain(rdls) {
         println!("cargo::rerun-if-changed={}", dir.join(path).display());
     }
     let kit = Kit::here();
     let generated = chip.generate(&kit, &out)?;
+    let sources = chip.design(&kit, &generated)?.sources()?;
     let model = verilate::Verilate::new()
         .root(&kit.root)
-        .library(&generated.library)
-        .model(&chip.core())?;
+        .model(&chip.name, &sources)?;
     verilate::link()?;
     let svh = read(&kit.root.join(SVH))?;
     let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
@@ -292,10 +288,6 @@ fn try_build() -> Result<(), ChipError> {
             .status(),
     );
     Ok(())
-}
-
-fn parse<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ChipError> {
-    toml::from_str(&read(path)?).map_err(|e| ChipError::new(format!("{}: {e}", path.display())))
 }
 
 fn io(path: &Path, e: &std::io::Error) -> ChipError {

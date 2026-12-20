@@ -1,4 +1,5 @@
-//! `chip.toml`: what a chip is, beyond its registers and logic.
+//! `[chip]` of a chip's `ohm.toml`: what it is, beyond its registers and
+//! logic.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -6,9 +7,6 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Manifest {
-    /// `FuseSoC` cores of `ip/` the RTL uses, by name (`spram`) or VLNV.
-    #[serde(default)]
-    pub ip: Vec<String>,
     /// The chip has an Ethernet port, `eth_*`.
     #[serde(default)]
     pub ethernet: bool,

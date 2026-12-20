@@ -1,6 +1,5 @@
 mod cpp;
 mod error;
-mod fusesoc;
 mod port;
 mod rust;
 mod tool;
@@ -10,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub use error::BuildError;
+pub use ohm_package::{Design, Sources};
 pub use port::Port;
 pub use tool::Tool;
 use verilator::Verilator;
@@ -21,14 +21,23 @@ macro_rules! include_model {
     };
 }
 
-/// Verilates each `FuseSoC` core of `cores`, from the libraries in
-/// `fusesoc.conf`, for `include_model!`, and links them; a build script
+/// Verilates each of `tops`, modules of the ohm package the crate is in, or
+/// its testbenches, for `include_model!`, and links them; a build script
 /// that cannot exits.
 #[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
-pub fn build(cores: &[&str]) {
-    let verilate = Verilate::new();
-    let built = cores.iter().try_for_each(|c| verilate.model(c).map(drop));
-    if let Err(e) = built.and_then(|()| link()) {
+pub fn build(tops: &[&str]) {
+    let built = (|| {
+        let dir = PathBuf::from(cargo_env("CARGO_MANIFEST_DIR")?);
+        let mut design = Design::new();
+        design.tests(&dir)?;
+        let sources = design.sources()?;
+        let verilate = Verilate::new();
+        for top in tops {
+            verilate.model(top, &sources)?;
+        }
+        link()
+    })();
+    if let Err(e) = built {
         eprintln!("\n\nerror: verilate: {e}\n\n");
         std::process::exit(1);
     }
@@ -52,12 +61,11 @@ impl Model {
     }
 }
 
-/// Verilates `FuseSoC` cores in a Cargo build script, each into a Rust model
+/// Verilates modules in a Cargo build script, each into a Rust model
 /// `include_model!` includes.
 #[derive(Debug, Default)]
 pub struct Verilate {
     root: Option<PathBuf>,
-    libraries: Vec<PathBuf>,
 }
 
 impl Verilate {
@@ -65,54 +73,40 @@ impl Verilate {
         Self::default()
     }
 
-    /// Takes `fusesoc.conf`, `FuseSoC` and Verilator from `root`, rather than
-    /// from the first directory above the crate with a `fusesoc.conf`.
+    /// Takes Verilator from the ohm checkout at `root`, rather than this
+    /// crate's.
     #[must_use]
     pub fn root<P: Into<PathBuf>>(mut self, root: P) -> Self {
         self.root = Some(root.into());
         self
     }
 
-    /// Finds cores in `dir` too, besides the libraries of `fusesoc.conf`.
-    #[must_use]
-    pub fn library<P: Into<PathBuf>>(mut self, dir: P) -> Self {
-        self.libraries.push(dir.into());
-        self
-    }
-
-    /// Verilates `core` and compiles its model, unless its sources are as
-    /// they were when it last did.
-    pub fn model(&self, core: &str) -> Result<Model, BuildError> {
+    /// Verilates `top`, of `sources`, and compiles its model, unless its
+    /// sources are as they were when it last did.
+    pub fn model(&self, top: &str, sources: &Sources) -> Result<Model, BuildError> {
         let out = PathBuf::from(cargo_env("OUT_DIR")?);
-        let root = match &self.root {
-            Some(root) => root.clone(),
-            None => repo_root(Path::new(&cargo_env("CARGO_MANIFEST_DIR")?))?,
-        };
+        let root = (self.root.clone())
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
         let verilator = Verilator::pinned(&root)?;
         let include = verilator.include_dir()?;
 
-        let setup = fusesoc::setup(
-            &root,
-            &self.libraries,
-            core,
-            &out.join("fusesoc").join(core.replace(':', "_")),
-        )?;
-        let top = &setup.top;
+        let mut args: Vec<String> = Vec::new();
+        args.extend(sources.configs.iter().map(|c| c.display().to_string()));
+        args.extend((sources.include_dirs.iter()).map(|d| format!("+incdir+{}", d.display())));
+        args.extend(sources.files.iter().map(|f| f.display().to_string()));
+        args.extend(["--top-module".to_owned(), top.to_owned()]);
         let prefix = format!("V{top}");
         let obj_dir = out.join(top);
         let stamp = obj_dir.join("verilate.stamp");
-        let fresh = verilator::stamp(&obj_dir, &prefix, &setup.verilator_args).ok();
+        let fresh = verilator::stamp(&obj_dir, &prefix, &args).ok();
         if fresh.is_none() || fresh != read(&stamp).ok() {
-            verilator.build(&prefix, &obj_dir, &setup.verilator_args)?;
-            write(
-                &stamp,
-                &verilator::stamp(&obj_dir, &prefix, &setup.verilator_args)?,
-            )?;
+            verilator.build(&prefix, &obj_dir, &args)?;
+            write(&stamp, &verilator::stamp(&obj_dir, &prefix, &args)?)?;
         }
         for path in verilator::inputs(&obj_dir, &prefix)? {
             println!("cargo::rerun-if-changed={path}");
         }
-        for path in &setup.files {
+        for path in &sources.inputs {
             println!("cargo::rerun-if-changed={}", path.display());
         }
 
@@ -132,11 +126,8 @@ impl Verilate {
             .map_err(BuildError::Compile)?;
         println!("cargo::rustc-link-search=native={}", obj_dir.display());
         println!("cargo::rustc-link-lib=static={prefix}");
-        for file in ["fusesoc.conf", "uv.lock"] {
-            println!("cargo::rerun-if-changed={}", root.join(file).display());
-        }
         Ok(Model {
-            top: top.clone(),
+            top: top.to_owned(),
             ports,
         })
     }
@@ -160,14 +151,6 @@ pub fn link() -> Result<(), BuildError> {
 
 fn cargo_env(var: &'static str) -> Result<String, BuildError> {
     std::env::var(var).map_err(|_| BuildError::NotCargo(var))
-}
-
-fn repo_root(manifest_dir: &Path) -> Result<PathBuf, BuildError> {
-    manifest_dir
-        .ancestors()
-        .find(|d| d.join("fusesoc.conf").exists())
-        .map(Path::to_path_buf)
-        .ok_or_else(|| BuildError::Unsupported("no fusesoc.conf above the crate".into()))
 }
 
 fn static_libstdcxx() -> Result<PathBuf, BuildError> {

@@ -1,0 +1,4 @@
+[package]
+name = "pcie_axi_bridge"
+version = "0.1.0"
+description = "AXI bridge on the PCIe hard IP's streams, a chip's shell in RTL"

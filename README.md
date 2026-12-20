@@ -44,14 +44,14 @@ A chip is a directory, in [`examples/`](examples) or a repository of its own:
 
 | | |
 | --- | --- |
-| `chip.toml` | What it presents on PCI Express: IDs, BARs, MSI-X, SR-IOV, ATS |
+| `ohm.toml` | Its package: its name, the IP it depends on, and `[chip]`, what it presents on PCI Express: IDs, BARs, MSI-X, SR-IOV, ATS |
 | `regs.rdl` | Its registers, in SystemRDL |
-| `<link>.rdl` | Those of another link, a `[link.<link>]` of `chip.toml`, to a guest of its own |
+| `<link>.rdl` | Those of another link, a `[chip.link.<link>]`, to a guest of its own |
 | `rtl/` | Its logic; the top module is named after the chip |
 | `tests/` | Its tests, in Rust, on a simulated root complex |
 
 Its register block and Rust constants are generated, and its RTL
-Verilated, as it builds; `chip.toml` and the ports its RTL declares are
+Verilated, as it builds; `[chip]` and the ports its RTL declares are
 checked against each other. `cargo chip new` writes the rest: a
 `Cargo.toml` and a line each of `build.rs` and `src/`.
 
@@ -59,9 +59,27 @@ checked against each other. `cargo chip new` writes the rest: a
 cargo chip new examples/mynic # or ../mynic, out of this checkout
 cargo test -p mynic           # its tests, and those every chip passes
 cargo chip run mynic          # boot a guest with it on root port rp0
-cargo chip e2e nvme0          # boot a guest and run chip.toml's check
+cargo chip e2e nvme0          # boot a guest and run its [chip]'s check
 cargo chip synth mynic        # gates; also lint (Verilator -Wall) and docs
 cargo chip check mynic        # lint, synth, clippy, tests and e2e
+```
+
+## Packages
+
+A chip, and each block of [`ip/`](ip), is an ohm package: a directory with
+an `ohm.toml`. Its SystemVerilog is in `rtl/`, its testbenches in `tb/`,
+and Verilator's configuration files, `*.vlt`, beside `ohm.toml`. No
+package lists its files: ohm compiles each SystemVerilog `package` before
+the files that use it.
+
+```toml
+[package]
+name = "virtio_pci"
+version = "0.1.0"
+
+[dependencies]
+axi = { path = "../axi" }
+spram = { path = "../spram" }
 ```
 
 ## Build
@@ -85,7 +103,8 @@ make check                 # all of it, and omega-vmm's
 | | |
 | --- | --- |
 | [`examples/`](examples) | The chips: manifest, registers, SystemVerilog, tests |
-| [`ip/`](ip) | Shared by chips: AXI blocks and the core's ports, the RTL shell, virtio transport, RAM |
+| [`ip/`](ip) | Packages chips share: AXI blocks and the core's ports, the RTL shell, virtio transport, RAM |
+| [`package/`](package) | ohm's packages: manifests, dependencies, the order sources compile in |
 | [`sim/`](sim) | The hard IP, Rust shell and root complex a chip is tested in; Verilator bindings; a chip's build |
 | [`servers/`](servers) | a chip, served on a PCIe link or over vfio-user |
 | [`drivers/`](drivers) | Linux drivers of chips of no standard class |

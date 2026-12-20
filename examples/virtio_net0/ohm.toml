@@ -1,8 +1,16 @@
-ip = ["spram", "virtio_pci"]
+[package]
+name = "virtio_net0"
+version = "0.1.0"
+
+[dependencies]
+spram = { path = "../../ip/spram" }
+virtio_pci = { path = "../../ip/virtio_pci" }
+
+[chip]
 ethernet = true
 e2e = "e2e-guest virtio-net"
 
-[pcie]
+[chip.pcie]
 vendor-id = 0x1af4
 device-id = 0x1041
 revision-id = 0x01

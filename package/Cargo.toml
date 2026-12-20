@@ -1,0 +1,15 @@
+[package]
+name = "ohm-package"
+description = "ohm's packages of RTL: their manifests, dependencies and the order their sources compile in"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+semver.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

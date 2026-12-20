@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 const TEMPLATE: &[(&str, &str)] = &[
     ("build.rs", include_str!("../template/build.rs")),
-    ("chip.toml", include_str!("../template/chip.toml")),
+    ("ohm.toml", include_str!("../template/ohm.toml")),
     ("regs.rdl", include_str!("../template/regs.rdl")),
     ("rtl/mychip.sv", include_str!("../template/rtl/mychip.sv")),
     ("src/lib.rs", include_str!("../template/src/lib.rs")),
@@ -55,7 +55,7 @@ pub(crate) fn chip(kit: &Kit, path: &Path) -> Result<()> {
     }
     let at = path.display();
     println!(
-        "{at}: chip.toml is what it presents on PCI Express, regs.rdl its registers, rtl/ its \
+        "{at}: ohm.toml is what it presents on PCI Express, regs.rdl its registers, rtl/ its \
          logic and tests/ its tests.\n\n    cd {at} && cargo test"
     );
     Ok(())
