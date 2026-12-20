@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "sim/*", "ip/pcie_axi_bridge", "ip/virtio_pci", "chips/*", "servers/*", "vmm/*", "e2e/*", "tools/cargo-chip"]
+members = ["sim/*", "ip/pcie_axi_bridge", "chips/*", "servers/*", "tools/cargo-chip"]
+exclude = ["omega-vmm"]
 
 [workspace.package]
 edition = "2024"
@@ -8,44 +9,30 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-pci-spec = { path = "crates/pci-spec" }
-nvme-spec = { path = "crates/nvme-spec" }
-e2e-protocol = { path = "e2e/protocol" }
+nvme-spec = { path = "omega-vmm/nvme/nvme-spec" }
+pci-host = { path = "omega-vmm/pci/pci-host" }
+pci-spec = { path = "omega-vmm/pci/pci-spec" }
+pcie-link = { path = "omega-vmm/pci/pcie-link" }
+tap = { path = "omega-vmm/net/tap" }
+virtio-host = { path = "omega-vmm/virtio/virtio-host" }
+virtio-spec = { path = "omega-vmm/virtio/virtio-spec" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
-pcie-link = { path = "crates/pcie-link" }
-pci-host = { path = "crates/pci-host" }
-pci-irq = { path = "crates/pci-irq" }
-vfio-function = { path = "crates/vfio-function" }
 pcie-sim = { path = "sim/pcie-sim" }
-tap = { path = "crates/tap" }
 verilate = { path = "sim/verilate" }
-virtio-pci = { path = "ip/virtio_pci" }
-virtio-spec = { path = "crates/virtio-spec" }
 chip-build = { path = "sim/chip-build" }
 chip-server = { path = "servers/chip-server" }
-vmm-api = { path = "vmm/api" }
-vmm-pci = { path = "vmm/pci" }
-vmm-pcie-link = { path = "vmm/pcie-link" }
-vmm-vfio = { path = "vmm/vfio" }
-vmm-virtio = { path = "vmm/virtio" }
-vmm-vtd = { path = "vmm/vtd" }
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
-iommufd-bindings = "0.2.0"
-iommufd-ioctls = "0.5.0"
 libc = "0.2.191"
 log = "0.4.35"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 vfio-bindings = "0.7.0"
-vfio-ioctls = { version = "0.11.0", default-features = false, features = ["vfio_cdev"] }
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
-vm-memory = { version = "0.18.0", features = ["backend-mmap", "iommu"] }
-vmm-sys-util = "0.15.0"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

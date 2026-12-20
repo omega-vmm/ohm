@@ -2,10 +2,10 @@ use pci_host::pattern;
 use pcie_sim::rc::RootComplex;
 use pcie_sim::testing::function;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
+use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
+use virtio_host::suite::net::{self, FEATURES};
+use virtio_host::{Driver, Virtio};
 use virtio_net0::Top;
-use virtio_pci::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
-use virtio_pci::suite::net::{self, FEATURES};
-use virtio_pci::{Driver, Virtio};
 
 type Chip = RootComplex<Top>;
 
@@ -19,8 +19,8 @@ const VIRTIO: Virtio<Chip> = Virtio {
     drain: |rc| drop(rc.eth().take()),
 };
 
-virtio_pci::virtio_conformance!(VIRTIO);
-virtio_pci::virtio_net_tests!(function::<Top>);
+virtio_host::virtio_conformance!(VIRTIO);
+virtio_host::virtio_net_tests!(function::<Top>);
 
 fn net() -> Net<Chip> {
     Net::new(function())

@@ -14,15 +14,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "acpi_tables"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce821f856a3eb1d033287f2dcfcdf94276d7895dd5bdd8ca45ae17e7d33d4dd9"
-dependencies = [
- "zerocopy",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -97,12 +88,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ascii"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -113,12 +98,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-
-[[package]]
-name = "byteorder"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "cargo-chip"
@@ -140,12 +119,6 @@ dependencies = [
  "find-msvc-tools",
  "shlex",
 ]
-
-[[package]]
-name = "cfg-if"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chip-build"
@@ -175,12 +148,6 @@ dependencies = [
  "vfio-bindings",
  "vfio_user",
 ]
-
-[[package]]
-name = "chunked_transfer"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
 
 [[package]]
 name = "clap"
@@ -237,40 +204,7 @@ dependencies = [
  "pci-host",
  "pcie-sim",
  "virtio-bindings",
- "virtio-pci",
-]
-
-[[package]]
-name = "e2e-guest"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "e2e-protocol",
- "iommufd-ioctls",
- "libc",
- "nvme-spec",
- "pci-host",
- "pci-spec",
- "vfio-bindings",
- "vfio-ioctls",
- "virtio-bindings",
- "virtio-spec",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "e2e-protocol"
-version = "0.0.0"
-
-[[package]]
-name = "e2e-runner"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "e2e-protocol",
- "pci-host",
+ "virtio-host",
 ]
 
 [[package]]
@@ -332,12 +266,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "httpdate"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
-
-[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -345,36 +273,6 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
-]
-
-[[package]]
-name = "io-uring"
-version = "0.7.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42a8b27af47f173c8ccb750868620435d2afc8190ca314356f9dc29470274123"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "libc",
-]
-
-[[package]]
-name = "iommufd-bindings"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccb1839dadf7e92244d8ae02a6b60f8d120c5674341dc18d401b715809641667"
-
-[[package]]
-name = "iommufd-ioctls"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe100490a9ee57e6d2e0240585f60b196da478179a5b8325992877e9900e7083"
-dependencies = [
- "iommufd-bindings",
- "libc",
- "log",
- "thiserror",
- "vmm-sys-util",
 ]
 
 [[package]]
@@ -425,40 +323,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "kvm-bindings"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3819cba3d5b448587dbed4b186fb61b0a8d02c5eb88846c9463aa514afe61a8"
-dependencies = [
- "vmm-sys-util",
-]
-
-[[package]]
-name = "kvm-ioctls"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7a59b7ac62625a405112180b56a99acb4498e1d18f5a7c0cd0916c79a076b0a"
-dependencies = [
- "bitflags 2.13.2",
- "kvm-bindings",
- "libc",
- "vmm-sys-util",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "linux-loader"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d54207cb617cd75b10c57ad20235c914ab62b180ceeff2ef3111983670d3b321"
-dependencies = [
- "vm-memory",
-]
 
 [[package]]
 name = "log"
@@ -489,35 +357,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "omega-vmm"
-version = "0.0.0"
-dependencies = [
- "acpi_tables",
- "anyhow",
- "clap",
- "env_logger",
- "kvm-bindings",
- "kvm-ioctls",
- "libc",
- "linux-loader",
- "log",
- "pcie-link",
- "serde",
- "serde_json",
- "tiny_http",
- "vm-device",
- "vm-memory",
- "vm-superio",
- "vmm-api",
- "vmm-pci",
- "vmm-pcie-link",
- "vmm-sys-util",
- "vmm-vfio",
- "vmm-virtio",
- "vmm-vtd",
-]
-
-[[package]]
 name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -528,15 +367,6 @@ name = "pci-host"
 version = "0.0.0"
 dependencies = [
  "pci-spec",
-]
-
-[[package]]
-name = "pci-irq"
-version = "0.0.0"
-dependencies = [
- "log",
- "pci-spec",
- "vmm-sys-util",
 ]
 
 [[package]]
@@ -605,12 +435,6 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "rangemap"
-version = "1.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2d43a8c8c74056248124068fde0df374d1ddf9039e747d190f01c36faeaab08"
 
 [[package]]
 name = "regex"
@@ -761,18 +585,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiny_http"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82"
-dependencies = [
- "ascii",
- "chunked_transfer",
- "httpdate",
- "log",
-]
-
-[[package]]
 name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -847,38 +659,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vfio-function"
-version = "0.0.0"
-dependencies = [
- "iommufd-ioctls",
- "libc",
- "pci-spec",
- "vfio-bindings",
- "vfio-ioctls",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "vfio-ioctls"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c805a102e4b097b63411193b86568294bf9a6da38fb6cacb3652fa5b36dae7cd"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "iommufd-bindings",
- "iommufd-ioctls",
- "kvm-bindings",
- "kvm-ioctls",
- "libc",
- "log",
- "thiserror",
- "vfio-bindings",
- "vm-memory",
- "vmm-sys-util",
-]
-
-[[package]]
 name = "vfio_user"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -904,26 +684,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 
 [[package]]
-name = "virtio-pci"
+name = "virtio-host"
 version = "0.0.0"
 dependencies = [
  "pci-host",
  "pci-spec",
  "virtio-bindings",
  "virtio-spec",
-]
-
-[[package]]
-name = "virtio-queue"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f631bfd09362a9b17f0cfd5ca3b0a1b179d153fa276f9ce86919d560891e61d6"
-dependencies = [
- "libc",
- "log",
- "virtio-bindings",
- "vm-memory",
- "vmm-sys-util",
 ]
 
 [[package]]
@@ -943,7 +710,7 @@ dependencies = [
  "pci-host",
  "pcie-sim",
  "virtio-bindings",
- "virtio-pci",
+ "virtio-host",
 ]
 
 [[package]]
@@ -955,14 +722,8 @@ dependencies = [
  "pci-host",
  "pcie-sim",
  "virtio-bindings",
- "virtio-pci",
+ "virtio-host",
 ]
-
-[[package]]
-name = "vm-device"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599adbdaddea4947ca23c085d2b8e47f3499ccda35438424526f3853748a8eb6"
 
 [[package]]
 name = "vm-memory"
@@ -972,54 +733,8 @@ checksum = "9b55e753c7725603745cb32b2287ef7ef3da05c03c7702cda3fa8abe25ae0465"
 dependencies = [
  "arc-swap",
  "libc",
- "rangemap",
  "thiserror",
  "winapi",
-]
-
-[[package]]
-name = "vm-superio"
-version = "0.8.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "503041e3dca68fbd5425c04e4c2ad63c57a31da5b6eb13aaafbcaaf2b9cdc74f"
-
-[[package]]
-name = "vmm-api"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "pcie-link",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "vmm-pci"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "libc",
- "log",
- "pci-irq",
- "pci-spec",
- "pcie-link",
- "vm-memory",
- "vmm-api",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "vmm-pcie-link"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "log",
- "pci-spec",
- "pcie-link",
- "vm-memory",
- "vmm-api",
- "vmm-pci",
 ]
 
 [[package]]
@@ -1030,55 +745,6 @@ checksum = "506c62fdf617a5176827c2f9afbcf1be155b03a9b4bf9617a60dbc07e3a1642f"
 dependencies = [
  "bitflags 1.3.2",
  "libc",
-]
-
-[[package]]
-name = "vmm-vfio"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "log",
- "pci-irq",
- "pci-spec",
- "vfio-bindings",
- "vfio-function",
- "vfio_user",
- "vm-memory",
- "vmm-api",
- "vmm-pci",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "vmm-virtio"
-version = "0.0.0"
-dependencies = [
- "io-uring",
- "libc",
- "log",
- "pci-host",
- "pci-irq",
- "pci-spec",
- "pcie-link",
- "tap",
- "virtio-bindings",
- "virtio-pci",
- "virtio-queue",
- "virtio-spec",
- "vm-memory",
- "vmm-api",
- "vmm-pci",
- "vmm-sys-util",
-]
-
-[[package]]
-name = "vmm-vtd"
-version = "0.0.0"
-dependencies = [
- "log",
- "pcie-link",
- "vm-memory",
- "vmm-pci",
 ]
 
 [[package]]
@@ -1123,26 +789,6 @@ name = "winnow"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
-
-[[package]]
-name = "zerocopy"
-version = "0.8.66"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
-dependencies = [
- "zerocopy-derive",
-]
-
-[[package]]
-name = "zerocopy-derive"
-version = "0.8.66"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "zmij"

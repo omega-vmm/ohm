@@ -122,7 +122,7 @@ opt-level = 2
 ",
         chip_server = path("servers/chip-server"),
         pcie_sim = path("sim/pcie-sim"),
-        pci_host = path("crates/pci-host"),
+        pci_host = path("omega-vmm/pci/pci-host"),
         chip_build = path("sim/chip-build"),
     )
 }

@@ -5,9 +5,9 @@ use pcie_sim::testing::function;
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_blk0::Top;
-use virtio_pci::driver::blk::{Blk, SECTOR};
-use virtio_pci::suite::blk::{self, Disk, FEATURES};
-use virtio_pci::{Buf, Driver, Virtio};
+use virtio_host::driver::blk::{Blk, SECTOR};
+use virtio_host::suite::blk::{self, Disk, FEATURES};
+use virtio_host::{Buf, Driver, Virtio};
 
 /// As `virtio_blk0_pkg` has them.
 const QSIZE: u16 = 128;
@@ -37,8 +37,8 @@ const fn virtio<F: Function>(new: fn() -> F) -> Virtio<F> {
 const DISK: Disk<RootComplex<Top>> = disk(function);
 const VIRTIO: Virtio<RootComplex<Top>> = virtio(function);
 
-virtio_pci::virtio_conformance!(VIRTIO);
-virtio_pci::virtio_blk_tests!(DISK);
+virtio_host::virtio_conformance!(VIRTIO);
+virtio_host::virtio_blk_tests!(DISK);
 
 #[test]
 fn writes_to_nowhere_are_posted() {
@@ -59,6 +59,6 @@ mod over_vfio_user {
     const DISK: Disk<TestServer> = disk(TestServer::function::<Top>);
     const VIRTIO: Virtio<TestServer> = virtio(TestServer::function::<Top>);
 
-    virtio_pci::virtio_conformance!(VIRTIO);
-    virtio_pci::virtio_blk_tests!(DISK);
+    virtio_host::virtio_conformance!(VIRTIO);
+    virtio_host::virtio_blk_tests!(DISK);
 }

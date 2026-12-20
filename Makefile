@@ -1,4 +1,5 @@
 CHIPS := $(patsubst chips/%/chip.toml,%,$(wildcard chips/*/chip.toml))
+WORKSPACES := Cargo.toml omega-vmm/Cargo.toml
 
 export UV_LOCKED := 1
 FUSESOC := uv run --quiet fusesoc --config fusesoc.conf
@@ -13,17 +14,17 @@ help: ## List targets; `cargo chip help` for a chip's
 lint: fetch-cad venv ## Verilator -Wall on every chip and the RTL bridge, rustfmt and clippy
 	$(foreach c,$(CHIPS),cargo chip lint $(c) &&) true
 	PATH=$(CURDIR)/build/bin:$$PATH $(FUSESOC) run --no-export --build-root build/fusesoc/lint-pcie_axi_bridge --target lint omega:ip:pcie_axi_bridge
-	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
+	$(foreach w,$(WORKSPACES),cargo fmt --all --check --manifest-path $(w) &&) true
+	$(foreach w,$(WORKSPACES),cargo clippy --all-targets --manifest-path $(w) -- -D warnings &&) true
 
 test: fetch-cad venv ## RTL, simulator, conformance and VMM tests (no VM)
-	cargo test
+	$(foreach w,$(WORKSPACES),cargo test --manifest-path $(w) &&) true
 
 all: fetch-cad venv guest ## Build omega-vmm, omega-remote, the e2e runner, every chip's server and the guest image
-	cargo build --release
+	$(foreach w,$(WORKSPACES),cargo build --release --manifest-path $(w) &&) true
 
 vmm: ## Build omega-vmm, omega-remote and the e2e runner
-	cargo build --release -p omega-vmm -p vmm-api -p e2e-runner
+	cargo build --release --manifest-path omega-vmm/Cargo.toml -p omega-vmm -p vmm-api -p e2e-runner
 
 fetch:
 	tools/fetch.sh vm
