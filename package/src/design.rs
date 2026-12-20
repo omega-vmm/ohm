@@ -1,17 +1,35 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::path::{Path, PathBuf};
 
-use crate::{Package, PackageError, io, scan};
+use crate::{Dependency, Fetch, GitRef, Lock, Locked, Package, PackageError, io, scan};
 
 /// Packages and loose files that compile together: a package added brings
 /// those it depends on.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Design {
     /// Each package, after those it depends on.
     packages: Vec<Package>,
     /// The packages whose testbenches are in it.
     tests: BTreeSet<String>,
     files: Vec<PathBuf>,
+    fetch: Fetch,
+    /// The commits to keep, where they still match.
+    locked: Lock,
+    /// The commits of its git dependencies.
+    lock: Lock,
+}
+
+impl Default for Design {
+    fn default() -> Self {
+        Self {
+            packages: Vec::new(),
+            tests: BTreeSet::new(),
+            files: Vec::new(),
+            fetch: Fetch::offline(),
+            locked: Lock::default(),
+            lock: Lock::default(),
+        }
+    }
 }
 
 /// A design's sources, as a tool takes them.
@@ -29,9 +47,28 @@ pub struct Sources {
 }
 
 impl Design {
-    /// An empty design.
+    /// An empty design, which takes git dependencies from the cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Takes git dependencies as `fetch` does.
+    #[must_use]
+    pub fn fetch(mut self, fetch: Fetch) -> Self {
+        self.fetch = fetch;
+        self
+    }
+
+    /// Keeps the commits of `lock`, where they match what is asked for.
+    #[must_use]
+    pub fn locked(mut self, lock: Lock) -> Self {
+        self.locked = lock;
+        self
+    }
+
+    /// The commits its git dependencies resolved to.
+    pub const fn lock(&self) -> &Lock {
+        &self.lock
     }
 
     /// Adds the package in `dir`, and those it depends on.
@@ -78,7 +115,11 @@ impl Design {
             });
         }
         for (name, dep) in &package.dependencies {
-            let dependency = Package::open(&canonical(&package.dependency_dir(dep))?)?;
+            let dir = match dep {
+                Dependency::Path(path) => canonical(&package.dir.join(path))?,
+                Dependency::Git { url, at } => self.git(name, url, at)?,
+            };
+            let dependency = Package::open(&dir)?;
             if &dependency.name != name {
                 return Err(PackageError::Renamed {
                     path: package.manifest(),
@@ -91,6 +132,34 @@ impl Design {
         path.pop();
         self.packages.push(package);
         Ok(())
+    }
+
+    /// The directory of git dependency `name`: its commit locked, if that
+    /// is still what is asked for, or else resolved now.
+    fn git(&mut self, name: &str, url: &str, at: &GitRef) -> Result<PathBuf, PackageError> {
+        if let Some(have) = self.lock.get(name) {
+            if !have.satisfies(url, at) {
+                return Err(PackageError::Unsatisfiable {
+                    name: name.to_owned(),
+                    first: format!("{} {} ({})", have.url, have.version, have.commit),
+                    second: format!("{url} {}", describe(at)),
+                });
+            }
+            return self.fetch.checkout(url, &have.commit);
+        }
+        let commit = match self.locked.get(name).filter(|l| l.satisfies(url, at)) {
+            Some(locked) => locked.commit.clone(),
+            None => self.fetch.resolve(name, url, at)?.0,
+        };
+        let dir = self.fetch.checkout(url, &commit)?;
+        let version = Package::open(&dir)?.version;
+        let locked = Locked {
+            version,
+            url: url.to_owned(),
+            commit,
+        };
+        self.lock.insert(name.to_owned(), locked);
+        Ok(dir)
     }
 
     /// Its sources: those of its packages, each after those it depends
@@ -180,6 +249,13 @@ fn order(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, PackageError> {
         .into_iter()
         .map(|i| files[i].take().unwrap())
         .collect())
+}
+
+fn describe(at: &GitRef) -> String {
+    match at {
+        GitRef::Version(req) => req.to_string(),
+        GitRef::Rev(rev) => rev.clone(),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -274,6 +350,34 @@ mod tests {
                 + "[dependencies]\n"
                 + &deps.collect::<String>();
             self.file(&format!("{dir}/ohm.toml"), &manifest)
+        }
+
+        /// Commits what is in `dir` to its repository, made if need be,
+        /// and tags the commit `tag`.
+        fn commit(&self, dir: &str, tag: &str) -> &Self {
+            let git = |args: &[&str]| {
+                let status = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(self.0.join(dir))
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(status.status.success(), "{status:?}");
+            };
+            git(&["init", "--quiet"]);
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "--allow-empty", "-m", tag]);
+            git(&["tag", tag]);
+            self
+        }
+
+        fn url(&self, dir: &str) -> String {
+            format!("file://{}", self.0.join(dir).display())
+        }
+
+        fn design(&self) -> Design {
+            Design::new().fetch(Fetch::online().cache(self.0.join("cache")))
         }
 
         fn names(&self, files: &[PathBuf]) -> Vec<String> {
@@ -392,5 +496,96 @@ mod tests {
             matches!(e, PackageError::Redefined { kind: "module", .. }),
             "{e}"
         );
+    }
+
+    #[test]
+    fn git_dependencies_are_their_newest_matching_tag() {
+        let t = Tree::new("git");
+        for v in ["1.0.0", "1.1.0", "2.0.0"] {
+            t.package("repo", "b", &[])
+                .file(
+                    "repo/ohm.toml",
+                    &format!("[package]\nname = \"b\"\nversion = \"{v}\"\n"),
+                )
+                .commit("repo", &format!("v{v}"));
+        }
+        let url = t.url("repo");
+        t.file(
+            "a/ohm.toml",
+            &format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n\
+                 [dependencies]\nb = {{ git = \"{url}\", version = \"1\" }}\n"
+            ),
+        );
+        let mut design = t.design();
+        design.package(&t.0.join("a")).unwrap();
+        let locked = design.lock().get("b").unwrap().clone();
+        assert_eq!(locked.version, semver::Version::new(1, 1, 0));
+        assert_eq!(design.packages()[0].version, locked.version);
+
+        // A lock keeps its commit, while it matches.
+        let v1_0 = GitRef::Version("=1.0.0".parse().unwrap());
+        let (commit, _) = t.design().fetch.resolve("b", &url, &v1_0).unwrap();
+        let mut old = Lock::default();
+        let version = semver::Version::new(1, 0, 0);
+        old.insert(
+            "b".into(),
+            Locked {
+                version,
+                url,
+                commit,
+            },
+        );
+        let mut design = t.design().locked(old.clone());
+        design.package(&t.0.join("a")).unwrap();
+        assert_eq!(design.lock(), &old);
+
+        // The lock survives a round trip through its file.
+        let path = t.0.join("ohm.lock");
+        old.write(&path).unwrap();
+        assert_eq!(Lock::read(&path).unwrap(), old);
+
+        // Offline, with nothing cached, it cannot be had.
+        let mut offline = Design::new().fetch(Fetch::offline().cache(t.0.join("empty")));
+        let e = offline.package(&t.0.join("a")).map(drop).unwrap_err();
+        assert!(matches!(e, PackageError::Offline { .. }), "{e}");
+    }
+
+    #[test]
+    fn git_dependencies_agree() {
+        let t = Tree::new("git-agree");
+        for v in ["1.0.0", "2.0.0"] {
+            t.file(
+                "repo/ohm.toml",
+                &format!("[package]\nname = \"b\"\nversion = \"{v}\"\n"),
+            )
+            .commit("repo", &format!("v{v}"));
+        }
+        let url = t.url("repo");
+        let dep = |v: &str| format!("b = {{ git = \"{url}\", version = \"{v}\" }}\n");
+        t.file(
+            "c/ohm.toml",
+            &format!("[package]\nname = \"c\"\nversion = \"0.1.0\"\n[dependencies]\n{}", dep("2")),
+        )
+        .file(
+            "a/ohm.toml",
+            &format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\n[dependencies]\n{}c = {{ path = \"../c\" }}\n",
+                dep("1")
+            ),
+        );
+        let e = t.design().package(&t.0.join("a")).map(drop).unwrap_err();
+        assert!(matches!(e, PackageError::Unsatisfiable { .. }), "{e}");
+
+        let e = t
+            .design()
+            .package(&t.0.join("nowhere"))
+            .map(drop)
+            .unwrap_err();
+        assert!(matches!(e, PackageError::Io { .. }), "{e}");
+        let e = (t.design().fetch)
+            .resolve("b", &url, &GitRef::Version("3".parse().unwrap()))
+            .unwrap_err();
+        assert!(matches!(e, PackageError::NoVersion { .. }), "{e}");
     }
 }

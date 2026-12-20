@@ -80,8 +80,14 @@ version = "0.1.0"
 
 [dependencies]
 axi = { path = "../axi" }
-spram = { path = "../spram" }
+spram = { git = "https://github.com/omega-vmm/ohm-ip", version = "0.1" }
 ```
+
+A git dependency is the newest tag of a version it matches (`v0.1.3` or
+`0.1.3`), or a commit it names with `rev`. `ohm` fetches it into
+`~/.cache/ohm` and records its commit in `ohm.lock`, beside the chip's
+`ohm.toml`, which keeps it until the lock is removed or no longer matches.
+A design has one package of a name.
 
 ## Build
 

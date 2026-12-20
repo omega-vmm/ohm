@@ -23,11 +23,71 @@ pub struct Package {
 
 /// Where a dependency is.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawDependency")]
 #[non_exhaustive]
-pub struct Dependency {
-    /// Its directory, relative to the dependent's.
-    pub path: PathBuf,
+pub enum Dependency {
+    /// A directory, relative to the dependent's: `{ path = "../axi" }`.
+    Path(PathBuf),
+    /// A git repository: `{ git = "https://…", version = "1.2" }`, the
+    /// newest tag `v1.2.x` or `1.2.x` matches, or `{ git = "…", rev =
+    /// "<commit>" }`.
+    Git {
+        /// Where to clone it from.
+        url: String,
+        /// Which of its commits.
+        at: GitRef,
+    },
+}
+
+/// A commit of a git dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GitRef {
+    /// The newest tag of a version it matches.
+    Version(semver::VersionReq),
+    /// A commit, or a prefix of one's hash.
+    Rev(String),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDependency {
+    path: Option<PathBuf>,
+    git: Option<String>,
+    version: Option<semver::VersionReq>,
+    rev: Option<String>,
+}
+
+impl TryFrom<RawDependency> for Dependency {
+    type Error = &'static str;
+
+    fn try_from(raw: RawDependency) -> Result<Self, Self::Error> {
+        match raw {
+            RawDependency {
+                path: Some(path),
+                git: None,
+                version: None,
+                rev: None,
+            } => Ok(Self::Path(path)),
+            RawDependency {
+                path: None,
+                git: Some(url),
+                version,
+                rev,
+            } => match (version, rev) {
+                (Some(version), None) => Ok(Self::Git {
+                    url,
+                    at: GitRef::Version(version),
+                }),
+                (None, Some(rev)) => Ok(Self::Git {
+                    url,
+                    at: GitRef::Rev(rev),
+                }),
+                _ => Err("a git dependency has a version or a rev"),
+            },
+            RawDependency { .. } => Err("a dependency is a path, or git with a version or a rev"),
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -98,11 +158,6 @@ impl Package {
     pub fn tb(&self) -> PathBuf {
         self.dir.join("tb")
     }
-
-    /// The directory of dependency `dep`.
-    pub fn dependency_dir(&self, dep: &Dependency) -> PathBuf {
-        self.dir.join(&dep.path)
-    }
 }
 
 enum Parse {
@@ -143,9 +198,42 @@ mod tests {
         assert_eq!(package.name, "virtio_pci");
         assert_eq!(package.version, semver::Version::new(0, 3, 1));
         assert_eq!(
-            package.dependency_dir(&package.dependencies["axi"]),
-            Path::new("/p/../axi")
+            package.dependencies["axi"],
+            Dependency::Path("../axi".into())
         );
+    }
+
+    #[test]
+    fn git_dependencies() {
+        let deps = |deps: &str| {
+            parse(&format!(
+                "[package]\nname = \"a\"\nversion = \"1.0.0\"\n[dependencies]\n{deps}"
+            ))
+            .map(|p| p.dependencies)
+        };
+        let ok = deps("b = { git = \"https://x/b\", version = \"1.2\" }\n")
+            .ok()
+            .unwrap();
+        assert_eq!(
+            ok["b"],
+            Dependency::Git {
+                url: "https://x/b".into(),
+                at: GitRef::Version("1.2".parse().unwrap()),
+            }
+        );
+        let ok = deps("b = { git = \"https://x/b\", rev = \"1a2b\" }\n")
+            .ok()
+            .unwrap();
+        assert!(matches!(&ok["b"], Dependency::Git { at: GitRef::Rev(r), .. } if r == "1a2b"));
+        for bad in [
+            "b = { git = \"https://x/b\" }",
+            "b = { git = \"u\", version = \"1\", rev = \"1a2b\" }",
+            "b = { path = \"../b\", version = \"1\" }",
+            "b = { path = \"../b\", git = \"u\" }",
+            "b = { path = \"../b\", tag = \"v1\" }",
+        ] {
+            assert!(matches!(deps(bad), Err(Parse::Toml(_))), "{bad}");
+        }
     }
 
     #[test]

@@ -14,14 +14,24 @@
 //!
 //! [dependencies]
 //! axi = { path = "../axi" }
+//! common_cells = { git = "https://github.com/pulp-platform/common_cells", version = "1.21" }
 //! ```
+//!
+//! A git dependency is the newest tag of a version it matches, or the
+//! commit it names, checked out in a cache shared by every design. Which
+//! commit is recorded in `ohm.lock`, beside the design's root package, and
+//! it stays until the lock is removed or no longer matches.
 
 mod design;
+mod git;
+mod lock;
 mod manifest;
 mod scan;
 
 pub use design::{Design, Sources};
-pub use manifest::{Dependency, Package};
+pub use git::Fetch;
+pub use lock::{LOCK, Lock, Locked};
+pub use manifest::{Dependency, GitRef, Package};
 pub use semver::Version;
 
 use std::io;
@@ -90,6 +100,49 @@ pub enum PackageError {
         first: PathBuf,
         /// The second.
         second: PathBuf,
+    },
+    /// No tag of a git dependency is of a version it matches.
+    #[error("{name}: no tag of {url} matches {req}")]
+    NoVersion {
+        /// The dependency.
+        name: String,
+        /// Its repository.
+        url: String,
+        /// The versions it may be.
+        req: semver::VersionReq,
+    },
+    /// Two packages depend on one git package, and no one commit is of
+    /// what both name.
+    #[error("{name}: one package wants {first}, another {second}")]
+    Unsatisfiable {
+        /// The package they depend on.
+        name: String,
+        /// What the first wants: a version, or a commit.
+        first: String,
+        /// What the second does.
+        second: String,
+    },
+    /// A git dependency is not in the cache, and may not be fetched.
+    #[error("{url} is not fetched: run ohm, which fetches it")]
+    Offline {
+        /// Its repository.
+        url: String,
+    },
+    /// Git failed.
+    #[error("{command} failed: {stderr}")]
+    Git {
+        /// What was run.
+        command: String,
+        /// What it said.
+        stderr: String,
+    },
+    /// A lock file is not valid.
+    #[error("{}: {why}", path.display())]
+    Lock {
+        /// The lock file.
+        path: PathBuf,
+        /// What is wrong with it.
+        why: String,
     },
     /// The SystemVerilog packages of some files use each other in a cycle.
     #[error("these files' packages use each other: {}", display(files))]

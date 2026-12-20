@@ -16,7 +16,7 @@ mod rust;
 mod sv;
 
 pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
-pub use ohm_package::Design;
+pub use ohm_package::{Design, Fetch, Lock};
 pub use verilate::{Sources, Tool};
 
 use std::ffi::OsStr;
@@ -161,14 +161,28 @@ impl Chip {
         Ok(Generated { files, regs, links })
     }
 
-    /// The chip's design: its package, the kit's `axi`, whose ports it
-    /// has, those it depends on, and what `generate` made.
-    pub fn design(&self, kit: &Kit, generated: &Generated) -> Result<Design, ChipError> {
-        let mut design = Design::new();
+    /// The chip's packages: its own, the kit's `axi`, whose ports it has,
+    /// and those it depends on, git's at the commits of its `ohm.lock`
+    /// where they still match.
+    pub fn packages(&self, kit: &Kit, fetch: Fetch) -> Result<Design, ChipError> {
+        let lock = Lock::read(&self.lock_path())?;
+        let mut design = Design::new().fetch(fetch).locked(lock);
         design.package(&kit.root.join("ip/axi"))?;
         design.package(&self.dir)?;
+        Ok(design)
+    }
+
+    /// The chip's design: its packages, from the cache, and what
+    /// `generate` made.
+    pub fn design(&self, kit: &Kit, generated: &Generated) -> Result<Design, ChipError> {
+        let mut design = self.packages(kit, Fetch::offline())?;
         design.files(generated.files.iter().cloned());
         Ok(design)
+    }
+
+    /// Its lock file, `ohm.lock`.
+    pub fn lock_path(&self) -> PathBuf {
+        self.dir.join(ohm_package::LOCK)
     }
 
     /// The register file of a link, `<file>.rdl`: the addrmap
@@ -269,9 +283,13 @@ fn try_build() -> Result<(), ChipError> {
         )));
     }
     let rdls = chip.manifest.link.keys().map(|l| format!("{l}.rdl"));
-    for path in std::iter::once("regs.rdl".to_owned()).chain(rdls) {
+    for path in ["regs.rdl".to_owned(), ohm_package::LOCK.to_owned()]
+        .into_iter()
+        .chain(rdls)
+    {
         println!("cargo::rerun-if-changed={}", dir.join(path).display());
     }
+    println!("cargo::rerun-if-env-changed=OHM_CACHE");
     let kit = Kit::here();
     let generated = chip.generate(&kit, &out)?;
     let sources = chip.design(&kit, &generated)?.sources()?;

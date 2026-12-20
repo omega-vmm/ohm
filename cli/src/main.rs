@@ -6,7 +6,7 @@ mod glue;
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
-use chip_build::{Chip, Kit, Os, Sources, Tool};
+use chip_build::{Chip, Fetch, Kit, Os, Sources, Tool};
 use clap::{Args, Parser, ValueEnum};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -145,6 +145,9 @@ impl Ctx {
     fn new(kit: &Kit, which: &Which) -> Result<Self> {
         let dir = find(kit, which.name.as_deref())?;
         let chip = Chip::open(&dir)?;
+        // Fetches its git dependencies, which its build takes from the cache.
+        let packages = chip.packages(kit, Fetch::online())?;
+        packages.lock().write(&chip.lock_path())?;
         let manifest = glue::write(kit, &chip)?;
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| kit.root.join("target"), PathBuf::from);
