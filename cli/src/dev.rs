@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::{Ctx, Kit, Server, make, status};
@@ -229,9 +229,11 @@ impl Watcher<'_> {
 
     /// Builds the server, its output shown only if it fails.
     fn build(&self) -> Result<()> {
-        let out = (self.ctx.cargo(&self.kit, &["build", "--release", "--quiet"]))
-            .stdin(Stdio::null())
-            .output()?;
+        let out = (self
+            .ctx
+            .cargo(&self.kit, &["build", "--release", "--quiet"]))
+        .stdin(Stdio::null())
+        .output()?;
         ensure!(
             out.status.success(),
             "{}",
@@ -312,5 +314,8 @@ fn remote(kit: &Kit, api: &Path, args: &[&str]) -> Result<()> {
 /// Tells the user `message`, between the lines of a guest's console,
 /// whose terminal is raw.
 fn say(message: &str) {
-    eprint!("\r\n\x1b[1;35mohm\x1b[0m {}\r\n", message.replace('\n', "\r\n"));
+    eprint!(
+        "\r\n\x1b[1;35mohm\x1b[0m {}\r\n",
+        message.replace('\n', "\r\n")
+    );
 }

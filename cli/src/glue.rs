@@ -168,10 +168,14 @@ fn update(path: &Path, contents: &str) -> Result<()> {
     std::fs::write(path, contents).with_context(|| path.display().to_string())
 }
 
-/// `to`, from directory `from`, both absolute.
-fn relative(to: &Path, from: &Path) -> PathBuf {
+/// `to`, from directory `from`, both absolute; or `to`, if they share
+/// only the root.
+pub(crate) fn relative(to: &Path, from: &Path) -> PathBuf {
     let (to, from) = (normal(to), normal(from));
     let common = to.iter().zip(&from).take_while(|(a, b)| a == b).count();
+    if common <= 1 {
+        return to.iter().collect();
+    }
     let mut path: PathBuf = from[common..]
         .iter()
         .map(|_| Component::ParentDir)

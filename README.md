@@ -64,7 +64,8 @@ build that fails leaves the last one in.
 
 ```sh
 cargo install --path cli       # ohm; or `cargo ohm` in this checkout
-ohm new ../mynic               # a chip that builds and passes its test
+ohm new ../mynic               # a chip, from a template: blank or an example
+ohm new ../mynic --template virtio_net0
 ohm test mynic                 # its tests, and those every chip passes
 ohm dev mynic                  # a guest with it; each save plugs in a new build
 ohm build mynic                # Verilator -Wall, clippy, then its server

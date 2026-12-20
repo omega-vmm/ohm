@@ -16,7 +16,7 @@ mod rust;
 mod sv;
 
 pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
-pub use ohm_package::{Design, Fetch, Lock};
+pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use verilate::{Sources, Tool};
 
 use std::ffi::OsStr;
@@ -182,7 +182,7 @@ impl Chip {
 
     /// Its lock file, `ohm.lock`.
     pub fn lock_path(&self) -> PathBuf {
-        self.dir.join(ohm_package::LOCK)
+        self.dir.join(LOCK)
     }
 
     /// The register file of a link, `<file>.rdl`: the addrmap
@@ -283,7 +283,7 @@ fn try_build() -> Result<(), ChipError> {
         )));
     }
     let rdls = chip.manifest.link.keys().map(|l| format!("{l}.rdl"));
-    for path in ["regs.rdl".to_owned(), ohm_package::LOCK.to_owned()]
+    for path in ["regs.rdl".to_owned(), LOCK.to_owned()]
         .into_iter()
         .chain(rdls)
     {

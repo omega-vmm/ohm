@@ -22,8 +22,13 @@ const TAP: &str = "omega-tap0";
     version
 )]
 enum Cmd {
-    /// A new chip at PATH, which builds and passes its test
-    New { path: PathBuf },
+    /// A new chip at PATH, which builds and passes its tests, from a
+    /// template: blank, or an example; asked for in a terminal
+    New {
+        path: PathBuf,
+        #[arg(long)]
+        template: Option<String>,
+    },
     /// Boot a guest with the chip on root port rp0, and give its shell;
     /// Ctrl-A x quits. A chip of more links has a guest on each, booted
     /// first, its console in target/ohm/CHIP/LINK-console.log. On each
@@ -111,7 +116,7 @@ fn main() -> ExitCode {
 fn run(command: Cmd) -> Result<()> {
     let kit = Kit::here();
     match command {
-        Cmd::New { path } => new::chip(&path),
+        Cmd::New { path, template } => new::chip(&kit, &path, template.as_deref()),
         Cmd::Dev {
             chip,
             server,

@@ -1,33 +1,155 @@
-//! `ohm new`: a chip from `template/`, its name for `mychip`.
+//! `ohm new`: a chip from a template, renamed. The templates are `blank`,
+//! of `template/`, and each chip of the kit's `examples/`, its tests
+//! and guest check with it.
 
-use anyhow::{Context, Result, ensure};
-use std::path::Path;
+use anyhow::{Context, Result, bail, ensure};
+use chip_build::{Chip, Kit};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 
-const TEMPLATE: &[(&str, &str)] = &[
-    (".gitignore", "/.ohm/\n"),
+const BLANK: &[(&str, &str)] = &[
     ("ohm.toml", include_str!("../template/ohm.toml")),
     ("regs.rdl", include_str!("../template/regs.rdl")),
     ("rtl/mychip.sv", include_str!("../template/rtl/mychip.sv")),
     ("tests/sum.rs", include_str!("../template/tests/sum.rs")),
 ];
 
-pub(crate) fn chip(path: &Path) -> Result<()> {
+/// A new chip at `path`, from `template`, or one asked for.
+pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()> {
     ensure!(!path.exists(), "{} exists", path.display());
     let name =
         (path.file_name().and_then(|n| n.to_str())).context("a chip's path ends in its name")?;
     chip_build::check_name(name)?;
-    for (file, text) in TEMPLATE {
-        let file = path.join(file.replace("mychip", name));
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        let text = text
-            .replace("mychip", name)
-            .replace("MYCHIP", &name.to_uppercase());
-        std::fs::write(&file, text).with_context(|| file.display().to_string())?;
+    let examples = examples(kit)?;
+    let template = match template {
+        Some(t) => t.to_owned(),
+        None if std::io::stdin().is_terminal() => ask(&examples)?,
+        None => "blank".to_owned(),
+    };
+    if template == "blank" {
+        for (file, text) in BLANK {
+            write(
+                &path.join(file.replace("mychip", name)),
+                &rename(text, "mychip", name),
+            )?;
+        }
+    } else {
+        ensure!(
+            examples.contains(&template),
+            "no template {template}; templates: blank, {}",
+            examples.join(", ")
+        );
+        copy(
+            &kit.root.join("examples").join(&template),
+            path,
+            &template,
+            name,
+        )?;
     }
+    write(&path.join(".gitignore"), "/.ohm/\n")?;
     let at = path.display();
     println!(
         "{at}: ohm.toml is what it presents on PCI Express, regs.rdl its registers, rtl/ its \
          logic and tests/ its tests.\n\n    cd {at} && ohm test"
     );
     Ok(())
+}
+
+/// The kit's examples, by name.
+fn examples(kit: &Kit) -> Result<Vec<String>> {
+    let mut names: Vec<_> = (std::fs::read_dir(kit.root.join("examples"))?)
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|d| Chip::open(d).is_ok())
+        .filter_map(|d| Some(d.file_name()?.to_str()?.to_owned()))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Asks which template, in a terminal.
+fn ask(examples: &[String]) -> Result<String> {
+    let templates: Vec<&str> = std::iter::once("blank")
+        .chain(examples.iter().map(String::as_str))
+        .collect();
+    let mut out = std::io::stderr();
+    writeln!(out, "Template:")?;
+    for (i, t) in templates.iter().enumerate() {
+        writeln!(out, "  {}) {t}", i + 1)?;
+    }
+    write!(out, "› [1] ")?;
+    out.flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let line = line.trim();
+    if line.is_empty() {
+        return Ok("blank".to_owned());
+    }
+    let pick = (line.parse::<usize>().ok())
+        .and_then(|n| templates.get(n.checked_sub(1)?))
+        .or_else(|| templates.iter().find(|t| **t == line));
+    match pick {
+        Some(t) => Ok((*t).to_owned()),
+        None => bail!("no template {line}"),
+    }
+}
+
+/// Copies chip `from`, named `old`, to `to` as `new`: its name in each
+/// file and file name, in both cases, and its dependencies' paths from
+/// where it is now.
+fn copy(from: &Path, to: &Path, old: &str, new: &str) -> Result<()> {
+    for file in walk(from)? {
+        let rel = file.strip_prefix(from)?;
+        if rel.starts_with(".ohm") || rel == Path::new(chip_build::LOCK) {
+            continue;
+        }
+        let dest = to.join(rel.to_string_lossy().replace(old, new));
+        let mut text = rename(&std::fs::read_to_string(&file)?, old, new);
+        if rel == Path::new("ohm.toml") {
+            text = repath(&text, from, to)?;
+        }
+        write(&dest, &text)?;
+    }
+    Ok(())
+}
+
+/// `text`, its `path = "…"`s from `from` made to work from `to`.
+fn repath(text: &str, from: &Path, to: &Path) -> Result<String> {
+    let to = std::path::absolute(to)?;
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("path = \"") {
+        let (head, tail) = rest.split_at(at + "path = \"".len());
+        let (path, after) = tail.split_once('"').context("an unterminated path")?;
+        let path = crate::glue::relative(&from.join(path), &to);
+        out.push_str(head);
+        out.push_str(&path.display().to_string());
+        out.push('"');
+        rest = after;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn rename(text: &str, old: &str, new: &str) -> String {
+    text.replace(old, new)
+        .replace(&old.to_uppercase(), &new.to_uppercase())
+}
+
+fn write(path: &Path, text: &str) -> Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(path, text).with_context(|| path.display().to_string())
+}
+
+fn walk(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            files.extend(walk(&path)?);
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
