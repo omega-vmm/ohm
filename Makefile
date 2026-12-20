@@ -1,5 +1,5 @@
-CHIPS := $(patsubst chips/%/chip.toml,%,$(wildcard chips/*/chip.toml))
-VMM := $(MAKE) -C omega-vmm
+CHIPS := $(patsubst examples/%/chip.toml,%,$(wildcard examples/*/chip.toml))
+VMM := $(MAKE) -C ../omega-vmm
 
 export UV_LOCKED := 1
 FUSESOC := uv run --quiet fusesoc --config fusesoc.conf
@@ -7,7 +7,7 @@ export OBJCACHE ?= $(shell command -v ccache)
 
 .DEFAULT_GOAL := help
 
-help: ## List targets; `cargo chip help` for a chip's, `make -C omega-vmm` for the VMM's
+help: ## List targets; `cargo chip help` for a chip's, `make -C ../omega-vmm` for the VMM's
 	@echo "usage: make <target>   chips: $(CHIPS)"
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 

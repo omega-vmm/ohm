@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["sim/*", "ip/pcie_axi_bridge", "chips/*", "servers/*", "e2e/*", "tools/cargo-chip"]
-exclude = ["omega-vmm"]
+members = ["sim/*", "ip/pcie_axi_bridge", "examples/*", "servers/*", "e2e/*", "tools/cargo-chip"]
 
 [workspace.package]
 edition = "2024"
@@ -9,16 +8,16 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-e2e-guest = { path = "omega-vmm/e2e/guest" }
-e2e-protocol = { path = "omega-vmm/e2e/protocol" }
-e2e-runner = { path = "omega-vmm/e2e/runner" }
-nvme-spec = { path = "omega-vmm/nvme/nvme-spec" }
-pci-host = { path = "omega-vmm/pci/pci-host" }
-pci-spec = { path = "omega-vmm/pci/pci-spec" }
-pcie-link = { path = "omega-vmm/pci/pcie-link" }
-tap = { path = "omega-vmm/net/tap" }
-virtio-host = { path = "omega-vmm/virtio/virtio-host" }
-virtio-spec = { path = "omega-vmm/virtio/virtio-spec" }
+e2e-guest = { path = "../omega-vmm/e2e/guest" }
+e2e-protocol = { path = "../omega-vmm/e2e/protocol" }
+e2e-runner = { path = "../omega-vmm/e2e/runner" }
+nvme-spec = { path = "../omega-vmm/nvme/nvme-spec" }
+pci-host = { path = "../omega-vmm/pci/pci-host" }
+pci-spec = { path = "../omega-vmm/pci/pci-spec" }
+pcie-link = { path = "../omega-vmm/pci/pcie-link" }
+tap = { path = "../omega-vmm/net/tap" }
+virtio-host = { path = "../omega-vmm/virtio/virtio-host" }
+virtio-spec = { path = "../omega-vmm/virtio/virtio-spec" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
 pcie-sim = { path = "sim/pcie-sim" }
 verilate = { path = "sim/verilate" }

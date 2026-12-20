@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 
-/// What `omega-vmm/tools/tap-pair.sh` makes.
+/// What `../omega-vmm/tools/tap-pair.sh` makes.
 const TAP: &str = "omega-tap0";
 
 #[derive(Parser)]
@@ -26,7 +26,7 @@ enum Cargo {
 #[derive(Subcommand)]
 #[command(about = "Design, test and run a chip", version)]
 enum Cmd {
-    /// A new chip at PATH, which builds and passes its test: chips/NAME
+    /// A new chip at PATH, which builds and passes its test: examples/NAME
     /// here, or out of this checkout, a package of its own that uses it
     New { path: PathBuf },
     /// Boot a guest with the chip on root port rp0, and give its shell;
@@ -80,7 +80,7 @@ enum Cmd {
 
 #[derive(Args)]
 struct Which {
-    /// A chip of this checkout's chips/, or a chip's directory
+    /// A chip of this checkout's examples/, or a chip's directory
     #[arg(value_name = "CHIP")]
     name: Option<String>,
 }
@@ -182,7 +182,7 @@ impl Ctx {
     }
 }
 
-/// The directory of chip `name`: one of `chips/`, a directory, or the one
+/// The directory of chip `name`: one of `examples/`, a directory, or the one
 /// the current directory is in.
 fn find(kit: &Kit, name: Option<&str>) -> Result<PathBuf> {
     let is_chip = |d: &Path| d.join("chip.toml").is_file();
@@ -193,7 +193,7 @@ fn find(kit: &Kit, name: Option<&str>) -> Result<PathBuf> {
             .map(Path::to_path_buf)
             .context("not in a chip's directory: name a chip");
     };
-    let chips = kit.root.join("chips");
+    let chips = kit.root.join("examples");
     for dir in [PathBuf::from(name), chips.join(name)] {
         if is_chip(&dir) {
             return Ok(dir.canonicalize()?);
@@ -285,7 +285,7 @@ fn serve(ctx: &Ctx, program: &Path, sockets: &[PathBuf], args: &[&OsStr]) -> Res
 /// omega-vmm with its guest image, the chips' over it, and the chip's link
 /// on `socket`.
 fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path) -> Command {
-    let omega = kit.root.join("omega-vmm");
+    let omega = kit.root.join("../omega-vmm");
     let build = omega.join("build");
     let mut vm = Command::new(omega.join("target/release/omega-vmm"));
     vm.arg("--kernel")

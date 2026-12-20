@@ -18,4 +18,4 @@ for d in "$top"/drivers/*/; do
 done
 
 mkdir -p "$(dirname "$out")"
-(cd "$root" && find . | "$top/omega-vmm/build/bin/busybox" cpio -o -H newc 2>/dev/null) > "$out"
+(cd "$root" && find . | "$top/../omega-vmm/build/bin/busybox" cpio -o -H newc 2>/dev/null) > "$out"

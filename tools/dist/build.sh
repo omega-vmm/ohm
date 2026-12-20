@@ -7,12 +7,13 @@ version=${VERSION:-$(git -C "$top" describe --tags --always --dirty)}
 
 docker build -q -t omega-dist -f "$top/tools/dist/Dockerfile" "$top" >/dev/null
 mkdir -p "$top/build/dist/venv"
-docker run --rm --user "$(id -u):$(id -g)" -v "$top:/src" -w /src \
-    -v "$top/build/dist/venv:/src/.venv" \
+# The whole checkout, for the crates of ../omega-vmm the chips use.
+docker run --rm --user "$(id -u):$(id -g)" -v "$top/..:/src" -w /src/ohm \
+    -v "$top/build/dist/venv:/src/ohm/.venv" \
     -e HOME=/tmp \
-    -e CARGO_HOME=/src/build/dist/cargo \
-    -e CARGO_TARGET_DIR=/src/build/dist/target \
-    -e UV_CACHE_DIR=/src/build/dist/uv-cache \
+    -e CARGO_HOME=/src/ohm/build/dist/cargo \
+    -e CARGO_TARGET_DIR=/src/ohm/build/dist/target \
+    -e UV_CACHE_DIR=/src/ohm/build/dist/uv-cache \
     -e UV_PYTHON_DOWNLOADS=never \
     -e OMEGA_VERSION="$version" \
     omega-dist sh -c 'uv sync --locked --quiet && cargo build --release --locked -p "$1" \

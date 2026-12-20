@@ -21,7 +21,7 @@ pub(crate) fn chip(kit: &Kit, path: &Path) -> Result<()> {
         (path.file_name().and_then(|n| n.to_str())).context("a chip's path ends in its name")?;
     chip_build::check_name(name)?;
     let parent = absolute(path.parent().unwrap_or_else(|| Path::new("")))?;
-    let chips = kit.root.join("chips");
+    let chips = kit.root.join("examples");
     let in_tree = parent == chips;
     if !in_tree && parent.starts_with(&kit.root) {
         bail!("a chip in this checkout goes in {}", chips.display());
@@ -122,7 +122,7 @@ opt-level = 2
 ",
         chip_server = path("servers/chip-server"),
         pcie_sim = path("sim/pcie-sim"),
-        pci_host = path("omega-vmm/pci/pci-host"),
+        pci_host = path("../omega-vmm/pci/pci-host"),
         chip_build = path("sim/chip-build"),
     )
 }

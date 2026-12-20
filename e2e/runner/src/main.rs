@@ -96,7 +96,7 @@ fn top() -> &'static Path {
 }
 
 fn omega_vmm() -> PathBuf {
-    top().join("omega-vmm")
+    top().join("../omega-vmm")
 }
 
 /// omega-vmm's guest image, with build/chips.cpio over it: the chips'
@@ -121,7 +121,7 @@ fn link(arg: &str) -> Result<(String, String), &'static str> {
 fn serve_echo() -> Result<()> {
     let bound = || {
         format!(
-            "{}, on the bridge of omega-vmm/tools/tap-pair.sh",
+            "{}, on the bridge of ../omega-vmm/tools/tap-pair.sh",
             echo::ADDR
         )
     };
