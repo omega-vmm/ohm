@@ -2,3 +2,4 @@
 /target/
 /.venv/
 /drivers/*/gen/
+.ohm/

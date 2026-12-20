@@ -105,6 +105,7 @@ impl Kit {
 pub struct Chip {
     /// Its package's name, which its top module and registers share.
     pub name: String,
+    pub version: ohm_package::Version,
     pub dir: PathBuf,
     /// Its `[chip]`.
     pub manifest: Manifest,
@@ -121,6 +122,7 @@ impl Chip {
             .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
         Ok(Self {
             name: package.name,
+            version: package.version,
             dir: package.dir,
             manifest,
         })
@@ -253,7 +255,9 @@ pub fn build() {
 fn try_build() -> Result<(), ChipError> {
     let env =
         |var| std::env::var(var).map_err(|_| ChipError::new(format!("{var}: not a build script")));
-    let dir = PathBuf::from(env("CARGO_MANIFEST_DIR")?);
+    // ohm writes the chip's crate in its `.ohm/`.
+    let dir = PathBuf::from(env("CARGO_MANIFEST_DIR")?).join("..");
+    let dir = dir.canonicalize().map_err(|e| io(&dir, &e))?;
     let out = PathBuf::from(env("OUT_DIR")?);
     let chip = Chip::open(&dir)?;
     let crate_name = env("CARGO_PKG_NAME")?;

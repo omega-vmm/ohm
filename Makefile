@@ -6,20 +6,22 @@ export OBJCACHE ?= $(shell command -v ccache)
 
 .DEFAULT_GOAL := help
 
-help: ## List targets; `cargo chip help` for a chip's, `make -C ../omega-vmm` for the VMM's
+help: ## List targets; `cargo ohm help` for a chip's, `make -C ../omega-vmm` for the VMM's
 	@echo "usage: make <target>   chips: $(CHIPS)"
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
-lint: fetch-cad venv ## Verilator -Wall on every chip, rustfmt and clippy
-	$(foreach c,$(CHIPS),cargo chip lint $(c) &&) true
+lint: fetch-cad venv ## rustfmt and clippy; Verilator -Wall and clippy on every chip
 	cargo fmt --all --check
 	cargo clippy --all-targets -- -D warnings
+	$(foreach c,$(CHIPS),cargo ohm build $(c) &&) true
 
 test: fetch-cad venv ## RTL, simulator and conformance tests (no VM)
 	cargo test
+	$(foreach c,$(CHIPS),cargo ohm test $(c) &&) true
 
 all: fetch-cad venv vmm guest ## Build omega-vmm, every chip's server, the e2e runners and the guest images
 	cargo build --release
+	$(foreach c,$(CHIPS),cargo ohm build $(c) &&) true
 
 vmm: ## Build omega-vmm and the e2e runners
 	$(VMM) vmm
@@ -47,18 +49,19 @@ guest: venv ## omega-vmm's guest image, and over it build/chips.cpio: drivers/ a
 	tools/mkchips.sh build/chips.cpio
 
 e2e: vmm guest ## Test SR-IOV, hot-plug and P2P DMA of chips behind switches
-	cargo build --release -p accel0 -p nvme0
+	cargo ohm build accel0
+	cargo ohm build nvme0
 	target/release/chip-e2e fabric
 	target/release/chip-e2e p2p
 
 dist: fetch-cad venv ## Static release binaries build/dist/omega-<chip>-x86_64-linux (needs Docker)
-	$(foreach c,$(CHIPS),tools/dist/build.sh $(c) &&) true
+	$(foreach c,$(CHIPS),cargo ohm build $(c) --target dist &&) true
 
-dist-e2e: dist vmm guest ## `cargo chip e2e` with each release binary
-	$(foreach c,$(CHIPS),cargo chip e2e $(c) --bin build/dist/omega-$(c)-x86_64-linux &&) true
+dist-e2e: dist vmm guest ## `cargo ohm preview` with each release binary
+	$(foreach c,$(CHIPS),cargo ohm preview $(c) --bin build/dist/omega-$(c)-x86_64-linux &&) true
 
 check: lint test ## Lint and test; synthesize and boot every chip; `e2e`; omega-vmm's `check`
-	$(foreach c,$(CHIPS),cargo chip synth $(c) && cargo chip e2e $(c) &&) true
+	$(foreach c,$(CHIPS),cargo ohm build $(c) --target synth && cargo ohm preview $(c) &&) true
 	$(MAKE) e2e
 	$(VMM) check
 

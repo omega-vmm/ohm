@@ -1,1 +1,1 @@
-doc-valid-idents = ["SystemVerilog", "SystemRDL", "PeakRDL", ".."]
+doc-valid-idents = ["PCIe", "SystemVerilog", "SystemRDL", "PeakRDL", ".."]

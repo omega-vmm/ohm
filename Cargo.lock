@@ -3,17 +3,6 @@
 version = 4
 
 [[package]]
-name = "accel0"
-version = "0.0.0"
-dependencies = [
- "chip-build",
- "chip-server",
- "pci-host",
- "pcie-link",
- "pcie-sim",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -104,17 +93,6 @@ name = "byteorder"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
-
-[[package]]
-name = "cargo-chip"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "chip-build",
- "clap",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "cc"
@@ -224,18 +202,6 @@ name = "colorchoice"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
-
-[[package]]
-name = "dpu0"
-version = "0.0.0"
-dependencies = [
- "chip-build",
- "chip-server",
- "pci-host",
- "pcie-sim",
- "virtio-bindings",
- "virtio-host",
-]
 
 [[package]]
 name = "e2e-guest"
@@ -448,15 +414,14 @@ name = "nvme-spec"
 version = "0.0.0"
 
 [[package]]
-name = "nvme0"
+name = "ohm-cli"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "chip-build",
- "chip-server",
- "nvme-spec",
- "pci-host",
- "pci-spec",
- "pcie-sim",
+ "clap",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -828,45 +793,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 
 [[package]]
-name = "virtio-host"
-version = "0.0.0"
-dependencies = [
- "pci-host",
- "pci-spec",
- "virtio-bindings",
- "virtio-spec",
-]
-
-[[package]]
 name = "virtio-spec"
 version = "0.0.0"
 dependencies = [
  "pci-spec",
  "virtio-bindings",
-]
-
-[[package]]
-name = "virtio_blk0"
-version = "0.0.0"
-dependencies = [
- "chip-build",
- "chip-server",
- "pci-host",
- "pcie-sim",
- "virtio-bindings",
- "virtio-host",
-]
-
-[[package]]
-name = "virtio_net0"
-version = "0.0.0"
-dependencies = [
- "chip-build",
- "chip-server",
- "pci-host",
- "pcie-sim",
- "virtio-bindings",
- "virtio-host",
 ]
 
 [[package]]

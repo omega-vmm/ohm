@@ -32,7 +32,7 @@ enum Test {
     /// A chip on a PCI Express link from root port rp0, behind an IOMMU:
     /// SERVER, its program and arguments, which listens where each
     /// `--pcie-link` says, and CHECK, the guest's command that checks it.
-    /// `cargo chip e2e` runs this.
+    /// `ohm preview` runs this.
     ///
     /// A chip of more links has a guest on each, which boots first and asks
     /// for step `ready` before link 0's boots; once link 0's is done, each

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["package", "sim/*", "ip/pcie_axi_bridge", "examples/*", "servers/*", "e2e/*", "tools/cargo-chip"]
+members = ["cli", "package", "sim/*", "ip/pcie_axi_bridge", "servers/*", "e2e/*"]
 
 [workspace.package]
 edition = "2024"
@@ -124,19 +124,9 @@ unused_result_ok = "warn"
 verbose_file_reads = "warn"
 wildcard_enum_match_arm = "warn"
 
-# The simulator, and the chips its macros expand in, run millions of
-# cycles a test: optimize them even in tests.
+# The simulator runs millions of cycles a test: optimize it even in tests,
+# as ohm does each chip.
 [profile.dev.package.pcie-sim]
 opt-level = 2
 [profile.dev.package.pcie-axi-bridge]
-opt-level = 2
-[profile.dev.package.accel0]
-opt-level = 2
-[profile.dev.package.nvme0]
-opt-level = 2
-[profile.dev.package.virtio_blk0]
-opt-level = 2
-[profile.dev.package.virtio_net0]
-opt-level = 2
-[profile.dev.package.dpu0]
 opt-level = 2

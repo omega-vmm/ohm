@@ -1,12 +1,13 @@
-//! `cargo chip`: designs, tests and runs a chip, in this checkout or out of
-//! it. A chip is named, given by its directory, or the one the current
-//! directory is in.
+//! `ohm`: designs, tests and runs a chip, in this checkout or out of it. A
+//! chip is named, given by its directory, or the one the current directory
+//! is in.
 
+mod glue;
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
 use chip_build::{Chip, Kit, Os, Sources, Tool};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, ValueEnum};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -15,24 +16,18 @@ use std::process::{Child, Command, ExitCode, Stdio};
 const TAP: &str = "omega-tap0";
 
 #[derive(Parser)]
-#[command(name = "cargo", bin_name = "cargo")]
-enum Cargo {
-    Chip {
-        #[command(subcommand)]
-        command: Cmd,
-    },
-}
-
-#[derive(Subcommand)]
-#[command(about = "Design, test and run a chip", version)]
+#[command(
+    name = "ohm",
+    about = "Design, test and run PCI Express devices",
+    version
+)]
 enum Cmd {
-    /// A new chip at PATH, which builds and passes its test: examples/NAME
-    /// here, or out of this checkout, a package of its own that uses it
+    /// A new chip at PATH, which builds and passes its test
     New { path: PathBuf },
     /// Boot a guest with the chip on root port rp0, and give its shell;
     /// Ctrl-A x quits. A chip of more links has a guest on each, booted
-    /// first, its console in target/chip/CHIP/LINK-console.log
-    Run {
+    /// first, its console in target/ohm/CHIP/LINK-console.log
+    Dev {
         #[command(flatten)]
         chip: Which,
         #[command(flatten)]
@@ -44,9 +39,24 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// Run the chip's tests, on a simulated root complex
+    Test {
+        #[command(flatten)]
+        chip: Which,
+        /// For `cargo test`, such as a test's name
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Lint the chip, then build it for a target
+    Build {
+        #[command(flatten)]
+        chip: Which,
+        #[arg(long, value_enum, default_value_t = Target::Sim)]
+        target: Target,
+    },
     /// Boot a guest and run its check of the chip, its [chip]'s e2e; and on
     /// each other link, first, a guest that runs the link's
-    E2e {
+    Preview {
         #[command(flatten)]
         chip: Which,
         #[command(flatten)]
@@ -56,26 +66,20 @@ enum Cmd {
         #[arg(long, value_name = "PROGRAM")]
         bin: Option<PathBuf>,
     },
-    /// Lint the RTL with Verilator -Wall
-    Lint {
-        #[command(flatten)]
-        chip: Which,
-    },
-    /// Synthesize to generic gates; fail on latches or unsynthesizable RTL
-    Synth {
-        #[command(flatten)]
-        chip: Which,
-    },
-    /// HTML documentation of the chip's registers
-    Docs {
-        #[command(flatten)]
-        chip: Which,
-    },
-    /// Lint and synthesize the RTL, clippy and test the chip, and run its e2e
-    Check {
-        #[command(flatten)]
-        chip: Which,
-    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Target {
+    /// Its server, the chip Verilated, on a PCIe link: Verilator -Wall,
+    /// then clippy
+    Sim,
+    /// Generic gates: fails on latches or RTL that does not synthesize
+    Synth,
+    /// HTML documentation of its registers
+    Docs,
+    /// A static release binary of its server, built in Docker:
+    /// build/dist/omega-CHIP-x86_64-linux
+    Dist,
 }
 
 #[derive(Args)]
@@ -93,8 +97,7 @@ struct Server {
 }
 
 fn main() -> ExitCode {
-    let Cargo::Chip { command } = Cargo::parse();
-    match run(command) {
+    match run(Cmd::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -106,27 +109,35 @@ fn main() -> ExitCode {
 fn run(command: Cmd) -> Result<()> {
     let kit = Kit::here();
     match command {
-        Cmd::New { path } => new::chip(&kit, &path),
-        Cmd::Run {
+        Cmd::New { path } => new::chip(&path),
+        Cmd::Dev {
             chip,
             server,
             trace,
             args,
         } => boot(&kit, &Ctx::new(&kit, &chip)?, &server, trace, &args),
-        Cmd::E2e { chip, server, bin } => e2e(&kit, &Ctx::new(&kit, &chip)?, &server, bin),
-        Cmd::Lint { chip } => lint(&kit, &Ctx::new(&kit, &chip)?),
-        Cmd::Synth { chip } => synth(&kit, &Ctx::new(&kit, &chip)?),
-        Cmd::Docs { chip } => docs(&kit, &Ctx::new(&kit, &chip)?),
-        Cmd::Check { chip } => check(&kit, &Ctx::new(&kit, &chip)?),
+        Cmd::Test { chip, args } => test(&kit, &Ctx::new(&kit, &chip)?, &args),
+        Cmd::Build { chip, target } => {
+            let ctx = Ctx::new(&kit, &chip)?;
+            match target {
+                Target::Sim => build(&kit, &ctx),
+                Target::Synth => synth(&kit, &ctx),
+                Target::Docs => docs(&kit, &ctx),
+                Target::Dist => dist(&kit, &ctx),
+            }
+        }
+        Cmd::Preview { chip, server, bin } => e2e(&kit, &Ctx::new(&kit, &chip)?, &server, bin),
     }
 }
 
 /// A chip, and where what is built of it goes.
 struct Ctx {
     chip: Chip,
-    /// Cargo's target directory.
+    /// Its crate's manifest, in `.ohm/`.
+    manifest: PathBuf,
+    /// Cargo's target directory: the kit's, unless `CARGO_TARGET_DIR`.
     target: PathBuf,
-    /// `target/chip/<chip>`.
+    /// `target/ohm/<chip>`.
     out: PathBuf,
 }
 
@@ -134,14 +145,29 @@ impl Ctx {
     fn new(kit: &Kit, which: &Which) -> Result<Self> {
         let dir = find(kit, which.name.as_deref())?;
         let chip = Chip::open(&dir)?;
-        let target = target_dir(&dir)?;
-        let out = target.join("chip").join(&chip.name);
+        let manifest = glue::write(kit, &chip)?;
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| kit.root.join("target"), PathBuf::from);
+        let out = target.join("ohm").join(&chip.name);
         std::fs::create_dir_all(&out).with_context(|| out.display().to_string())?;
-        Ok(Self { chip, target, out })
+        Ok(Self {
+            chip,
+            manifest,
+            target,
+            out,
+        })
     }
 
-    fn manifest(&self) -> PathBuf {
-        self.chip.dir.join("Cargo.toml")
+    /// `cargo <args>` on the chip's crate.
+    fn cargo(&self, kit: &Kit, args: &[&str]) -> Command {
+        let mut cargo = Command::new(cargo_bin());
+        cargo
+            .args(args)
+            .arg("--manifest-path")
+            .arg(&self.manifest)
+            .env("CARGO_TARGET_DIR", &self.target)
+            .current_dir(&kit.root);
+        cargo
     }
 
     /// Generates the chip's RTL, and its design's sources.
@@ -151,8 +177,8 @@ impl Ctx {
     }
 
     /// Builds the chip's server, for release.
-    fn server(&self) -> Result<PathBuf> {
-        cargo(&["build", "--release", "--manifest-path"], &self.manifest())?;
+    fn server(&self, kit: &Kit) -> Result<PathBuf> {
+        status(&mut self.cargo(kit, &["build", "--release"]))?;
         Ok(self.target.join("release").join(&self.chip.name))
     }
 
@@ -209,33 +235,8 @@ fn find(kit: &Kit, name: Option<&str>) -> Result<PathBuf> {
     bail!("no chip {name}; chips: {}", names.join(", "))
 }
 
-fn target_dir(dir: &Path) -> Result<PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct Metadata {
-        target_directory: PathBuf,
-    }
-    let out = Command::new(cargo_bin())
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--no-deps",
-            "--manifest-path",
-        ])
-        .arg(dir.join("Cargo.toml"))
-        .stderr(Stdio::inherit())
-        .output()?;
-    ensure!(out.status.success(), "cargo metadata failed");
-    let metadata: Metadata = serde_json::from_slice(&out.stdout)?;
-    Ok(metadata.target_directory)
-}
-
 fn cargo_bin() -> PathBuf {
     std::env::var_os("CARGO").map_or_else(|| "cargo".into(), PathBuf::from)
-}
-
-fn cargo(args: &[&str], manifest: &Path) -> Result<()> {
-    status(Command::new(cargo_bin()).args(args).arg(manifest))
 }
 
 fn status(command: &mut Command) -> Result<()> {
@@ -301,7 +302,7 @@ fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path) -> Command {
 
 fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> Result<()> {
     make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
-    let program = ctx.server()?;
+    let program = ctx.server(kit)?;
     let pid = std::process::id();
     let links = ctx.links();
     let sockets: Vec<_> = (links.iter())
@@ -366,7 +367,7 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
     make(kit, &targets)?;
     let program = match bin {
         Some(bin) => bin,
-        None => ctx.server()?,
+        None => ctx.server(kit)?,
     };
     status(runner.arg("--").arg(program).args(ctx.tap(server)))
 }
@@ -470,19 +471,90 @@ fn docs(kit: &Kit, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn check(kit: &Kit, ctx: &Ctx) -> Result<()> {
+fn test(kit: &Kit, ctx: &Ctx, args: &[String]) -> Result<()> {
+    make(kit, &["fetch-cad", "venv"])?;
+    status(ctx.cargo(kit, &["test"]).arg("--").args(args))
+}
+
+/// Lints the chip's RTL and Rust, and builds its server.
+fn build(kit: &Kit, ctx: &Ctx) -> Result<()> {
     lint(kit, ctx)?;
-    synth(kit, ctx)?;
     status(
-        Command::new(cargo_bin())
-            .args(["clippy", "--all-targets", "--manifest-path"])
-            .arg(ctx.manifest())
+        ctx.cargo(kit, &["clippy", "--all-targets"])
             .args(["--", "-D", "warnings"]),
     )?;
-    make(kit, &["fetch-cad", "venv"])?;
-    cargo(&["test", "--manifest-path"], &ctx.manifest())?;
-    if ctx.chip.manifest.e2e.is_some() {
-        e2e(kit, ctx, &Server { tap: TAP.into() }, None)?;
-    }
+    let server = ctx.server(kit)?;
+    eprintln!("{}", server.display());
+    Ok(())
+}
+
+/// Builds the chip's server in Docker, on Alpine, so that it is static.
+fn dist(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    let checkout = kit.root.parent().context("the kit is in a checkout")?;
+    let chip = (ctx.manifest.strip_prefix(checkout))
+        .context("--target dist builds a chip of this checkout")?;
+    let output = |command: &mut Command| -> Result<String> {
+        let out = command.stderr(Stdio::inherit()).output()?;
+        ensure!(out.status.success(), "{command:?} failed ({})", out.status);
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let version = match std::env::var("VERSION") {
+        Ok(version) => version,
+        Err(_) => output(
+            Command::new("git")
+                .arg("-C")
+                .arg(&kit.root)
+                .args(["describe", "--tags", "--always", "--dirty"]),
+        )?,
+    };
+    let user = format!(
+        "{}:{}",
+        output(Command::new("id").arg("-u"))?,
+        output(Command::new("id").arg("-g"))?
+    );
+    status(
+        Command::new("docker")
+            .args(["build", "-q", "-t", "omega-dist", "-f"])
+            .arg(kit.root.join("tools/dist/Dockerfile"))
+            .arg(&kit.root)
+            .stdout(Stdio::null()),
+    )?;
+    let dist = kit.root.join("build/dist");
+    std::fs::create_dir_all(dist.join("venv"))?;
+    let name = &ctx.chip.name;
+    // The whole checkout, for the crates of ../omega-vmm the chips use.
+    status(
+        Command::new("docker")
+            .args(["run", "--rm", "--user", &user, "-v"])
+            .arg(format!("{}:/src", checkout.display()))
+            .args(["-w", "/src/ohm", "-v"])
+            .arg(format!("{}:/src/ohm/.venv", dist.join("venv").display()))
+            .args([
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "CARGO_HOME=/src/ohm/build/dist/cargo",
+                "-e",
+                "CARGO_TARGET_DIR=/src/ohm/build/dist/target",
+                "-e",
+                "UV_CACHE_DIR=/src/ohm/build/dist/uv-cache",
+                "-e",
+                "UV_PYTHON_DOWNLOADS=never",
+                "-e",
+            ])
+            .arg(format!("OMEGA_VERSION={version}"))
+            .args([
+                "omega-dist",
+                "sh",
+                "-c",
+                "uv sync --locked --quiet \\
+                 && cargo build --release --manifest-path \"/src/$1\" \\
+                 && strip -o \"build/dist/omega-$2-x86_64-linux\" \"build/dist/target/release/$2\"",
+                "sh",
+            ])
+            .arg(chip)
+            .arg(name),
+    )?;
+    eprintln!("build/dist/omega-{name}-x86_64-linux ({version})");
     Ok(())
 }

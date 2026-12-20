@@ -1,2 +1,2 @@
 [alias]
-chip = ["run", "--quiet", "--package", "cargo-chip", "--", "chip"]
+ohm = ["run", "--quiet", "--package", "ohm-cli", "--"]

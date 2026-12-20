@@ -22,6 +22,7 @@ mod scan;
 
 pub use design::{Design, Sources};
 pub use manifest::{Dependency, Package};
+pub use semver::Version;
 
 use std::io;
 use std::path::PathBuf;

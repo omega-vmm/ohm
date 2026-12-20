@@ -52,16 +52,17 @@ A chip is a directory, in [`examples/`](examples) or a repository of its own:
 
 Its register block and Rust constants are generated, and its RTL
 Verilated, as it builds; `[chip]` and the ports its RTL declares are
-checked against each other. `cargo chip new` writes the rest: a
-`Cargo.toml` and a line each of `build.rs` and `src/`.
+checked against each other. Nothing else is written by hand: `ohm`
+keeps the chip's Rust crate in `.ohm/`.
 
 ```sh
-cargo chip new examples/mynic # or ../mynic, out of this checkout
-cargo test -p mynic           # its tests, and those every chip passes
-cargo chip run mynic          # boot a guest with it on root port rp0
-cargo chip e2e nvme0          # boot a guest and run its [chip]'s check
-cargo chip synth mynic        # gates; also lint (Verilator -Wall) and docs
-cargo chip check mynic        # lint, synth, clippy, tests and e2e
+cargo install --path cli       # ohm; or `cargo ohm` in this checkout
+ohm new ../mynic               # a chip that builds and passes its test
+ohm test mynic                 # its tests, and those every chip passes
+ohm dev mynic                  # boot a guest with it on root port rp0
+ohm build mynic                # Verilator -Wall, clippy, then its server
+ohm build mynic --target synth # generic gates; also docs, and dist
+ohm preview nvme0              # boot a guest and run its [chip]'s check
 ```
 
 ## Packages
@@ -93,7 +94,7 @@ make all
 
 ```sh
 make test                  # RTL, both shells and conformance; no VM
-cargo chip e2e nvme0       # boot Linux, test a chip through its driver
+cargo ohm preview nvme0    # boot Linux, test a chip through its driver
 make e2e                   # SR-IOV, hot-plug, AER and P2P of chips behind switches
 make check                 # all of it, and omega-vmm's
 ```
@@ -109,4 +110,5 @@ make check                 # all of it, and omega-vmm's
 | [`servers/`](servers) | a chip, served on a PCIe link or over vfio-user |
 | [`drivers/`](drivers) | Linux drivers of chips of no standard class |
 | [`e2e/`](e2e) | the guest's checks of those chips, and of chips behind switches; their runner |
-| [`tools/`](tools) | `cargo chip`, and the scripts the Makefile runs |
+| [`cli/`](cli) | `ohm`: new, dev, test, build, preview |
+| [`tools/`](tools) | the scripts the Makefile runs |
