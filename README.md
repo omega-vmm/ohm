@@ -55,11 +55,18 @@ Verilated, as it builds; `[chip]` and the ports its RTL declares are
 checked against each other. Nothing else is written by hand: `ohm`
 keeps the chip's Rust crate in `.ohm/`.
 
+`ohm dev` boots a guest with the chip in root port rp0 and gives its
+shell. Each time a source of the chip changes, it rebuilds the chip in
+the background and, if it builds, plugs it in place of the last, as if
+the card were swapped: the guest sees its link retrain, and its driver
+binds to the new device, in a few seconds and with the guest still up. A
+build that fails leaves the last one in.
+
 ```sh
 cargo install --path cli       # ohm; or `cargo ohm` in this checkout
 ohm new ../mynic               # a chip that builds and passes its test
 ohm test mynic                 # its tests, and those every chip passes
-ohm dev mynic                  # boot a guest with it on root port rp0
+ohm dev mynic                  # a guest with it; each save plugs in a new build
 ohm build mynic                # Verilator -Wall, clippy, then its server
 ohm build mynic --target synth # generic gates; also docs, and dist
 ohm preview nvme0              # boot a guest and run its [chip]'s check

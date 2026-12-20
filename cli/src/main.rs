@@ -2,15 +2,15 @@
 //! chip is named, given by its directory, or the one the current directory
 //! is in.
 
+mod dev;
 mod glue;
 mod new;
 
 use anyhow::{Context, Result, bail, ensure};
 use chip_build::{Chip, Fetch, Kit, Os, Sources, Tool};
 use clap::{Args, Parser, ValueEnum};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
 /// What `../omega-vmm/tools/tap-pair.sh` makes.
 const TAP: &str = "omega-tap0";
@@ -26,7 +26,9 @@ enum Cmd {
     New { path: PathBuf },
     /// Boot a guest with the chip on root port rp0, and give its shell;
     /// Ctrl-A x quits. A chip of more links has a guest on each, booted
-    /// first, its console in target/ohm/CHIP/LINK-console.log
+    /// first, its console in target/ohm/CHIP/LINK-console.log. On each
+    /// save, the chip is rebuilt and, if it builds, plugged in again
+    /// in place of the last
     Dev {
         #[command(flatten)]
         chip: Which,
@@ -115,7 +117,7 @@ fn run(command: Cmd) -> Result<()> {
             server,
             trace,
             args,
-        } => boot(&kit, &Ctx::new(&kit, &chip)?, &server, trace, &args),
+        } => dev::run(&kit, &Ctx::new(&kit, &chip)?, &server, trace, &args),
         Cmd::Test { chip, args } => test(&kit, &Ctx::new(&kit, &chip)?, &args),
         Cmd::Build { chip, target } => {
             let ctx = Ctx::new(&kit, &chip)?;
@@ -258,88 +260,6 @@ fn make(kit: &Kit, targets: &[&str]) -> Result<()> {
             .arg(&kit.root)
             .args(targets),
     )
-}
-
-/// Starts the chip's server with a `PCIe` link at each of `sockets`,
-/// logging to `server.log`.
-fn serve(ctx: &Ctx, program: &Path, sockets: &[PathBuf], args: &[&OsStr]) -> Result<Child> {
-    let log = ctx.out.join("server.log");
-    let mut server = Command::new(program);
-    for socket in sockets {
-        server
-            .arg("--pcie-link")
-            .arg(format!("unix:{}", socket.display()));
-    }
-    let child = server
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(std::fs::File::create(&log)?)
-        .spawn()
-        .with_context(|| program.display().to_string())?;
-    eprintln!("{} logging to {}", ctx.chip.name, log.display());
-    Ok(child)
-}
-
-/// omega-vmm with its guest image, the chips' over it, and the chip's link
-/// on `socket`.
-fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path) -> Command {
-    let omega = kit.root.join("../omega-vmm");
-    let build = omega.join("build");
-    let mut vm = Command::new(omega.join("target/release/omega-vmm"));
-    vm.arg("--kernel")
-        .arg(build.join("vmlinuz"))
-        .arg("--initramfs")
-        .arg(build.join("guest.cpio"))
-        .arg("--initramfs")
-        .arg(kit.root.join("build/chips.cpio"))
-        .args([
-            "--iommu",
-            ctx.iommu(),
-            "--root-port",
-            "id=rp0,iommu=on",
-            "--pcie-link",
-        ])
-        .arg(format!("addr=unix:{},bus=rp0", socket.display()));
-    vm
-}
-
-fn boot(kit: &Kit, ctx: &Ctx, server: &Server, trace: bool, args: &[String]) -> Result<()> {
-    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
-    let program = ctx.server(kit)?;
-    let pid = std::process::id();
-    let links = ctx.links();
-    let sockets: Vec<_> = (links.iter())
-        .map(|l| std::env::temp_dir().join(format!("{}-{l}-{pid}.sock", ctx.chip.name)))
-        .collect();
-    let trace = trace.then(|| ctx.out.join("trace.vcd"));
-    let mut server_args: Vec<&OsStr> = ctx.tap(server).into_iter().map(OsStr::new).collect();
-    if let Some(trace) = &trace {
-        server_args.extend([OsStr::new("--trace"), trace.as_os_str()]);
-    }
-    server_args.extend(args.iter().map(OsStr::new));
-    let mut children = vec![serve(ctx, &program, &sockets, &server_args)?];
-    for (link, socket) in links.iter().zip(&sockets).skip(1) {
-        let console = ctx.out.join(format!("{link}-console.log"));
-        let mut vm = vmm(kit, ctx, socket);
-        vm.arg("--serial")
-            .arg(format!("file={}", console.display()))
-            .stdin(Stdio::null());
-        children.push(vm.spawn().context("omega-vmm")?);
-        eprintln!("{link}'s guest: console in {}", console.display());
-    }
-    let vm = vmm(kit, ctx, &sockets[0]).status();
-    for child in &mut children {
-        drop(child.kill());
-        drop(child.wait());
-    }
-    for socket in &sockets {
-        drop(std::fs::remove_file(socket));
-    }
-    if let Some(trace) = trace {
-        eprintln!("waveform: {}", trace.display());
-    }
-    ensure!(vm?.success(), "omega-vmm failed");
-    Ok(())
 }
 
 fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()> {
