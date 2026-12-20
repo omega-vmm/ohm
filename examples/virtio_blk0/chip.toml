@@ -1,5 +1,5 @@
 ip = ["spram", "virtio_pci"]
-e2e = "virtio-blk --serial 0001 --sectors 2048"
+e2e = "e2e-guest virtio-blk --serial 0001 --sectors 2048"
 
 [pcie]
 vendor-id = 0x1af4

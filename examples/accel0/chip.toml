@@ -1,4 +1,4 @@
-e2e = "accel"
+e2e = "chip-guest accel"
 
 [pcie]
 vendor-id = 0x1234

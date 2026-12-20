@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 
-/// What `tools/tap-pair.sh` makes.
+/// What `omega-vmm/tools/tap-pair.sh` makes.
 const TAP: &str = "omega-tap0";
 
 #[derive(Parser)]
@@ -282,14 +282,18 @@ fn serve(ctx: &Ctx, program: &Path, sockets: &[PathBuf], args: &[&OsStr]) -> Res
     Ok(child)
 }
 
-/// omega-vmm with the guest image and the chip's link on `socket`.
+/// omega-vmm with its guest image, the chips' over it, and the chip's link
+/// on `socket`.
 fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path) -> Command {
-    let build = kit.root.join("build");
-    let mut vm = Command::new(kit.root.join("target/release/omega-vmm"));
+    let omega = kit.root.join("omega-vmm");
+    let build = omega.join("build");
+    let mut vm = Command::new(omega.join("target/release/omega-vmm"));
     vm.arg("--kernel")
         .arg(build.join("vmlinuz"))
         .arg("--initramfs")
         .arg(build.join("guest.cpio"))
+        .arg("--initramfs")
+        .arg(kit.root.join("build/chips.cpio"))
         .args([
             "--iommu",
             ctx.iommu(),
@@ -347,7 +351,7 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
             ctx.chip.dir.join("chip.toml").display()
         );
     };
-    let mut runner = Command::new(kit.root.join("target/release/e2e"));
+    let mut runner = Command::new(kit.root.join("target/release/chip-e2e"));
     runner.args(["chip", "--iommu", ctx.iommu(), "--check", check]);
     for (name, link) in &ctx.chip.manifest.link {
         let Some(check) = &link.e2e else {
@@ -361,9 +365,11 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
     if ctx.chip.manifest.ethernet {
         runner.arg("--echo");
     }
-    let ubuntu = ctx.chip.manifest.link.values().any(|l| l.os == Os::Ubuntu);
-    let fetch = if ubuntu { "fetch-ubuntu" } else { "fetch" };
-    make(kit, &["fetch-cad", "venv", "vmm", "guest", fetch])?;
+    let mut targets = vec!["fetch-cad", "venv", "vmm", "guest"];
+    if ctx.chip.manifest.link.values().any(|l| l.os == Os::Ubuntu) {
+        targets.push("fetch-ubuntu");
+    }
+    make(kit, &targets)?;
     let program = match bin {
         Some(bin) => bin,
         None => ctx.server()?,

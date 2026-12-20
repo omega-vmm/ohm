@@ -1,5 +1,2 @@
-[build]
-target-dir = "target"
-
 [alias]
 chip = ["run", "--quiet", "--package", "cargo-chip", "--", "chip"]

@@ -1,0 +1,14 @@
+[package]
+name = "chip-e2e"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+e2e-protocol.workspace = true
+e2e-runner.workspace = true
+
+[lints]
+workspace = true

@@ -1,9 +1,9 @@
 //! accel0 and its VFs through the accel driver's attributes.
 
-use crate::check::{expect, ok};
-use crate::pci;
-use crate::sys::{attr, set_attr};
 use anyhow::{Context, Result, ensure};
+use e2e_guest::check::{expect, ok};
+use e2e_guest::pci;
+use e2e_guest::sys::{attr, set_attr};
 use std::path::Path;
 
 pub(crate) fn run() -> Result<()> {

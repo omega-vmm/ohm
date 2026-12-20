@@ -4,11 +4,11 @@
 //! and writes its peer's memory. Behind an IOMMU, with addresses it
 //! translated by ATS.
 
-use crate::check::{expect, ok, until};
-use crate::mem::{PAGE, Pages};
-use crate::pci;
-use crate::sys::{attr, names};
 use anyhow::{Context, Result, ensure};
+use e2e_guest::check::{expect, ok, until};
+use e2e_guest::mem::{PAGE, Pages};
+use e2e_guest::pci;
+use e2e_guest::sys::{attr, names};
 use pci_host::pattern;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};

@@ -17,11 +17,11 @@
 //!
 //! The host's PF reaches the machine's tap through it, and its VFs come up.
 
-use crate::check::{expect, ok, step, until};
-use crate::pci;
-use crate::sys::{self, attr, link, names, set_attr};
-use crate::virtio_net::{self, PINGS};
 use anyhow::{Context, Result, bail, ensure};
+use e2e_guest::check::{expect, ok, step, until};
+use e2e_guest::pci;
+use e2e_guest::sys::{self, attr, link, names, set_attr};
+use e2e_guest::virtio_net::{self, PINGS};
 use e2e_protocol::echo;
 use e2e_protocol::step::{DONE, READY};
 use std::io::{self, BufRead, Read, Write};

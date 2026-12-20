@@ -1,6 +1,6 @@
 ip = ["spram", "virtio_pci"]
 ethernet = true
-e2e = "virtio-net"
+e2e = "e2e-guest virtio-net"
 
 [pcie]
 vendor-id = 0x1af4

@@ -5,7 +5,6 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 source "$top/versions.env"
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/omega-vmm
 bin=$top/build/bin
-kernel=$top/build/kernel/$KVER
 mkdir -p "$cache" "$bin"
 
 fetch() {
@@ -37,38 +36,6 @@ unpack() {
     echo "$stamp" > "$dir/.unpacked"
 }
 
-fetch_vm() {
-    local busybox kimage kmodules kheaders kheaders_common
-    busybox=$(fetch "$BUSYBOX_URL" "$BUSYBOX_SHA256")
-    if [[ $(cat "$bin/.busybox" 2>/dev/null) != "$BUSYBOX_SHA256" ]]; then
-        dpkg-deb --fsys-tarfile "$busybox" | tar -xO ./usr/bin/busybox > "$bin/busybox"
-        chmod +x "$bin/busybox"
-        echo "$BUSYBOX_SHA256" > "$bin/.busybox"
-    fi
-
-    # Plain assignments, so a failed fetch stops the script under set -e.
-    kimage=$(fetch "$KIMAGE_URL" "$KIMAGE_SHA256")
-    kmodules=$(fetch "$KMODULES_URL" "$KMODULES_SHA256")
-    kheaders=$(fetch "$KHEADERS_URL" "$KHEADERS_SHA256")
-    kheaders_common=$(fetch "$KHEADERS_COMMON_URL" "$KHEADERS_COMMON_SHA256")
-    unpack "kernel $KVER" "$kernel" \
-        "$KIMAGE_SHA256 $KMODULES_SHA256 $KHEADERS_SHA256 $KHEADERS_COMMON_SHA256" \
-        unpack_kernel "$kimage" "$kmodules" "$kheaders" "$kheaders_common"
-    ln -sfn "kernel/$KVER/vmlinuz" "$top/build/vmlinuz"
-}
-
-unpack_kernel() {
-    local deb
-    mkdir "$kernel/root"
-    for deb; do
-        dpkg-deb -x "$deb" "$kernel/root"
-    done
-    depmod -b "$kernel/root" "$KVER"
-    cp "$kernel/root/boot/vmlinuz-$KVER" "$kernel/vmlinuz"
-    chmod 644 "$kernel/vmlinuz"
-    ln -sfn "root/usr/src/linux-headers-$KVER" "$kernel/build"
-}
-
 fetch_cad() {
     local tgz suite=$top/build/oss-cad-suite
     tgz=$(fetch "$OSS_CAD_URL" "$OSS_CAD_SHA256")
@@ -76,46 +43,21 @@ fetch_cad() {
     ln -sfn ../oss-cad-suite/bin/verilator "$bin/verilator"
 }
 
-# NVIDIA's driver, unpacked without running its installer, and glibc for
-# nvidia-smi.
-fetch_nvidia() {
-    local run libc6 dir=$top/build/nvidia/dist
-    run=$(fetch "$NVIDIA_URL" "$NVIDIA_SHA256")
-    libc6=$(fetch "$LIBC6_URL" "$LIBC6_SHA256")
-    unpack "NVIDIA $NVIDIA_VERSION" "$dir" "$NVIDIA_SHA256 $LIBC6_SHA256" \
-        unpack_nvidia "$run" "$libc6" "$dir"
-}
-
-unpack_nvidia() {
-    local run=$1 libc6=$2 dir=$3 skip
-    skip=$(sed -n 's/^skip=\([0-9]*\)$/\1/p;4q' "$run")
-    tail -n +"$skip" "$run" | zstd -dc | tar -x -C "$dir"
-    mkdir "$dir/libc6"
-    dpkg-deb -x "$libc6" "$dir/libc6"
-}
-
-# Ubuntu's cloud image as a raw disk, which --disk takes, the kernel and
-# initrd it was built with, and in debs/ the packages a chip's guest adds.
-fetch_ubuntu() {
-    local image kernel initrd file sha dir=$top/build/cloudimg
-    image=$(fetch "$CLOUDIMG_URL" "$CLOUDIMG_SHA256")
-    kernel=$(fetch "$CLOUDIMG_KERNEL_URL" "$CLOUDIMG_KERNEL_SHA256")
-    initrd=$(fetch "$CLOUDIMG_INITRD_URL" "$CLOUDIMG_INITRD_SHA256")
-    unpack "$(basename "$image")" "$dir" "$CLOUDIMG_SHA256" qemu-img convert -O raw "$image" "$dir/disk.raw"
-    ln -sfn "$kernel" "$dir/vmlinuz"
-    ln -sfn "$initrd" "$dir/initrd"
-    rm -rf "$dir/debs"
-    mkdir "$dir/debs"
+# The packages a chip's guest on Ubuntu's cloud image adds, in build/debs.
+fetch_debs() {
+    local file sha dir=$top/build/debs
+    rm -rf "$dir"
+    mkdir -p "$dir"
     while read -r file sha; do
         [[ -n $file ]] || continue
         file=$(fetch "$UBUNTU_POOL/$file" "$sha")
-        ln -s "$file" "$dir/debs/"
+        ln -s "$file" "$dir/"
     done <<< "$CLOUDIMG_DEBS"
 }
 
-for group in "${@:-vm}"; do
+for group in "$@"; do
     case $group in
-        vm|cad|nvidia|ubuntu) "fetch_$group" ;;
-        *) echo "fetch: unknown group $group (vm, cad, nvidia, ubuntu)" >&2; exit 1 ;;
+        cad|debs) "fetch_$group" ;;
+        *) echo "fetch: unknown group $group (cad, debs)" >&2; exit 1 ;;
     esac
 done

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["sim/*", "ip/pcie_axi_bridge", "chips/*", "servers/*", "tools/cargo-chip"]
+members = ["sim/*", "ip/pcie_axi_bridge", "chips/*", "servers/*", "e2e/*", "tools/cargo-chip"]
 exclude = ["omega-vmm"]
 
 [workspace.package]
@@ -9,6 +9,9 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+e2e-guest = { path = "omega-vmm/e2e/guest" }
+e2e-protocol = { path = "omega-vmm/e2e/protocol" }
+e2e-runner = { path = "omega-vmm/e2e/runner" }
 nvme-spec = { path = "omega-vmm/nvme/nvme-spec" }
 pci-host = { path = "omega-vmm/pci/pci-host" }
 pci-spec = { path = "omega-vmm/pci/pci-spec" }

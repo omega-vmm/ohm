@@ -14,10 +14,10 @@
 //! it then kills: a surprise removal, and a Surprise Down error.
 
 use crate::accel::scratch;
-use crate::check::{expect, ok, step, until};
-use crate::pci;
-use crate::sys::{attr, link, set_attr};
 use anyhow::{Context, Result, ensure};
+use e2e_guest::check::{expect, ok, step, until};
+use e2e_guest::pci;
+use e2e_guest::sys::{attr, link, set_attr};
 use e2e_protocol::step::{
     INJECT_ERRORS, KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1,
 };

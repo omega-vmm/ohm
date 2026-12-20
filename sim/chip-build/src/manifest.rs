@@ -12,7 +12,8 @@ pub struct Manifest {
     /// The chip has an Ethernet port, `eth_*`.
     #[serde(default)]
     pub ethernet: bool,
-    /// The guest's check of the chip: an `e2e-guest` command line.
+    /// The guest's check of the chip: a command line of `e2e-guest`, for a
+    /// chip of a standard class, or `chip-guest`.
     pub e2e: Option<String>,
     /// Link 0's function.
     pub pcie: Pcie,
@@ -38,11 +39,11 @@ pub struct Link {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Os {
-    /// The guest image's: Linux, busybox and `e2e-guest`.
+    /// The guest image's: Linux, busybox, `e2e-guest` and `chip-guest`.
     #[default]
     Guest,
-    /// Ubuntu's cloud image, from `tools/fetch.sh ubuntu`, with the out-of-tree
-    /// drivers and `e2e-guest` from a seed disk.
+    /// Ubuntu's cloud image, with the out-of-tree drivers, `e2e-guest`
+    /// and `chip-guest` from a seed disk.
     Ubuntu,
 }
 

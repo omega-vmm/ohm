@@ -1,9 +1,9 @@
 # A driver's module, built against the guest's kernel, with gen/$(REGS).h,
 # PeakRDL's C header of $(RDL), the registers it drives.
 top := $(abspath $(CURDIR)/../..)
-KVER := $(shell . $(top)/versions.env && echo $$KVER)
+KVER := $(shell . $(top)/omega-vmm/versions.env && echo $$KVER)
 
-KDIR ?= $(top)/build/kernel/$(KVER)/build
+KDIR ?= $(top)/omega-vmm/build/kernel/$(KVER)/build
 CC := x86_64-linux-gnu-gcc-13
 
 modules compile_commands.json: gen/$(REGS).h

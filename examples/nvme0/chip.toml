@@ -1,5 +1,5 @@
 ip = ["spram"]
-e2e = "nvme --model 'omega nvme0' --serial 0001 --sectors 2048 --vfs 2"
+e2e = "e2e-guest nvme --model 'omega nvme0' --serial 0001 --sectors 2048 --vfs 2"
 
 [pcie]
 vendor-id = 0x1234
