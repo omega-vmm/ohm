@@ -634,12 +634,14 @@ dependencies = [
 name = "ohm-build"
 version = "0.0.0"
 dependencies = [
+ "ohm-cache",
  "ohm-package",
  "ohm-sim",
  "ohm-toolchain",
  "ohm-verilator",
  "serde",
  "serde_json",
+ "thiserror",
  "toml",
 ]
 

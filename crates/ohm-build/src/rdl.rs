@@ -53,11 +53,11 @@ pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
         "--caps".as_ref(),
         caps.as_ref(),
     ];
-    crate::output(&mut kit.rdl(Tool::Python, args)?)
+    Ok(ohm_cache::run(&mut kit.rdl(Tool::Python, args)?)?)
 }
 
 pub(crate) fn parse(json: &str) -> Result<Regs, ChipError> {
-    serde_json::from_str(json).map_err(|e| ChipError::new(format!("rdl.py: {e}")))
+    Ok(serde_json::from_str(json)?)
 }
 
 /// What `rdl`'s elaboration and register block are made from: the tools,
@@ -67,7 +67,7 @@ pub(crate) fn stamp(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
     let mut stamp = format!("{}\n{CAPS}", kit.tool(Tool::Peakrdl)?.display());
     let mut inputs = vec![rdl.to_path_buf()];
     for dir in kit.ip_dirs()? {
-        let files = std::fs::read_dir(&dir).map_err(|e| crate::io(&dir, &e))?;
+        let files = std::fs::read_dir(&dir).map_err(|e| crate::io(&dir, e))?;
         inputs.extend(
             (files.filter_map(|e| e.ok().map(|e| e.path())))
                 .filter(|p| p.extension().is_some_and(|e| e == "rdl")),
@@ -75,8 +75,8 @@ pub(crate) fn stamp(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
     }
     inputs[1..].sort();
     for path in inputs {
-        let meta = std::fs::metadata(&path).map_err(|e| crate::io(&path, &e))?;
-        let modified = meta.modified().map_err(|e| crate::io(&path, &e))?;
+        let meta = std::fs::metadata(&path).map_err(|e| crate::io(&path, e))?;
+        let modified = meta.modified().map_err(|e| crate::io(&path, e))?;
         write!(stamp, "\n{} {} {modified:?}", path.display(), meta.len()).unwrap();
     }
     Ok(stamp)

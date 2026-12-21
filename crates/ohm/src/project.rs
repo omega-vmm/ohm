@@ -24,7 +24,15 @@ pub(crate) struct Project {
 impl Project {
     /// The chip in `dir`.
     pub(crate) fn open(kit: &Kit, dir: &Path) -> Result<Self> {
-        let dir = root(dir, |d| Chip::open(d).is_ok()).with_context(|| {
+        // A manifest that does not parse is taken for the chip's, so that
+        // what is wrong with it is shown.
+        let is_chip = |d: &Path| {
+            ohm_package::Package::open(d).map_or_else(
+                |_| d.join(ohm_package::MANIFEST).is_file(),
+                |p| p.tables.contains_key("chip"),
+            )
+        };
+        let dir = root(dir, is_chip).with_context(|| {
             format!(
                 "{} is not in a chip: no ohm.toml with a [chip] here or above",
                 dir.display()

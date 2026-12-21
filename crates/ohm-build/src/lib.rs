@@ -25,43 +25,62 @@ pub use manifest::{Check, Link, Manifest, Msix, Os, Param, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 
+use ohm_cache::{CommandError, run};
 use std::ffi::OsStr;
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{fmt, io};
 
-#[derive(Debug)]
-pub struct ChipError(String);
+/// Why a chip could not be built.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ChipError {
+    /// A file or directory could not be read or written.
+    #[error("{}: {source}", path.display())]
+    Io {
+        /// The file or directory.
+        path: PathBuf,
+        /// Why.
+        source: io::Error,
+    },
+    /// One of the chip's files says what the chip cannot be.
+    #[error("{}: {why}", path.display())]
+    Invalid {
+        /// The file: its manifest, a register file, its top module or its
+        /// Kbuild.
+        path: PathBuf,
+        /// What is wrong.
+        why: String,
+    },
+    /// A name that cannot be a chip's.
+    #[error("{0}: a chip's name is lower case letters, digits and _")]
+    Name(String),
+    /// `rdl.py`'s description of the registers did not parse.
+    #[error("rdl.py: {0}")]
+    Registers(#[from] serde_json::Error),
+    /// `build` was run outside a build script: this variable is unset.
+    #[error("{0}: not a build script")]
+    NotBuildScript(&'static str),
+    /// A tool failed.
+    #[error(transparent)]
+    Command(#[from] CommandError),
+    /// A package could not be read or resolved.
+    #[error(transparent)]
+    Package(#[from] ohm_package::PackageError),
+    /// A tool of the toolchain is missing.
+    #[error(transparent)]
+    Toolchain(#[from] ohm_toolchain::ToolchainError),
+    /// Verilator could not build the model.
+    #[error(transparent)]
+    Verilate(#[from] ohm_verilator::BuildError),
+}
 
 impl ChipError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl fmt::Display for ChipError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ChipError {}
-
-impl From<ohm_package::PackageError> for ChipError {
-    fn from(e: ohm_package::PackageError) -> Self {
-        Self(e.to_string())
-    }
-}
-
-impl From<ohm_toolchain::ToolchainError> for ChipError {
-    fn from(e: ohm_toolchain::ToolchainError) -> Self {
-        Self(e.to_string())
-    }
-}
-
-impl From<ohm_verilator::BuildError> for ChipError {
-    fn from(e: ohm_verilator::BuildError) -> Self {
-        Self(e.to_string())
+    fn invalid(path: &Path, why: impl fmt::Display) -> Self {
+        Self::Invalid {
+            path: path.to_path_buf(),
+            why: why.to_string(),
+        }
     }
 }
 
@@ -76,7 +95,7 @@ pub struct Kit {
 impl Kit {
     /// The kit at `root`.
     pub fn open(root: &Path) -> Result<Self, ChipError> {
-        let root = root.canonicalize().map_err(|e| io(root, &e))?;
+        let root = root.canonicalize().map_err(|e| io(root, e))?;
         let toolchain = Toolchain::load(&root)?;
         Ok(Self { root, toolchain })
     }
@@ -115,7 +134,7 @@ impl Kit {
     /// The directory of each IP block, where its RDL is.
     fn ip_dirs(&self) -> Result<Vec<PathBuf>, ChipError> {
         let ip = self.root.join("ip");
-        let mut dirs: Vec<_> = (std::fs::read_dir(&ip).map_err(|e| io(&ip, &e))?)
+        let mut dirs: Vec<_> = (std::fs::read_dir(&ip).map_err(|e| io(&ip, e))?)
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.is_dir())
             .collect();
@@ -141,11 +160,10 @@ impl Chip {
         let package = ohm_package::Package::open(dir)?;
         let path = package.manifest();
         let table = (package.tables.get("chip").cloned())
-            .ok_or_else(|| ChipError::new(format!("{}: no [chip]", path.display())))?;
-        let manifest: Manifest = (table.try_into())
-            .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
-        (manifest.check_params())
-            .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
+            .ok_or_else(|| ChipError::invalid(&path, "no [chip]"))?;
+        let manifest: Manifest =
+            (table.try_into()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
+        (manifest.check_params()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
         Ok(Self {
             name: package.name,
             version: package.version,
@@ -176,7 +194,7 @@ impl Chip {
                     .or_else(|| objects.strip_prefix("+="))?;
                 objects.trim().strip_suffix(".o").map(str::to_owned)
             })
-            .ok_or_else(|| ChipError::new(format!("{}: no obj-m, the module", kbuild.display())))?;
+            .ok_or_else(|| ChipError::invalid(&kbuild, "no obj-m, the module"))?;
         Ok(Some((dir, name)))
     }
 
@@ -201,8 +219,7 @@ impl Chip {
         let groups = core::groups(&read(&kit.root.join(SVH))?);
         let mut links = Vec::new();
         for (name, link) in &self.manifest.link {
-            core::check_link_name(name, &groups)
-                .map_err(|e| ChipError::new(format!("{}: {e}", manifest.display())))?;
+            core::check_link_name(name, &groups).map_err(|e| ChipError::invalid(&manifest, e))?;
             let regs = self.regblock(kit, name, &link.pcie, &scratch, &library)?;
             links.push((name.clone(), regs));
         }
@@ -282,20 +299,18 @@ impl Chip {
         };
         let regs = rdl::parse(&elaborated)?;
         if regs.name != addrmap {
-            return Err(ChipError::new(format!(
-                "{}: the addrmap is {}; name it {addrmap}",
-                rdl.display(),
-                regs.name
-            )));
+            return Err(ChipError::invalid(
+                &rdl,
+                format!("the addrmap is {}; name it {addrmap}", regs.name),
+            ));
         }
-        (pcie.check(regs.size))
-            .map_err(|e| ChipError::new(format!("{}: {e}", self.manifest_path().display())))?;
+        (pcie.check(regs.size)).map_err(|e| ChipError::invalid(&self.manifest_path(), e))?;
         if !fresh {
             let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
             let args = args
                 .into_iter()
                 .chain([scratch.as_os_str(), rdl.as_os_str()]);
-            output(&mut kit.rdl(Tool::Peakrdl, args)?)?;
+            run(&mut kit.rdl(Tool::Peakrdl, args)?)?;
             for file in &blocks {
                 write(&library.join(file), &read(&scratch.join(file))?)?;
             }
@@ -336,9 +351,7 @@ pub fn check_name(name: &str) -> Result<(), ChipError> {
     if valid {
         Ok(())
     } else {
-        Err(ChipError::new(format!(
-            "{name}: a chip's name is lower case letters, digits and _"
-        )))
+        Err(ChipError::Name(name.to_owned()))
     }
 }
 
@@ -378,17 +391,15 @@ pub fn build(dir: &str) {
 }
 
 fn try_build(dir: &Path) -> Result<(), ChipError> {
-    let env =
-        |var| std::env::var(var).map_err(|_| ChipError::new(format!("{var}: not a build script")));
+    let env = |var| std::env::var(var).map_err(|_| ChipError::NotBuildScript(var));
     let out = PathBuf::from(env("OUT_DIR")?);
     let chip = Chip::open(dir)?;
     let crate_name = env("CARGO_PKG_NAME")?;
     if crate_name != chip.name {
-        return Err(ChipError::new(format!(
-            "{}: the chip is {}, its crate {crate_name}",
-            chip.manifest_path().display(),
-            chip.name
-        )));
+        return Err(ChipError::invalid(
+            &chip.manifest_path(),
+            format!("the chip is {}, its crate {crate_name}", chip.name),
+        ));
     }
     // Not the lock when it is not there, as Cargo would then run this every
     // build: it appears with a git dependency, which changes `ohm.toml`.
@@ -406,10 +417,10 @@ fn try_build(dir: &Path) -> Result<(), ChipError> {
     // What is generated and Verilated goes in the chip's `target/`, where
     // the builds of every profile share it, one at a time.
     let work = chip.out();
-    std::fs::create_dir_all(&work).map_err(|e| io(&work, &e))?;
+    std::fs::create_dir_all(&work).map_err(|e| io(&work, e))?;
     let lock = work.join(".lock");
-    let held = std::fs::File::create(&lock).map_err(|e| io(&lock, &e))?;
-    held.lock().map_err(|e| io(&lock, &e))?;
+    let held = std::fs::File::create(&lock).map_err(|e| io(&lock, e))?;
+    held.lock().map_err(|e| io(&lock, e))?;
     let generated = chip.generate(&kit, &work)?;
     if chip.rust() {
         let code = rust::device(&chip, &generated.regs, &generated.links);
@@ -423,7 +434,7 @@ fn try_build(dir: &Path) -> Result<(), ChipError> {
     ohm_verilator::link()?;
     let svh = read(&kit.root.join(SVH))?;
     let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
-        .map_err(|e| ChipError::new(format!("{}/rtl/{}.sv:\n{e}", dir.display(), chip.name)))?;
+        .map_err(|e| ChipError::invalid(&dir.join(format!("rtl/{}.sv", chip.name)), e))?;
     write_formatted(&out.join("chip.rs"), &code)
 }
 
@@ -440,12 +451,15 @@ fn write_formatted(path: &Path, code: &str) -> Result<(), ChipError> {
     Ok(())
 }
 
-fn io(path: &Path, e: &std::io::Error) -> ChipError {
-    ChipError::new(format!("{}: {e}", path.display()))
+fn io(path: &Path, e: io::Error) -> ChipError {
+    ChipError::Io {
+        path: path.to_path_buf(),
+        source: e,
+    }
 }
 
 fn read(path: &Path) -> Result<String, ChipError> {
-    std::fs::read_to_string(path).map_err(|e| io(path, &e))
+    std::fs::read_to_string(path).map_err(|e| io(path, e))
 }
 
 /// Writes `contents` to `path` unless it has them already, so that what
@@ -455,20 +469,7 @@ fn write(path: &Path, contents: &str) -> Result<(), ChipError> {
         return Ok(());
     }
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| io(dir, &e))?;
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     }
-    std::fs::write(path, contents).map_err(|e| io(path, &e))
-}
-
-fn output(command: &mut Command) -> Result<String, ChipError> {
-    let describe = format!("{command:?}");
-    let out = (command.output()).map_err(|e| ChipError::new(format!("{describe}: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(ChipError::new(format!(
-            "{describe} failed:\n{}",
-            stderr.trim_end()
-        )));
-    }
-    String::from_utf8(out.stdout).map_err(|e| ChipError::new(format!("{describe}: {e}")))
+    std::fs::write(path, contents).map_err(|e| io(path, e))
 }
