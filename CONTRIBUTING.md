@@ -14,6 +14,23 @@ commit that `Cargo.lock` pins. To work on both at once, set
 in [`apt-requirements.txt`](apt-requirements.txt) to build drivers and
 images.
 
+## Layout
+
+| | |
+| --- | --- |
+| [`crates/ohm`](crates/ohm) | The `ohm` command, and the templates `ohm new` uses |
+| [`crates/ohm-package`](crates/ohm-package) | Packages of RTL: manifests, dependencies, compile order |
+| [`crates/ohm-cache`](crates/ohm-cache) | `~/.cache/ohm`: tools, git checkouts and kits, each filled whole or not at all |
+| [`crates/ohm-toolchain`](crates/ohm-toolchain) | The pinned tools of [`toolchain.toml`](toolchain.toml), in ohm's cache |
+| [`crates/ohm-build`](crates/ohm-build) | A chip's directory to a model: registers, port wiring, its Rust crate |
+| [`crates/ohm-verilator`](crates/ohm-verilator) | SystemVerilog to a model that Rust clocks |
+| [`crates/ohm-sim`](crates/ohm-sim) | A simulated chip: its hard IP and AXI shell |
+| [`crates/ohm-test`](crates/ohm-test) | The simulated root complex, and the conformance tests every chip passes |
+| [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm on its PCI Express links |
+| [`crates/ohm-e2e`](crates/ohm-e2e), [`ohm-guest`](crates/ohm-guest) | Guests with chips behind switches, and the guest's side of each check |
+| [`ip`](ip) | The standard IP |
+| [`examples`](examples) | The example chips |
+
 ## Pull requests
 
 1. Open an issue before starting a new chip, IP block or feature.

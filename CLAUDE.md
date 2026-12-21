@@ -1,8 +1,8 @@
 # CLAUDE.md
 
 ohm builds PCI Express devices for omega-vmm. [README.md](README.md)
-describes the layout and [CONTRIBUTING.md](CONTRIBUTING.md) covers pull
-requests and commits. Each component's design notes are in its header
+describes the tool and [CONTRIBUTING.md](CONTRIBUTING.md) covers the
+layout, pull requests and commits. Each component's design notes are in its header
 comment.
 
 - `make test` runs every RTL and simulator test in about a minute, with no
