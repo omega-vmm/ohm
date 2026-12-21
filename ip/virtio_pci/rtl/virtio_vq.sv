@@ -51,8 +51,8 @@ module virtio_vq
     output logic [NF-1:0]         needs_reset,
     output logic [NF-1:0]         isr_queue,
 
-    output logic [2:0]            m_axi_awuser,
-    output logic [2:0]            m_axi_aruser,
+    output pcie_pkg::fn_t         m_axi_awuser,
+    output pcie_pkg::fn_t         m_axi_aruser,
     output logic                  m_axi_awvalid,
     input  logic                  m_axi_awready,
     output logic [63:0]           m_axi_awaddr,
@@ -80,7 +80,7 @@ module virtio_vq
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic                  m_axi_rlast,
     output logic                  irq_valid,
-    output logic [2:0]            irq_fn,
+    output pcie_pkg::fn_t         irq_fn,
     output logic [4:0]            irq_vector,
 
     input  logic [N-1:0]          want,

@@ -24,10 +24,11 @@
 // streams of 512-bit beats, each with its bytes, 1 to 64, the first in
 // bits 7:0. A core may also have:
 //
-//   input  logic [7:0]  fn_active            the functions out of reset and FLR
-//   output logic [47:0] cfg_msix_table_size  each function's MSI-X Table Size,
-//                                            0 for the configured one
-//   output logic        busy                 its clock request
+//   input  pcie_pkg::fns_t fn_active            the functions out of reset
+//                                               and FLR
+//   output logic [47:0]    cfg_msix_table_size  each function's MSI-X Table
+//                                               Size, 0 for the configured one
+//   output logic           busy                 its clock request
 //
 // The shell ties off what a core leaves out.
 //
@@ -95,7 +96,7 @@
     output logic [7:0]           p``m_axi_awlen,   \
     output logic [2:0]           p``m_axi_awsize,  \
     output logic [1:0]           p``m_axi_awburst, \
-    output logic [2:0]           p``m_axi_awuser,  \
+    output pcie_pkg::fn_t        p``m_axi_awuser,  \
     output logic                 p``m_axi_wvalid,  \
     input  logic                 p``m_axi_wready,  \
     output logic [DATA_W-1:0]    p``m_axi_wdata,   \
@@ -112,7 +113,7 @@
     output logic [7:0]           p``m_axi_arlen,   \
     output logic [2:0]           p``m_axi_arsize,  \
     output logic [1:0]           p``m_axi_arburst, \
-    output logic [2:0]           p``m_axi_aruser,  \
+    output pcie_pkg::fn_t        p``m_axi_aruser,  \
     input  logic                 p``m_axi_rvalid,  \
     output logic                 p``m_axi_rready,  \
     input  logic [15:0]          p``m_axi_rid,     \
@@ -122,7 +123,7 @@
 
 `define PCIE_MSIX_OF(p) \
     output logic                 p``irq_valid, \
-    output logic [2:0]           p``irq_fn,    \
+    output pcie_pkg::fn_t        p``irq_fn,    \
     output logic [4:0]           p``irq_vector
 
 `define PCIE_CFG_EXT_OF(p) \

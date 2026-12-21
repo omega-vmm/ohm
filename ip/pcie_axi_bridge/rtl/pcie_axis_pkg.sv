@@ -4,8 +4,8 @@
 // rest; payload DWs are little endian, byte 0 in bits 7:0.
 package pcie_axis_pkg;
 
-  localparam int MAX_FNS = 8;  // the PFs, then their VFs
-  typedef logic [2:0] fn_t;
+  localparam int MAX_FNS = pcie_pkg::MAX_FNS;
+  typedef pcie_pkg::fn_t fn_t;
 
   localparam int CQ_USER_W = 88;
   localparam int CC_USER_W = 33;

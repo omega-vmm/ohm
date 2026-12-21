@@ -63,7 +63,7 @@ module nvme0_ctrl
     output logic [7:0]          m_axi_awlen,
     output logic [2:0]          m_axi_awsize,
     output logic [1:0]          m_axi_awburst,
-    output fn_t                 m_axi_awuser,
+    output pcie_pkg::fn_t       m_axi_awuser,
     output logic                m_axi_wvalid,
     input  logic                m_axi_wready,
     output logic [DATA_W-1:0]   m_axi_wdata,
@@ -82,7 +82,7 @@ module nvme0_ctrl
     output logic [7:0]          m_axi_arlen,
     output logic [2:0]          m_axi_arsize,
     output logic [1:0]          m_axi_arburst,
-    output fn_t                 m_axi_aruser,
+    output pcie_pkg::fn_t       m_axi_aruser,
     input  logic                m_axi_rvalid,
     output logic                m_axi_rready,
     input  logic [15:0]         m_axi_rid,
@@ -93,7 +93,7 @@ module nvme0_ctrl
     input  logic                m_axi_rlast,
 
     output logic                irq_valid,
-    output fn_t                 irq_fn,
+    output pcie_pkg::fn_t       irq_fn,
     output logic [4:0]          irq_vector,
 
     output logic                ram_we,
@@ -536,8 +536,8 @@ module nvme0_ctrl
   assign m_axi_arsize  = 3'(BW);
   assign m_axi_awburst = 2'b01;
   assign m_axi_arburst = 2'b01;
-  assign m_axi_awuser  = fn_t'(ctl);
-  assign m_axi_aruser  = fn_t'(ctl);
+  assign m_axi_awuser  = pcie_pkg::fn_t'(ctl);
+  assign m_axi_aruser  = pcie_pkg::fn_t'(ctl);
   // Past the last row, a beat needs only the row before.
   assign m_axi_wvalid  = wpend_q != '0 && (cqe_w || row_v_q || fetched_q == rows_q);
   assign m_axi_wdata   = cqe_w ? {DATA_W / 128{cqe}} : w_pair[32*(DWS-int'(lane))+:DATA_W];
@@ -546,7 +546,7 @@ module nvme0_ctrl
   assign m_axi_rready  = 1'b1;
 
   assign irq_valid  = cqe_w && b_cqe && cq_ien_q[cq];
-  assign irq_fn     = fn_t'(ctl);
+  assign irq_fn     = pcie_pkg::fn_t'(ctl);
   assign irq_vector = cq_iv_q[cq];
 
   assign rdy     = rdy_q;

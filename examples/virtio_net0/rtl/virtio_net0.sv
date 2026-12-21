@@ -11,7 +11,7 @@ module virtio_net0
 ) (
     input  logic       clk,
     input  logic       rst_n,
-    input  logic [7:0] fn_active,
+    input  pcie_pkg::fns_t fn_active,
     output logic       busy,
     `PCIE_BAR0,
     `PCIE_DMA,

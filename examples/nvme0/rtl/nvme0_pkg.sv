@@ -4,8 +4,6 @@ package nvme0_pkg;
   localparam int NS_BLOCKS = nvme0_params_pkg::NS_BLOCKS;  // of 512 bytes, in each controller's namespace
   localparam int MDTS      = 5;     // largest transfer: 2^5 pages
 
-  typedef logic [2:0] fn_t;
-
   localparam int QW       = $clog2(NQ);
   localparam int NS_BYTES = NS_BLOCKS * 512;
 
