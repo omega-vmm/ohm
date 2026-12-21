@@ -31,7 +31,8 @@ pub const REGISTRY_PORT: u16 = 5000;
 /// k3s's containerd keeps its images on the disk labelled `ohm-images`,
 /// which lasts from boot to boot, and pulls those of [`REGISTRY`] through
 /// `ohm-guest registry`, which forwards the guest's [`REGISTRY_PORT`] over
-/// vsock to the host's. `kubectl` is in the `PATH`.
+/// vsock to the host's, as do k3s's own pods, its DNS server's among them,
+/// from `ohm.local/rancher`. `kubectl` and `helm` are in the `PATH`.
 #[must_use]
 pub fn cloud_config(script: &str, kubernetes: bool) -> String {
     let k3s = if kubernetes { K3S } else { "" };
@@ -71,9 +72,12 @@ printf 'mirrors:
 ohm-guest registry < /dev/null > /var/log/ohm-registry.log 2>&1 &
 ln -s /run/e2e/k3s /usr/local/bin/kubectl
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-k3s server --node-ip 10.0.2.15 --flannel-iface ohm0 --pause-image ohm.local/pause   --disable traefik,servicelb,metrics-server,local-storage,coredns   --disable-helm-controller --disable-network-policy < /dev/null > /var/log/k3s.log 2>&1 &
+k3s server --node-ip 10.0.2.15 --flannel-iface ohm0 --system-default-registry ohm.local \
+  --disable traefik,servicelb,metrics-server,local-storage \
+  --disable-helm-controller --disable-network-policy < /dev/null > /var/log/k3s.log 2>&1 &
 until kubectl get serviceaccount default > /dev/null 2>&1; do sleep 1; done
 until kubectl get node | grep -q ' Ready'; do sleep 1; done
+until kubectl -n kube-system rollout status deployment/coredns > /dev/null 2>&1; do sleep 1; done
 "#;
 
 /// Writes the overlay to `out`: `ohm_guest`, `modules`, and `files` in

@@ -105,6 +105,11 @@ impl Toolchain {
             fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(io(&to))?;
             mark(&k3s)?;
         }
+        let helm = self.helm_dir();
+        if !ohm_cache::is_done(&helm) {
+            let archive = self.download(&self.spec.helm, "helm", report)?;
+            Self::unpack(&archive, "linux-amd64", &helm)?;
+        }
         report("Fetching", "Ubuntu's cloud image");
         run(Command::new("make")
             .args(["-s", "-C"])

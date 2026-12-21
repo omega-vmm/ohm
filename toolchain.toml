@@ -28,10 +28,21 @@ debs = [
 ]
 
 # Kubernetes, as k3s, for a guest on Ubuntu's cloud image; the registry on
-# the host its pods' images come from, and their pause image, by digest.
+# the host its pods' images come from, and the images of k3s's own pods,
+# its pause container and CoreDNS, by digest.
 [k3s]
 version = "v1.37.4+k3s1"
 url = "https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s"
 sha256 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
 registry = "docker.io/library/registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
-pause = "docker.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4"
+images = [
+    "docker.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4",
+    "docker.io/rancher/mirrored-coredns-coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26",
+]
+
+# Helm, which packages a chip's chart on the host and installs it in the
+# guest's Kubernetes.
+[helm]
+version = "v4.3.3"
+url = "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz"
+sha256 = "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"

@@ -28,7 +28,8 @@ that fails leaves the last one in.
   TLPs, so switches, SR-IOV, ATS and peer-to-peer DMA work as they do in a
   server.
 - **Kubernetes in the guest.** A chip with a `Dockerfile` gets a k3s node,
-  and its software runs in pods of an image built on your machine.
+  and its software runs in pods of an image built on your machine,
+  installed by the chip's Helm chart.
 - **Registers written once.** `regs.rdl` becomes the register block, the
   tests' constants and the driver's C headers.
 - **Nothing else to install.** ohm fetches pinned Verilator, Yosys and
@@ -113,30 +114,31 @@ same shell in RTL, and passes the same tests.
 
 ## Your software runs in pods
 
-An accelerator's software ships as a container image, so ohm tests it as
-one. A chip on Ubuntu with a `Dockerfile` boots a guest that is a
-one-node Kubernetes cluster, [k3s](https://k3s.io), with the chip's driver
-bound. ohm builds the image with Docker on your machine and pushes it to
-its own registry there, and the guest pulls it as `ohm.local/NAME`. Pods
-then use the device as they would in a server:
+An accelerator's software ships as container images and a Helm chart, so
+ohm tests it that way. A chip on Ubuntu with a `Dockerfile` boots a guest
+that is a one-node Kubernetes cluster, [k3s](https://k3s.io), with the
+chip's driver bound. ohm builds the image with Docker on your machine and
+pushes it to its own registry there, and the guest pulls it as
+`ohm.local/NAME`. If the chip has a Helm chart in `chart/`, ohm installs
+it as release `NAME` before the check runs:
 
-```toml
-[chip]
-os = "ubuntu"
-e2e = ["mychip-pod"]
+```
+mychip/
+├── Dockerfile      # the image: the chip's userspace, and its device plugin
+├── chart/          # its DaemonSets, Deployments and Services, and helm tests
+├── guest/mychip-e2e
+└── ohm.toml        # [chip] os = "ubuntu", e2e = ["mychip-e2e"]
 ```
 
 ```sh
 #!/bin/sh
-# guest/mychip-pod: the check, in a pod of the chip's image.
-exec kubectl run check --image ohm.local/mychip --restart Never \
-  --attach --rm --overrides '{"spec": {"containers": [{"name": "check",
-    "image": "ohm.local/mychip", "command": ["mychip-check"],
-    "securityContext": {"privileged": true}}]}}'
+# guest/mychip-e2e: the chart's tests, against the release ohm installed.
+exec helm test mychip --logs
 ```
 
 The guest reaches the registry over vsock, so it needs no network and you
-need no root. Its images are kept on a disk in `target/` from run to run,
+need no root. `kubectl` and `helm` are on its `PATH`, and CoreDNS answers
+for Services. Its images are kept on a disk in `target/` from run to run,
 so a rebuild pulls only the layers that changed.
 
 ## Commands

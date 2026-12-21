@@ -205,6 +205,13 @@ impl Chip {
         path.is_file().then_some(path)
     }
 
+    /// Its Helm chart, `chart/`, if it has one: installed in its guest's
+    /// Kubernetes before the check.
+    pub fn chart(&self) -> Option<PathBuf> {
+        let dir = self.dir.join("chart");
+        dir.join("Chart.yaml").is_file().then_some(dir)
+    }
+
     /// The files of its `guest/`, which each guest has in its `PATH`.
     pub fn guest_files(&self) -> Result<Vec<PathBuf>, ChipError> {
         let dir = self.dir.join("guest");

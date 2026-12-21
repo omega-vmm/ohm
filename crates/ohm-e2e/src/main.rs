@@ -72,6 +72,10 @@ enum Test {
         /// The disk k3s keeps its images on, from run to run.
         #[arg(long, value_name = "DISK", requires = "registry")]
         images: Option<PathBuf>,
+        /// A Helm chart, NAME.tgz, installed as release NAME before the
+        /// check.
+        #[arg(long, value_name = "CHART", requires = "registry")]
+        chart: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         server: Vec<String>,
     },
@@ -104,10 +108,23 @@ fn main() -> ExitCode {
             echo,
             registry,
             images,
+            chart,
             server,
         } => (if echo { serve_echo() } else { Ok(()) }).and_then(|()| {
             let kubernetes = registry.as_deref().zip(images.as_deref());
-            chip(&iommu, &check, &links, &ubuntu, kubernetes, &server)
+            let kubernetes = kubernetes.map(|(registry, images)| Kubernetes {
+                registry,
+                images,
+                chart: chart.as_deref(),
+            });
+            chip(
+                &iommu,
+                &check,
+                &links,
+                &ubuntu,
+                kubernetes.as_ref(),
+                &server,
+            )
         }),
         Test::Fabric => fabric(),
         Test::P2p => p2p(),
@@ -196,12 +213,22 @@ fn serve_echo() -> Result<()> {
     Ok(())
 }
 
+/// Kubernetes in link 0's guest on Ubuntu.
+struct Kubernetes<'a> {
+    /// The registry on the host, `HOST:PORT`.
+    registry: &'a str,
+    /// The disk k3s keeps its images on.
+    images: &'a Path,
+    /// The chart installed before the check.
+    chart: Option<&'a Path>,
+}
+
 fn chip(
     iommu: &str,
     check: &str,
     links: &[(String, String)],
     ubuntu: &[String],
-    kubernetes: Option<(&str, &Path)>,
+    kubernetes: Option<&Kubernetes<'_>>,
     server: &[String],
 ) -> Result<u8> {
     let program = Path::new(&server[0]);
@@ -228,11 +255,24 @@ fn chip(
         ];
         if ubuntu.iter().any(|u| u == name) {
             let kubernetes = kubernetes.filter(|_| name == "host");
-            let script = format!("{check}\necho \"e2e: exit $?\"");
+            let mut files = guest_files(kubernetes.is_some())?;
+            let mut install = String::new();
+            if let Some(chart) = kubernetes.and_then(|k| k.chart) {
+                let release = chart.file_stem().context("a chart's name")?;
+                let release = release.to_string_lossy();
+                install = format!(
+                    "helm install {release} /run/e2e/{release}.tgz --wait > /dev/null &&\n"
+                );
+                files.push(chart.to_path_buf());
+            }
+            let script = format!("{install}{check}\necho \"e2e: exit $?\"");
             let config = ohm_toolchain::cloud_config(&script, kubernetes.is_some());
-            let mut vmm = run.ubuntu(name, &config, &guest_files(kubernetes.is_some())?)?;
+            let mut vmm = run.ubuntu(name, &config, &files)?;
             vmm.args(args);
-            if let Some((registry, images)) = kubernetes {
+            if let Some(Kubernetes {
+                registry, images, ..
+            }) = kubernetes
+            {
                 let vsock = run.socket("vsock")?;
                 join_registry(&vsock, registry)?;
                 vmm.arg("--vsock").arg(format!("cid=3,socket={vsock}"));
@@ -280,6 +320,7 @@ fn guest_files(kubernetes: bool) -> Result<Vec<PathBuf>> {
     ];
     if kubernetes {
         seed.push(toolchain()?.k3s());
+        seed.push(toolchain()?.helm());
     }
     for deb in fs::read_dir(toolchain()?.debs())? {
         seed.push(deb?.path());

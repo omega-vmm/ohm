@@ -68,7 +68,8 @@ pub enum Component {
     Rdl,
     /// omega-vmm and its guest image, built from source.
     Vm,
-    /// Ubuntu's cloud image, and the packages and k3s a guest on it adds.
+    /// Ubuntu's cloud image, and the packages, k3s and Helm a guest on it
+    /// adds.
     Ubuntu,
 }
 
@@ -149,8 +150,8 @@ pub struct K3s {
     pub pin: Pin,
     /// The image of the registry on the host, by digest.
     pub registry: String,
-    /// The image of a pod's pause container, by digest.
-    pub pause: String,
+    /// The images of k3s's own pods, by digest, as Docker Hub has them.
+    pub images: Vec<String>,
 }
 
 /// `toolchain.toml`.
@@ -161,6 +162,7 @@ pub struct Spec {
     pub uv: Pin,
     pub ubuntu: Ubuntu,
     pub k3s: K3s,
+    pub helm: Pin,
 }
 
 /// A kit's tools, in a cache.
@@ -217,6 +219,7 @@ impl Toolchain {
             Component::Ubuntu => {
                 return ohm_cache::is_done(&self.debs())
                     && ohm_cache::is_done(&self.k3s_dir())
+                    && ohm_cache::is_done(&self.helm_dir())
                     && self.cloudimg().is_ok_and(|d| ohm_cache::is_done(&d));
             }
         };
@@ -268,6 +271,16 @@ impl Toolchain {
     fn k3s_dir(&self) -> PathBuf {
         let pin = &self.spec.k3s.pin;
         (self.tools()).join(format!("k3s-{}-{}", pin.version, short(&pin.sha256)))
+    }
+
+    /// Helm, for the host and a guest on Ubuntu's cloud image.
+    pub fn helm(&self) -> PathBuf {
+        self.helm_dir().join("helm")
+    }
+
+    fn helm_dir(&self) -> PathBuf {
+        let pin = &self.spec.helm;
+        (self.tools()).join(format!("helm-{}-{}", pin.version, short(&pin.sha256)))
     }
 
     /// Ubuntu's cloud image, which omega-vmm's checkout fetches.
