@@ -203,7 +203,10 @@ impl Toolchain {
             Component::Rdl => self.rdl(),
             Component::Vm if std::env::var_os("OMEGA_VMM").is_some() => return false,
             Component::Vm => self.omega_vmm().unwrap_or_default(),
-            Component::Ubuntu => self.debs(),
+            Component::Ubuntu => {
+                return ohm_cache::is_done(&self.debs())
+                    && self.cloudimg().is_ok_and(|d| ohm_cache::is_done(&d));
+            }
         };
         ohm_cache::is_done(&dir)
     }
@@ -243,6 +246,11 @@ impl Toolchain {
             .map(|d| d.sha256.as_bytes())
             .collect();
         self.tools().join(format!("debs-{}", short(&sha256(sums))))
+    }
+
+    /// Ubuntu's cloud image, which omega-vmm's checkout fetches.
+    pub fn cloudimg(&self) -> Result<PathBuf, ToolchainError> {
+        Ok(self.omega_vmm()?.join("build/cloudimg"))
     }
 
     /// The omega-vmm checkout chips boot under: `$OMEGA_VMM`, or the

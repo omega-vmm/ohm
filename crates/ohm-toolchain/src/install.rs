@@ -100,6 +100,7 @@ impl Toolchain {
             .args(["-s", "-C"])
             .arg(self.omega_vmm()?)
             .arg("fetch-ubuntu"))?;
+        mark(&self.cloudimg()?)?;
         mark(&dir)
     }
 
