@@ -5,13 +5,13 @@
 pub(crate) use nvme_spec::{admin::*, io::*, status::*, virt::*};
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
+use ohm_sim::rc::RootComplex;
+use ohm_sim::testing;
 use pci_host::{
     BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_msix, enable_vfs,
     set_msix_entry,
 };
 use pci_spec as spec;
-use pcie_sim::rc::RootComplex;
-use pcie_sim::testing;
 
 pub(crate) const BLOCK: usize = 512;
 pub(crate) const NQ: u16 = DB_COUNT as u16;

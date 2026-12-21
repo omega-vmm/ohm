@@ -1,0 +1,15 @@
+[package]
+name = "ohm-verilator-tests"
+description = "Modules that test ohm-verilator's models"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ohm-verilator.workspace = true
+
+[build-dependencies]
+ohm-verilator.workspace = true
+
+[lints]
+workspace = true

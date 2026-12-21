@@ -1,6 +1,6 @@
 // An AXI bridge for the PCIe hard IP's user interface (pcie_axis_pkg), as
 // AMD's AXI Bridge for PCI Express puts one on its integrated block, and
-// as pcie_sim::bridge::AxiBridge in Rust:
+// as ohm_sim::bridge::AxiBridge in Rust:
 //
 // - BAR0 of each function goes on m_axil_*, an AXI4-Lite master at
 //   {function, offset}, a DW an access, and BAR2 on m_axi_*, an AXI4

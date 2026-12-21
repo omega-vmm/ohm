@@ -1,76 +1,122 @@
 # ohm
 
-ohm builds PCI Express devices. You write a device in SystemVerilog or Rust,
-test it against a simulated root complex, and run it in a Linux guest under
+ohm builds PCI Express devices. You write a chip in SystemVerilog or Rust,
+test it against a simulated root complex, and boot it in a Linux guest under
 [omega-vmm](https://github.com/omega-vmm/omega-vmm), where Linux drives it
-with its own drivers. While the guest runs, `ohm dev` rebuilds the device on
-every save and hot-swaps it in, as if you had pulled the card and put in a
-new one.
+with its own drivers. `ohm dev` rebuilds the chip on every save and swaps it
+into the running guest, as if you had pulled the card and put in a new one.
 
 ```sh
-cargo install --git https://github.com/omega-vmm/ohm ohm-cli
+cargo install --git https://github.com/omega-vmm/ohm ohm
 
-ohm new mynic && cd mynic
-ohm test     # tests on a simulated root complex; no VM
-ohm dev      # a Linux guest with the device; every save swaps in a new build
+ohm new mychip && cd mychip
+ohm test     # on a simulated root complex; no VM
+ohm dev      # in a Linux guest; every save swaps in a new build
 ```
 
-The first time it needs them, ohm installs pinned versions of Verilator,
-Yosys and PeakRDL into `~/.cache/ohm`. You need Linux on x86-64, Rust and a
-C++ compiler; booting a guest also needs `/dev/kvm`.
+ohm needs Linux on x86-64, Rust and a C++ compiler. Booting a guest also
+needs `/dev/kvm`. The first time they are needed, ohm installs pinned
+versions of Verilator, Yosys and PeakRDL into `~/.cache/ohm`.
 
-## A device
+## A chip
 
-A device is a directory:
+`ohm new mychip` makes a chip with three registers, where `SUM` reads as
+`OP_A` plus `OP_B`:
 
-| | |
-| --- | --- |
-| `ohm.toml` | Its name, its dependencies, and `[chip]`: what it presents on PCI Express, such as IDs, BARs, MSI-X, SR-IOV and ATS |
-| `regs.rdl` | Its registers, in SystemRDL. ohm generates the register block, Rust constants for tests, and C headers for a driver |
-| `rtl/` | Its logic, in SystemVerilog. The top module is named after the chip |
-| `src/lib.rs` | Or its logic in Rust, instead of `rtl/` |
-| `tests/` | Its tests, in Rust |
-| `driver/` | Its Linux driver, if no standard class driver fits: a `Kbuild` and C sources |
+```
+mychip/
+├── ohm.toml       what it is on PCI Express
+├── regs.rdl       its registers
+├── rtl/mychip.sv  its logic
+└── tests/sum.rs   its tests
+```
 
-Everything ohm generates goes in the device's `target/`.
+`ohm.toml` gives its IDs and BARs, and can add MSI-X, SR-IOV and ATS:
 
 ```toml
 [package]
-name = "mynic"
+name = "mychip"
 version = "0.1.0"
 
-[dependencies]
-virtio_pci = "0.1"
-
-[chip]
-e2e = "e2e-guest virtio-net"
-
 [chip.pcie]
-vendor-id = 0x1af4
-device-id = 0x1041
-class-code = 0x020000
-bar0 = 0x4000
-msix = { vectors = 3, table-offset = 0x2000 }
+vendor-id = 0x1234
+device-id = 0x0001
+class-code = 0xff0000
+bar0 = 0x1000
 ```
+
+`regs.rdl` describes the registers in SystemRDL. ohm generates the register
+block for the RTL, constants for the tests, and C headers for a driver:
+
+```
+reg { field { sw = rw; hw = r; } value[31:0] = 0; } OP_A @ 0x00;
+reg { field { sw = rw; hw = r; } value[31:0] = 0; } OP_B @ 0x04;
+reg { field { sw = r; hw = w; } value[31:0]; } SUM @ 0x08;
+```
+
+The top module is named after the chip. The tests are Rust, and run the
+chip from reset:
+
+```rust
+#[test]
+fn sums() {
+    let mut rc = ohm_sim::testing::endpoint::<Top>();
+    rc.mem_write(BAR0 + OP_A, 0xf, 40);
+    rc.mem_write(BAR0 + OP_B, 0xf, 2);
+    assert_eq!(rc.mem_read(BAR0 + SUM, 0xf), 42);
+}
+```
+
+`ohm new mychip --template rust` writes the logic in `src/lib.rs` instead of
+`rtl/`. A chip with no standard class driver keeps its own in `driver/`, as
+a `Kbuild` and C sources.
+
+ohm writes what it generates into the chip's `target/`, except the driver's
+headers, which go in `driver/gen/`.
+
+## What the logic sees
+
+```
+Linux driver ── root port ── PCIe link ── hard IP   a model of AMD PG213's user interface
+                                          shell     bridges the hard IP to AXI
+                                          core      your logic
+```
+
+The core sees only AXI, in the port groups of
+[`pcie_core.svh`](ip/axi/rtl/pcie_core.svh). It declares the groups it
+uses, and the shell ties off the rest:
+
+| Group | Ports | |
+| --- | --- | --- |
+| `PCIE_BAR0` | `s_axil_*` | BAR0, AXI4-Lite |
+| `PCIE_BAR2` | `s_axi_*` | BAR2, 512-bit AXI4 |
+| `PCIE_DMA` | `m_axi_*` | DMA, 512-bit AXI4 with IDs |
+| `PCIE_MSIX` | `irq_*` | MSI-X |
+
+These are the same interfaces an AWS F2 custom logic has: OCL, PCIS, PCIM
+and `apppf_irq`. The shell is written in Rust by default.
+[`pcie_axi_bridge`](ip/pcie_axi_bridge) is the same shell in RTL: it passes
+the same tests and synthesizes. A chip with its own datapath can write its
+own shell on the hard IP's streams.
 
 ## Commands
 
-| Command | What it does |
+| | |
 | --- | --- |
-| `ohm new <path>` | Create a device from a template: `blank`, `rust`, or one of the examples |
+| `ohm new <path>` | Create a chip from a template: `blank`, `rust`, or any of the examples |
 | `ohm check` | Lint the RTL with Verilator and the Rust with Clippy |
-| `ohm test` | Run the device's tests, plus the conformance tests every device must pass |
-| `ohm build` | Build the device's server, and its driver |
-| `ohm dev` | Boot a guest with the device and hot-swap each new build. Ctrl-A `r` rebuilds now, `t` runs the tests, `q` quits |
-| `ohm e2e` | Boot a guest and run the device's end-to-end check through its driver |
+| `ohm test` | Run the chip's tests, and the conformance tests every chip passes |
+| `ohm build` | Build the chip's server, and its driver |
+| `ohm dev` | Boot a guest with the chip and swap in each new build. Ctrl-A `r` rebuilds, `t` tests, `q` quits |
+| `ohm e2e` | Boot a guest and run the chip's end-to-end check through its driver |
 | `ohm synth` | Synthesize to generic gates; fail on latches; report cells, flip-flops and logic depth |
 | `ohm docs` | Write HTML documentation of the registers |
-| `ohm dist` | Build a static release binary of the device's server, in Docker |
+| `ohm dist` | Build a static release binary of the chip's server, in Docker |
 | `ohm add`, `remove`, `tree`, `update` | Manage dependencies |
 | `ohm toolchain install`, `list`, `which` | Manage the tools ohm uses |
 
-Commands act on the device in the current directory. `-C <dir>` picks
-another one.
+Each command acts on the chip in the current directory, or in the one that
+`-C <dir>` names.
 
 ## Dependencies
 
@@ -78,40 +124,15 @@ another one.
 ohm add spram                                   # from the standard IP
 ohm add common_cells --git https://github.com/pulp-platform/common_cells
 ohm add mylib --path ../mylib
-ohm tree
 ```
 
-The standard IP lives in [`ip/`](ip): AXI blocks and the core's ports,
-virtio's PCI transport, and RAMs. A version alone, such as `spram = "0.1"`,
-refers to it. A git dependency resolves to the newest tag its version
-allows, and `ohm.lock` records the commit until you run `ohm update`. A
-dependency can also be a Bender package (`Bender.yml`) or a FuseSoC core
-(`*.core`); ohm reads its file list and dependencies. No package lists its
-own files: ohm compiles each SystemVerilog `package` before the files that
-use it.
-
-## How a device is built
-
-```
-guest driver ── root port ── PCIe link ── hard IP   a model of AMD PG213's user interface
-                                          shell     bridges the hard IP to AXI
-                                          core      your logic: RTL, or a Rust Device
-```
-
-The core sees only AXI, as an AWS F2 custom logic does:
-
-| Port | AXI | AWS F2 |
-| --- | --- | --- |
-| `s_axil_*` | BAR0, AXI4-Lite | OCL |
-| `s_axi_*` | BAR2, 512-bit AXI4 | PCIS |
-| `m_axi_*` | DMA, 512-bit AXI4 with IDs | PCIM |
-| `irq_*` | MSI-X | `apppf_irq` |
-
-A core declares the groups of [`pcie_core.svh`](ip/axi/rtl/pcie_core.svh)
-it uses, and the shell ties off the rest. By default the shell is written
-in Rust. [`pcie_axi_bridge`](ip/pcie_axi_bridge) is the same shell in RTL:
-it passes the same tests and synthesizes. A device with its own datapath can
-write its own shell on the hard IP's streams.
+A version alone, such as `spram = "0.1"`, names a package of the standard
+IP in [`ip/`](ip): AXI blocks, virtio's PCI transport and RAMs. A git
+dependency resolves to the newest tag its version allows, and `ohm.lock`
+keeps that commit until `ohm update`. A dependency can also be a Bender
+package (`Bender.yml`) or a FuseSoC core (`*.core`). Packages don't list
+their files: ohm compiles each SystemVerilog `package` before the files
+that use it.
 
 ## Examples
 
@@ -121,25 +142,26 @@ write its own shell on the hard IP's streams.
 | [`virtio_net0`](examples/virtio_net0) | virtio-net on a host tap |
 | [`virtio_blk0`](examples/virtio_blk0) | virtio-blk on on-chip RAM |
 | [`accel0`](examples/accel0) | SR-IOV accelerator with an out-of-tree driver |
-| [`dpu0`](examples/dpu0) | A DPU. It gives the host virtio-net functions, and on a second link gives its own OS an eSwitch manager, whose driver offloads tc flower rules, and with them Open vSwitch's flows |
+| [`dpu0`](examples/dpu0) | A DPU: virtio-net functions for the host, and on a second link an eSwitch manager whose driver offloads tc flower rules, and with them Open vSwitch's flows |
 
 `ohm new mydev --template nvme0` starts from any of them.
 
-## Working on ohm
+## Repository
 
-```sh
-make test    # every unit, simulator and conformance test, and every example's; no VM
-make lint    # rustfmt, Clippy, and `ohm check` on every example
-make e2e     # SR-IOV, hot-plug, AER and P2P of devices behind switches
-make check   # all of the above, plus synthesis and a guest for every example
-```
+| | |
+| --- | --- |
+| [`crates/ohm`](crates/ohm) | The `ohm` command, and the templates `ohm new` uses |
+| [`crates/ohm-package`](crates/ohm-package) | Packages of RTL: manifests, dependencies, compile order |
+| [`crates/ohm-toolchain`](crates/ohm-toolchain) | The pinned tools of [`toolchain.toml`](toolchain.toml), in ohm's cache |
+| [`crates/ohm-build`](crates/ohm-build) | A chip's directory to a model: registers, port wiring, its Rust crate |
+| [`crates/ohm-verilator`](crates/ohm-verilator) | SystemVerilog to a model that Rust clocks |
+| [`crates/ohm-sim`](crates/ohm-sim) | The simulated root complex, hard IP and AXI shell |
+| [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm, over vfio-user or a PCIe link |
+| [`crates/ohm-e2e`](crates/ohm-e2e), [`ohm-guest`](crates/ohm-guest) | Guests with chips behind switches, and the guest's side of each check |
+| [`ip`](ip) | The standard IP |
+| [`examples`](examples) | The example chips |
 
-`cargo ohm` runs the `ohm` of this checkout. omega-vmm is built at the
-commit that `Cargo.lock` pins. To work on both at once, set
-`OMEGA_VMM=../omega-vmm` and patch its crates in with
-`[patch."https://github.com/omega-vmm/omega-vmm"]`. Guests need the packages
-in [`apt-requirements.txt`](apt-requirements.txt) to build drivers and
-images. See [CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) covers working on ohm itself.
 
 ## License
 

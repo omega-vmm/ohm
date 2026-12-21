@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["cli", "package", "toolchain", "sim/*", "ip/pcie_axi_bridge", "servers/*", "e2e/*"]
+members = ["crates/*", "ip/pcie_axi_bridge"]
 
 [workspace.package]
 edition = "2024"
@@ -10,8 +10,6 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 cc = "1.14.0"
-chip-build = { path = "sim/chip-build" }
-chip-server = { path = "servers/chip-server" }
 clap = { version = "4.6.10", features = ["derive"] }
 e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
@@ -21,23 +19,25 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] 
 libc = "0.2.191"
 log = "0.4.35"
 nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
-ohm-package = { path = "package" }
-ohm-toolchain = { path = "toolchain" }
+ohm-build = { path = "crates/ohm-build" }
+ohm-package = { path = "crates/ohm-package" }
+ohm-server = { path = "crates/ohm-server" }
+ohm-sim = { path = "crates/ohm-sim" }
+ohm-toolchain = { path = "crates/ohm-toolchain" }
+ohm-verilator = { path = "crates/ohm-verilator" }
 pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
 pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
-pcie-sim = { path = "sim/pcie-sim" }
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-tar = "0.4.47"
 tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
+tar = "0.4.47"
 thiserror = "2.0.21"
 toml = "1.2.3"
 toml_edit = "0.25.22"
-verilate = { path = "sim/verilate" }
 ureq = "3.6.0"
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"
@@ -133,7 +133,7 @@ wildcard_enum_match_arm = "warn"
 
 # The simulator runs millions of cycles a test: optimize it even in tests,
 # as ohm does each chip.
-[profile.dev.package.pcie-sim]
+[profile.dev.package.ohm-sim]
 opt-level = 2
 [profile.dev.package.pcie-axi-bridge]
 opt-level = 2

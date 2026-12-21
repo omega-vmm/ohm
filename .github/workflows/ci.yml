@@ -39,7 +39,7 @@ jobs:
             target/dist/target
             target/dist/cache/tools
             target/dist/cache/python
-          key: dist-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'toolchain.toml', 'toolchain/rdl/uv.lock', 'tools/dist/Dockerfile') }}
+          key: dist-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'toolchain.toml', 'crates/ohm-build/rdl/uv.lock', 'crates/ohm/Dockerfile') }}
       - run: make dist-e2e
       - uses: actions/upload-artifact@v4
         if: failure()

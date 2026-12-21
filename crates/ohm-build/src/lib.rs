@@ -1,0 +1,467 @@
+//! Builds a chip from its directory: an ohm package, whose `ohm.toml` has a
+//! `[chip]` table, `regs.rdl` and the RTL in `rtl/`, its top module named
+//! after the chip.
+//!
+//! The build script of a chip's crate calls `build`, which generates its
+//! register block and packages, Verilates it, and writes `chip.rs` for its
+//! `lib.rs` to include: its `regs`, its `IDENTITY`, those of each other
+//! link in a module named after it, the core's model, and `Top`, the chip
+//! on the AXI bridge in Rust. The standard IP and the simulator come from
+//! the kit this crate is part of, and the tools from its toolchain, so a
+//! chip may live anywhere.
+//!
+//! A chip written in Rust has `src/lib.rs` and no `rtl/`: its device is the
+//! type its `lib.rs` names after the chip in `CamelCase`, which implements
+//! `ohm_sim::bridge::Device`, and `Top` is it on the bridge. Nothing of it
+//! is Verilated.
+
+mod core;
+mod manifest;
+mod rdl;
+mod rust;
+mod sv;
+
+pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
+pub use ohm_package::{Design, Fetch, LOCK, Lock};
+pub use ohm_verilator::{Sources, Tool, Toolchain};
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Debug)]
+pub struct ChipError(String);
+
+impl ChipError {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+impl fmt::Display for ChipError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ChipError {}
+
+impl From<ohm_package::PackageError> for ChipError {
+    fn from(e: ohm_package::PackageError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<ohm_toolchain::ToolchainError> for ChipError {
+    fn from(e: ohm_toolchain::ToolchainError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+impl From<ohm_verilator::BuildError> for ChipError {
+    fn from(e: ohm_verilator::BuildError) -> Self {
+        Self(e.to_string())
+    }
+}
+
+/// What a chip builds with: the standard IP of `ip/`, the simulator and
+/// its crates, and the toolchain the kit pins.
+#[derive(Clone, Debug)]
+pub struct Kit {
+    pub root: PathBuf,
+    pub toolchain: Toolchain,
+}
+
+impl Kit {
+    /// The kit at `root`.
+    pub fn open(root: &Path) -> Result<Self, ChipError> {
+        let root = root.canonicalize().map_err(|e| io(root, &e))?;
+        let toolchain = Toolchain::load(&root)?;
+        Ok(Self { root, toolchain })
+    }
+
+    /// The kit this crate is part of, as a chip's build script uses it.
+    pub fn here() -> Result<Self, ChipError> {
+        Self::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    }
+
+    /// A tool of its toolchain.
+    pub fn tool(&self, tool: Tool) -> Result<PathBuf, ChipError> {
+        Ok(self.toolchain.find(tool)?)
+    }
+
+    /// The standard IP package `name`, if the kit has it.
+    pub fn ip(&self, name: &str) -> Option<PathBuf> {
+        let dir = self.root.join("ip").join(name);
+        dir.join(ohm_package::MANIFEST).is_file().then_some(dir)
+    }
+
+    /// `tool` on `SystemRDL`, with `args`, then `-I` and each IP block's
+    /// directory, where `include`s are found.
+    pub fn rdl<I, S>(&self, tool: Tool, args: I) -> Result<Command, ChipError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(self.tool(tool)?);
+        command.args(args);
+        for dir in self.ip_dirs()? {
+            command.arg("-I").arg(dir);
+        }
+        Ok(command)
+    }
+
+    /// The directory of each IP block, where its RDL is.
+    fn ip_dirs(&self) -> Result<Vec<PathBuf>, ChipError> {
+        let ip = self.root.join("ip");
+        let mut dirs: Vec<_> = (std::fs::read_dir(&ip).map_err(|e| io(&ip, &e))?)
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        Ok(dirs)
+    }
+}
+
+/// A chip's directory.
+#[derive(Clone, Debug)]
+pub struct Chip {
+    /// Its package's name, which its top module and registers share.
+    pub name: String,
+    pub version: ohm_package::Version,
+    pub dir: PathBuf,
+    /// Its `[chip]`.
+    pub manifest: Manifest,
+}
+
+impl Chip {
+    /// The chip in `dir`.
+    pub fn open(dir: &Path) -> Result<Self, ChipError> {
+        let package = ohm_package::Package::open(dir)?;
+        let path = package.manifest();
+        let table = (package.tables.get("chip").cloned())
+            .ok_or_else(|| ChipError::new(format!("{}: no [chip]", path.display())))?;
+        let manifest = (table.try_into())
+            .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
+        Ok(Self {
+            name: package.name,
+            version: package.version,
+            dir: package.dir,
+            manifest,
+        })
+    }
+
+    /// Whether it is written in Rust: it has `src/lib.rs`, and no `rtl/`.
+    pub fn rust(&self) -> bool {
+        self.dir.join("src/lib.rs").is_file() && !self.dir.join("rtl").exists()
+    }
+
+    /// Its Linux driver, if it has one: `driver/`, where its Makefile builds
+    /// a kernel module, and the module's name, its Kbuild's `obj-m`.
+    pub fn driver(&self) -> Result<Option<(PathBuf, String)>, ChipError> {
+        let dir = self.dir.join("driver");
+        let kbuild = dir.join("Kbuild");
+        if !kbuild.is_file() {
+            return Ok(None);
+        }
+        let name = read(&kbuild)?
+            .lines()
+            .find_map(|line| {
+                let objects = line.strip_prefix("obj-m")?.trim_start();
+                let objects = objects
+                    .strip_prefix(":=")
+                    .or_else(|| objects.strip_prefix("+="))?;
+                objects.trim().strip_suffix(".o").map(str::to_owned)
+            })
+            .ok_or_else(|| ChipError::new(format!("{}: no obj-m, the module", kbuild.display())))?;
+        Ok(Some((dir, name)))
+    }
+
+    /// The name of its device's type, if it is written in Rust.
+    pub fn device_type(&self) -> String {
+        camel_case(&self.name)
+    }
+
+    /// Its manifest, `ohm.toml`.
+    pub fn manifest_path(&self) -> PathBuf {
+        self.dir.join(ohm_package::MANIFEST)
+    }
+
+    /// Generates the register block of each link and the chip's package in
+    /// `out`, and checks `[chip]` against the registers. Files that would
+    /// not change are left alone.
+    pub fn generate(&self, kit: &Kit, out: &Path) -> Result<Generated, ChipError> {
+        let manifest = self.manifest_path();
+        let library = out.join("gen");
+        let scratch = out.join("peakrdl");
+        let regs = self.regblock(kit, "regs", &self.manifest.pcie, &scratch, &library)?;
+        let groups = core::groups(&read(&kit.root.join(SVH))?);
+        let mut links = Vec::new();
+        for (name, link) in &self.manifest.link {
+            core::check_link_name(name, &groups)
+                .map_err(|e| ChipError::new(format!("{}: {e}", manifest.display())))?;
+            let regs = self.regblock(kit, name, &link.pcie, &scratch, &library)?;
+            links.push((name.clone(), regs));
+        }
+
+        let package = library.join(format!("{}_pcie_pkg.sv", self.name));
+        write(&package, &sv::package(self, &regs, &links))?;
+        let mut files = vec![package];
+        for addrmap in std::iter::once(&regs).chain(links.iter().map(|(_, r)| r)) {
+            let name = &addrmap.name;
+            files.push(library.join(format!("{name}_pkg.sv")));
+            files.push(library.join(format!("{name}.sv")));
+        }
+        Ok(Generated { files, regs, links })
+    }
+
+    /// The chip's packages: its own, the kit's `axi`, whose ports it has,
+    /// and those it depends on: the kit's standard IP by version, git's at
+    /// the commits of its `ohm.lock` where they still match.
+    pub fn packages(&self, kit: &Kit, fetch: Fetch) -> Result<Design, ChipError> {
+        let lock = Lock::read(&self.lock_path())?;
+        let mut design = (Design::new().fetch(fetch).locked(lock)).library(kit.root.join("ip"));
+        design.package(&kit.root.join("ip/axi"))?;
+        design.package(&self.dir)?;
+        Ok(design)
+    }
+
+    /// The chip's design: its packages, from the cache, and what
+    /// `generate` made.
+    pub fn design(&self, kit: &Kit, generated: &Generated) -> Result<Design, ChipError> {
+        let mut design = self.packages(kit, Fetch::offline())?;
+        design.files(generated.files.iter().cloned());
+        Ok(design)
+    }
+
+    /// Its `target/`: what is generated from it, its crate, and its logs.
+    pub fn out(&self) -> PathBuf {
+        self.dir.join("target")
+    }
+
+    /// Its lock file, `ohm.lock`.
+    pub fn lock_path(&self) -> PathBuf {
+        self.dir.join(LOCK)
+    }
+
+    /// The register file of a link, `<file>.rdl`: the addrmap
+    /// `<chip>_regs` of link 0's `regs.rdl`, `<chip>_<file>_regs` of
+    /// another's. Generates its block in `library`, and checks that `pcie`
+    /// has room for it.
+    fn regblock(
+        &self,
+        kit: &Kit,
+        file: &str,
+        pcie: &Pcie,
+        scratch: &Path,
+        library: &Path,
+    ) -> Result<rdl::Regs, ChipError> {
+        let rdl = self.dir.join(format!("{file}.rdl"));
+        let addrmap = self.addrmap(file);
+        let blocks = [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")];
+        // PeakRDL runs only when what it is made from has changed.
+        let (json, stamp) = (
+            scratch.join(format!("{addrmap}.json")),
+            scratch.join(format!("{addrmap}.stamp")),
+        );
+        let made = rdl::stamp(kit, &rdl)?;
+        let fresh = read(&stamp).is_ok_and(|s| s == made)
+            && blocks.iter().all(|f| library.join(f).is_file());
+        let elaborated = if fresh {
+            read(&json)?
+        } else {
+            rdl::elaborate(kit, &rdl)?
+        };
+        let regs = rdl::parse(&elaborated)?;
+        if regs.name != addrmap {
+            return Err(ChipError::new(format!(
+                "{}: the addrmap is {}; name it {addrmap}",
+                rdl.display(),
+                regs.name
+            )));
+        }
+        (pcie.check(regs.size))
+            .map_err(|e| ChipError::new(format!("{}: {e}", self.manifest_path().display())))?;
+        if !fresh {
+            let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
+            let args = args
+                .into_iter()
+                .chain([scratch.as_os_str(), rdl.as_os_str()]);
+            output(&mut kit.rdl(Tool::Peakrdl, args)?)?;
+            for file in &blocks {
+                write(&library.join(file), &read(&scratch.join(file))?)?;
+            }
+            write(&json, &elaborated)?;
+            write(&stamp, &made)?;
+        }
+        Ok(regs)
+    }
+
+    /// The addrmap of register file `<file>.rdl`.
+    pub fn addrmap(&self, file: &str) -> String {
+        if file == "regs" {
+            format!("{}_regs", self.name)
+        } else {
+            format!("{}_{file}_regs", self.name)
+        }
+    }
+}
+
+/// The design of the package in `dir`, its dependencies resolved as
+/// `fetch` allows: a chip's, with the kit's `axi`, or another package's.
+pub fn design(kit: &Kit, dir: &Path, fetch: Fetch) -> Result<Design, ChipError> {
+    let package = ohm_package::Package::open(dir)?;
+    if package.tables.contains_key("chip") {
+        return Chip::open(dir)?.packages(kit, fetch);
+    }
+    let lock = Lock::read(&dir.join(LOCK))?;
+    let mut design = (Design::new().fetch(fetch).locked(lock)).library(kit.root.join("ip"));
+    design.package(dir)?;
+    Ok(design)
+}
+
+/// Checks that `name` may name a chip: lower case letters, digits and _,
+/// as its top module's name and Cargo package's may both be.
+pub fn check_name(name: &str) -> Result<(), ChipError> {
+    let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+        && (name.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(ChipError::new(format!(
+            "{name}: a chip's name is lower case letters, digits and _"
+        )))
+    }
+}
+
+/// `name` in `CamelCase`: `virtio_net0` is `VirtioNet0`.
+pub fn camel_case(name: &str) -> String {
+    (name.split('_'))
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or_else(String::new, |f| {
+                f.to_ascii_uppercase().to_string() + c.as_str()
+            })
+        })
+        .collect()
+}
+
+/// What `Chip::generate` made.
+#[derive(Debug)]
+pub struct Generated {
+    /// The chip's package and register blocks.
+    pub files: Vec<PathBuf>,
+    regs: rdl::Regs,
+    /// The registers of each link but link 0, by name.
+    links: Vec<(String, rdl::Regs)>,
+}
+
+/// The groups of ports a core declares.
+const SVH: &str = "ip/axi/rtl/pcie_core.svh";
+
+/// Builds the chip in `dir` from its crate's build script; a build that
+/// fails exits.
+#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
+pub fn build(dir: &str) {
+    if let Err(e) = try_build(Path::new(dir)) {
+        eprintln!("\n\nerror: {e}\n\n");
+        std::process::exit(1);
+    }
+}
+
+fn try_build(dir: &Path) -> Result<(), ChipError> {
+    let env =
+        |var| std::env::var(var).map_err(|_| ChipError::new(format!("{var}: not a build script")));
+    let out = PathBuf::from(env("OUT_DIR")?);
+    let chip = Chip::open(dir)?;
+    let crate_name = env("CARGO_PKG_NAME")?;
+    if crate_name != chip.name {
+        return Err(ChipError::new(format!(
+            "{}: the chip is {}, its crate {crate_name}",
+            chip.manifest_path().display(),
+            chip.name
+        )));
+    }
+    // Not the lock when it is not there, as Cargo would then run this every
+    // build: it appears with a git dependency, which changes `ohm.toml`.
+    let rdls = (chip.manifest.link.keys()).map(|l| chip.dir.join(format!("{l}.rdl")));
+    let lock = Some(chip.lock_path()).filter(|p| p.is_file());
+    for path in [chip.manifest_path(), chip.dir.join("regs.rdl")]
+        .into_iter()
+        .chain(rdls)
+        .chain(lock)
+    {
+        println!("cargo::rerun-if-changed={}", path.display());
+    }
+    println!("cargo::rerun-if-env-changed=OHM_CACHE");
+    let kit = Kit::here()?;
+    // What is generated and Verilated goes in the chip's `target/`, where
+    // the builds of every profile share it, one at a time.
+    let work = chip.out();
+    std::fs::create_dir_all(&work).map_err(|e| io(&work, &e))?;
+    let lock = work.join(".lock");
+    let held = std::fs::File::create(&lock).map_err(|e| io(&lock, &e))?;
+    held.lock().map_err(|e| io(&lock, &e))?;
+    let generated = chip.generate(&kit, &work)?;
+    if chip.rust() {
+        let code = rust::device(&chip, &generated.regs, &generated.links);
+        return write_formatted(&out.join("chip.rs"), &code);
+    }
+    let sources = chip.design(&kit, &generated)?.sources()?;
+    let model = ohm_verilator::Verilate::new()
+        .root(&kit.root)
+        .dir(work.join("verilated"))
+        .model(&chip.name, &sources)?;
+    ohm_verilator::link()?;
+    let svh = read(&kit.root.join(SVH))?;
+    let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
+        .map_err(|e| ChipError::new(format!("{}/rtl/{}.sv:\n{e}", dir.display(), chip.name)))?;
+    write_formatted(&out.join("chip.rs"), &code)
+}
+
+/// Writes `code` to `path`, and formats it there if rustfmt can.
+fn write_formatted(path: &Path, code: &str) -> Result<(), ChipError> {
+    write(path, code)?;
+    let rustfmt = std::env::var_os("RUSTFMT").unwrap_or_else(|| "rustfmt".into());
+    drop(
+        Command::new(rustfmt)
+            .args(["--edition", "2024"])
+            .arg(path)
+            .status(),
+    );
+    Ok(())
+}
+
+fn io(path: &Path, e: &std::io::Error) -> ChipError {
+    ChipError::new(format!("{}: {e}", path.display()))
+}
+
+fn read(path: &Path) -> Result<String, ChipError> {
+    std::fs::read_to_string(path).map_err(|e| io(path, &e))
+}
+
+/// Writes `contents` to `path` unless it has them already, so that what
+/// depends on it is not rebuilt.
+fn write(path: &Path, contents: &str) -> Result<(), ChipError> {
+    if std::fs::read_to_string(path).is_ok_and(|c| c == contents) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, &e))?;
+    }
+    std::fs::write(path, contents).map_err(|e| io(path, &e))
+}
+
+fn output(command: &mut Command) -> Result<String, ChipError> {
+    let describe = format!("{command:?}");
+    let out = (command.output()).map_err(|e| ChipError::new(format!("{describe}: {e}")))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(ChipError::new(format!(
+            "{describe} failed:\n{}",
+            stderr.trim_end()
+        )));
+    }
+    String::from_utf8(out.stdout).map_err(|e| ChipError::new(format!("{describe}: {e}")))
+}

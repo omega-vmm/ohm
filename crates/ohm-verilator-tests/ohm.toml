@@ -1,0 +1,4 @@
+[package]
+name = "ohm_verilator_tests"
+version = "0.1.0"
+description = "Modules that test Verilated models"

@@ -1,0 +1,18 @@
+[package]
+name = "ohm-guest"
+description = "The guest's side of ohm: `ohm dev`'s agent, and the chips' end-to-end checks"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+e2e-guest.workspace = true
+e2e-protocol.workspace = true
+libc.workspace = true
+pci-host.workspace = true
+virtio-bindings.workspace = true
+
+[lints]
+workspace = true

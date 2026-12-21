@@ -6,7 +6,7 @@ version = "2026-12-12"
 url = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-12/oss-cad-suite-linux-x64-20261212.tgz"
 sha256 = "a39b1e1d22e99f2e180e93f2d537931b4e5b4b61752653af1086033e562a8484"
 
-# Installs the Python and PeakRDL of toolchain/rdl. Static, so that it runs
+# Installs the Python and PeakRDL of crates/ohm-build/rdl. Static, so that it runs
 # on Alpine too, where `ohm dist` builds.
 [uv]
 version = "0.12.5"

@@ -1,2 +1,2 @@
 [alias]
-ohm = ["run", "--quiet", "--package", "ohm-cli", "--"]
+ohm = ["run", "--quiet", "--package", "ohm", "--"]

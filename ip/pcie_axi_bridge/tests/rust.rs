@@ -1,6 +1,6 @@
-//! The bridge's suite on `pcie_sim::bridge::AxiBridge`, in Rust.
+//! The bridge's suite on `ohm_sim::bridge::AxiBridge`, in Rust.
 
-type Ep = pcie_sim::bridge::AxiBridge<pcie_sim::testing::App>;
+type Ep = ohm_sim::bridge::AxiBridge<ohm_sim::testing::App>;
 
 #[path = "suite/ats.rs"]
 mod ats;

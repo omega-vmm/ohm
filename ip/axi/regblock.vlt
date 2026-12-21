@@ -1,5 +1,5 @@
 `verilator_config
-// For the register blocks PeakRDL generates and the packages chip-build does.
+// For the register blocks PeakRDL generates and the packages ohm-build does.
 lint_off -rule UNUSEDPARAM  -file "*/gen/*_regs_pkg.sv"
 lint_off -rule UNUSEDSIGNAL -file "*/gen/*_regs.sv"
 lint_off -rule MULTIDRIVEN  -file "*/gen/*_regs.sv"

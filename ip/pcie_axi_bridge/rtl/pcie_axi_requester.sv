@@ -1,5 +1,5 @@
 // The requester: AXI4 bursts on s_axi_* as memory requests on RQ, from
-// the function in AxUSER, as pcie_sim::bridge::Requester.
+// the function in AxUSER, as ohm_sim::bridge::Requester.
 //
 // Bursts are INCR, as wide as the bus, and start in the order they arrive,
 // up to FLIGHTS in flight, each in a slot of the flight table; an age

@@ -1,11 +1,11 @@
 use accel0::Top;
 use accel0::regs::*;
+use ohm_sim::rc::RootComplex;
 use pci_host::{BAR0, Function};
 use pcie_link::tlp::{CplStatus, Request};
-use pcie_sim::rc::RootComplex;
 
 fn rc() -> RootComplex<Top> {
-    pcie_sim::testing::endpoint()
+    ohm_sim::testing::endpoint()
 }
 
 #[test]

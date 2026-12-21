@@ -5,15 +5,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-pcie-link.workspace = true
-pcie-sim.workspace = true
+ohm-sim.workspace = true
+ohm-verilator.workspace = true
 pci-host.workspace = true
 pci-spec.workspace = true
-verilate.workspace = true
+pcie-link.workspace = true
 
 [build-dependencies]
+ohm-verilator.workspace = true
 pci-spec.workspace = true
-verilate.workspace = true
 
 [lints]
 workspace = true

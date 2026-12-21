@@ -30,10 +30,10 @@ e2e: toolchain ## SR-IOV, hot-plug, AER and P2P of chips behind switches
 	$(OHM) toolchain install vm
 	$(OHM) -C examples/accel0 build
 	$(OHM) -C examples/nvme0 build
-	cargo build --release -p chip-e2e
-	cargo build --release -p chip-guest --target $(MUSL)
-	target/release/chip-e2e --module examples/accel0/driver/accel.ko fabric
-	target/release/chip-e2e p2p
+	cargo build --release -p ohm-e2e
+	cargo build --release -p ohm-guest --target $(MUSL)
+	target/release/ohm-e2e --module examples/accel0/driver/accel.ko fabric
+	target/release/ohm-e2e p2p
 
 check: lint test ## All of it: lint, test, synthesize and boot every chip, and e2e
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) synth && $(OHM) -C $(c) e2e &&) true

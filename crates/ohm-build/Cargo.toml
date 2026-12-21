@@ -1,0 +1,18 @@
+[package]
+name = "ohm-build"
+description = "Builds a chip from its directory: ohm.toml, regs.rdl, rtl/"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ohm-package.workspace = true
+ohm-sim.workspace = true
+ohm-toolchain.workspace = true
+ohm-verilator.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

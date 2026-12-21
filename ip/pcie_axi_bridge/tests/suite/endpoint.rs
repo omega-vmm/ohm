@@ -1,22 +1,22 @@
 use super::Ep;
+use ohm_sim::chip::Chip;
+use ohm_sim::config::{
+    ACS_CAP, ARI_CAP, ATS_ARI_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
+};
+use ohm_sim::rc::{EP_BDF, RootComplex};
+use ohm_sim::testing::{AppReq, Dma, IDENTITY};
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
 use pci_spec::{self as spec, Bdf};
 use pci_spec::{ats, sriov};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
-use pcie_sim::chip::Chip;
-use pcie_sim::config::{
-    ACS_CAP, ARI_CAP, ATS_ARI_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
-};
-use pcie_sim::rc::{EP_BDF, RootComplex};
-use pcie_sim::testing::{AppReq, Dma, IDENTITY};
 
-pcie_sim::endpoint_conformance!(Ep);
+ohm_sim::endpoint_conformance!(Ep);
 
 const COMMAND_WRITABLE: u32 = 0x0000_0546;
 
 fn rc() -> RootComplex<Ep> {
-    pcie_sim::testing::endpoint()
+    ohm_sim::testing::endpoint()
 }
 
 fn mem_rd(rc: &mut RootComplex<Ep>, offset: u64, be: u8) -> Completion {
@@ -495,7 +495,7 @@ const NO_MSIS: [u32; 0] = [];
 
 /// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`.
 fn master() -> RootComplex<Ep> {
-    let mut rc = pcie_sim::testing::master();
+    let mut rc = ohm_sim::testing::master();
     rc.upstream().memory.map_ram(HIGH, 0x1000);
     rc
 }

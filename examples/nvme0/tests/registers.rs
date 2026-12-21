@@ -1,11 +1,11 @@
 use nvme0::Top;
 use nvme0::regs::*;
+use ohm_sim::rc::RootComplex;
 use pci_host::{BAR0, Function};
-use pcie_sim::rc::RootComplex;
 
 #[test]
 fn registers() {
-    let mut rc = pcie_sim::testing::endpoint::<Top>();
+    let mut rc = ohm_sim::testing::endpoint::<Top>();
     let read = |rc: &mut RootComplex<Top>, reg| rc.mem_read(BAR0 + reg, 0xf);
     for (reg, value) in [
         (CAP_LO, CAP_LO_RESET),

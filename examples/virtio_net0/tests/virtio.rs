@@ -1,6 +1,6 @@
+use ohm_sim::rc::RootComplex;
+use ohm_sim::testing::function;
 use pci_host::pattern;
-use pcie_sim::rc::RootComplex;
-use pcie_sim::testing::function;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
 use virtio_host::suite::net::{self, FEATURES};

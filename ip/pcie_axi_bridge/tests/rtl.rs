@@ -1,6 +1,6 @@
 //! The bridge's suite on `pcie_axi_bridge`, in RTL.
 
-type Ep = pcie_axi_bridge::Rtl<pcie_sim::testing::App>;
+type Ep = pcie_axi_bridge::Rtl<ohm_sim::testing::App>;
 
 #[path = "suite/ats.rs"]
 mod ats;

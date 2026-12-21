@@ -1,5 +1,5 @@
 // The ports of a chip's core on a PCIe shell (pcie_axi_bridge, or
-// pcie_sim's in Rust): `include this file, then declare the groups the core
+// ohm_sim's in Rust): `include this file, then declare the groups the core
 // uses, with parameters BAR0_W, BAR2_W and DATA_W as they need. Each
 // function's bit or field n is function n's, the PF then its VFs.
 //

@@ -3,11 +3,11 @@ mod driver;
 #[path = "nvme/virt.rs"]
 mod virt;
 
-use chip_server::testing::{PcieLink, TestServer};
 use driver::*;
 use nvme_spec::cns;
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
+use ohm_server::testing::{PcieLink, TestServer};
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
 
 const NS_BLOCKS: u64 = 2048;

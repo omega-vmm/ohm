@@ -1,21 +1,21 @@
 //! `pcie_axi_bridge`, the RTL bridge, behind the `PCIe` hard IP: `Rtl` hosts
-//! a `Device` on its AXI ports, as `pcie_sim::bridge::AxiBridge` does on the
+//! a `Device` on its AXI ports, as `ohm_sim::bridge::AxiBridge` does on the
 //! bridge in Rust.
 //!
 //! Agents take the bridge's BAR0 and BAR2 bursts and offer them to the
 //! device as accesses, which it answers in turn, and make its DMA bursts on
 //! the bridge's slave.
 
-use pcie_sim::Identity;
-use pcie_sim::axi::{Burst, Master, MasterOut, Response, Slave, SlaveOut};
-use pcie_sim::axis::Axis;
-use pcie_sim::bridge::{Access, Bar, Bus, Device};
-use pcie_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, LinkOut};
-use pcie_sim::rtl::{Lanes, lanes};
+use ohm_sim::Identity;
+use ohm_sim::axi::{Burst, Master, MasterOut, Response, Slave, SlaveOut};
+use ohm_sim::axis::Axis;
+use ohm_sim::bridge::{Access, Bar, Bus, Device};
+use ohm_sim::chip::{CfgOut, Chip, ChipIn, ChipOut, LinkOut};
+use ohm_sim::rtl::{Lanes, lanes};
 use std::collections::VecDeque;
 use std::path::Path;
 
-verilate::include_model!(pcie_axi_bridge_tb);
+ohm_verilator::include_model!(pcie_axi_bridge_tb);
 
 /// `BAR0_W` and `BAR2_W` of the bridge as the testbench has it.
 const BAR_W: u32 = 16;

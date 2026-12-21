@@ -1,5 +1,5 @@
 // The completer: memory requests from CQ as accesses to the BARs, and the
-// completions of reads on CC, as pcie_sim::bridge::Completer.
+// completions of reads on CC, as ohm_sim::bridge::Completer.
 //
 // It takes up to CQ_DEPTH requests, a write's payload into a FIFO, before
 // the first is answered. Their accesses are made in order, up to ACCESSES

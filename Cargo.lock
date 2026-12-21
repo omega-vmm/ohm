@@ -168,61 +168,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "chip-build"
-version = "0.0.0"
-dependencies = [
- "ohm-package",
- "ohm-toolchain",
- "pcie-sim",
- "serde",
- "serde_json",
- "toml",
- "verilate",
-]
-
-[[package]]
-name = "chip-e2e"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "e2e-protocol",
- "e2e-runner",
- "ohm-toolchain",
-]
-
-[[package]]
-name = "chip-guest"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "e2e-guest",
- "e2e-protocol",
- "libc",
- "pci-host",
- "virtio-bindings",
-]
-
-[[package]]
-name = "chip-server"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "env_logger",
- "libc",
- "log",
- "pci-host",
- "pci-spec",
- "pcie-link",
- "pcie-sim",
- "tap",
- "vfio-bindings",
- "vfio_user",
-]
-
-[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -690,18 +635,55 @@ version = "0.0.0"
 source = "git+https://github.com/omega-vmm/omega-vmm?rev=c4f7c8820336809b1e0c7e72b859a6505c7a346d#c4f7c8820336809b1e0c7e72b859a6505c7a346d"
 
 [[package]]
-name = "ohm-cli"
+name = "ohm"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "chip-build",
  "clap",
  "libc",
+ "ohm-build",
  "ohm-package",
  "ohm-toolchain",
  "serde_json",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "ohm-build"
+version = "0.0.0"
+dependencies = [
+ "ohm-package",
+ "ohm-sim",
+ "ohm-toolchain",
+ "ohm-verilator",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "ohm-e2e"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "e2e-protocol",
+ "e2e-runner",
+ "ohm-toolchain",
+]
+
+[[package]]
+name = "ohm-guest"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "e2e-guest",
+ "e2e-protocol",
+ "libc",
+ "pci-host",
+ "virtio-bindings",
 ]
 
 [[package]]
@@ -716,6 +698,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ohm-server"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "env_logger",
+ "libc",
+ "log",
+ "ohm-sim",
+ "pci-host",
+ "pci-spec",
+ "pcie-link",
+ "tap",
+ "vfio-bindings",
+ "vfio_user",
+]
+
+[[package]]
+name = "ohm-sim"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "pci-host",
+ "pci-spec",
+ "pcie-link",
+]
+
+[[package]]
 name = "ohm-toolchain"
 version = "0.0.0"
 dependencies = [
@@ -727,6 +737,22 @@ dependencies = [
  "thiserror",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "ohm-verilator"
+version = "0.0.0"
+dependencies = [
+ "cc",
+ "ohm-package",
+ "ohm-toolchain",
+]
+
+[[package]]
+name = "ohm-verilator-tests"
+version = "0.0.0"
+dependencies = [
+ "ohm-verilator",
 ]
 
 [[package]]
@@ -758,11 +784,11 @@ source = "git+https://github.com/omega-vmm/omega-vmm?rev=c4f7c8820336809b1e0c7e7
 name = "pcie-axi-bridge"
 version = "0.0.0"
 dependencies = [
+ "ohm-sim",
+ "ohm-verilator",
  "pci-host",
  "pci-spec",
  "pcie-link",
- "pcie-sim",
- "verilate",
 ]
 
 [[package]]
@@ -773,16 +799,6 @@ dependencies = [
  "log",
  "pci-spec",
  "serde",
-]
-
-[[package]]
-name = "pcie-sim"
-version = "0.0.0"
-dependencies = [
- "log",
- "pci-host",
- "pci-spec",
- "pcie-link",
 ]
 
 [[package]]
@@ -1214,22 +1230,6 @@ name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
-
-[[package]]
-name = "verilate"
-version = "0.0.0"
-dependencies = [
- "cc",
- "ohm-package",
- "ohm-toolchain",
-]
-
-[[package]]
-name = "verilate-tests"
-version = "0.0.0"
-dependencies = [
- "verilate",
-]
 
 [[package]]
 name = "vfio-bindings"
