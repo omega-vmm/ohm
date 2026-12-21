@@ -10,6 +10,7 @@ semver.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+yaml-rust2.workspace = true
 
 [lints]
 workspace = true

@@ -100,6 +100,20 @@ A git dependency is the newest tag of a version it matches (`v0.1.3` or
 `ohm.toml`, which keeps it until the lock is removed or no longer matches.
 A design has one package of a name.
 
+A dependency may be another tool's package, which ohm converts as it
+opens it and whose files are as it lists them:
+
+- A Bender package, `Bender.yml`: the files of the targets ohm builds
+  for, `ohm`, `rtl`, `simulation` and `verilator`, and of `test` for its
+  testbenches; its git and path dependencies; its version, its tag's.
+- A FuseSoC core, `*.core`: the files of its `default` target, with
+  `tool_verilator` set. The cores it depends on it names but does not
+  locate, so each must be a dependency of the chip's too.
+
+```toml
+common_cells = { git = "https://github.com/pulp-platform/common_cells", version = "1.37" }
+```
+
 ## Build
 
 ```sh

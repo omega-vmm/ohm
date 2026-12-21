@@ -19,6 +19,31 @@ pub struct Package {
     /// The manifest's other tables, for the tools that read them: a
     /// chip's `[chip]`.
     pub tables: toml::Table,
+    /// Where its sources are.
+    pub layout: Layout,
+}
+
+/// Where a package's sources are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Layout {
+    /// ohm's: its RTL in `rtl/`, its testbenches in `tb/`, and Verilator
+    /// configuration files, `*.vlt`, beside `ohm.toml`.
+    Ohm,
+    /// As the manifest of another tool it was converted from lists them:
+    /// a Bender package's or a FuseSoC core's.
+    Listed {
+        /// The manifest: `Bender.yml`, or a `.core`.
+        manifest: PathBuf,
+        /// Its SystemVerilog and Verilog, in the order it lists them.
+        files: Vec<PathBuf>,
+        /// Its testbenches.
+        tests: Vec<PathBuf>,
+        /// The directories its sources include headers from.
+        include_dirs: Vec<PathBuf>,
+        /// Its Verilator configuration files.
+        configs: Vec<PathBuf>,
+    },
 }
 
 /// Where a dependency is.
@@ -37,6 +62,9 @@ pub enum Dependency {
         /// Which of its commits.
         at: GitRef,
     },
+    /// Whichever package of the design has the name: a FuseSoC core's
+    /// dependency, which names a core but not where it is.
+    Named,
 }
 
 /// A commit of a git dependency.
@@ -108,9 +136,15 @@ struct Header {
 }
 
 impl Package {
-    /// The package in `dir`.
+    /// The package in `dir`: its `ohm.toml`, or else, converted, its
+    /// `Bender.yml` or FuseSoC core.
     pub fn open(dir: &Path) -> Result<Self, PackageError> {
         let path = dir.join(MANIFEST);
+        if !path.exists()
+            && let Some(package) = crate::foreign::open(dir)?
+        {
+            return Ok(package);
+        }
         let text = std::fs::read_to_string(&path).map_err(io(&path))?;
         Self::parse(dir, &text).map_err(|e| match e {
             Parse::Toml(source) => PackageError::Manifest {
@@ -141,20 +175,24 @@ impl Package {
             dir: dir.to_path_buf(),
             dependencies: manifest.dependencies,
             tables: manifest.tables,
+            layout: Layout::Ohm,
         })
     }
 
-    /// Its manifest, `ohm.toml`.
+    /// Its manifest: `ohm.toml`, or the one it was converted from.
     pub fn manifest(&self) -> PathBuf {
-        self.dir.join(MANIFEST)
+        match &self.layout {
+            Layout::Listed { manifest, .. } => manifest.clone(),
+            Layout::Ohm => self.dir.join(MANIFEST),
+        }
     }
 
-    /// Its RTL: `rtl/`.
+    /// Its RTL, if its layout is ohm's: `rtl/`.
     pub fn rtl(&self) -> PathBuf {
         self.dir.join("rtl")
     }
 
-    /// Its testbenches: `tb/`.
+    /// Its testbenches, if its layout is ohm's: `tb/`.
     pub fn tb(&self) -> PathBuf {
         self.dir.join("tb")
     }
@@ -167,7 +205,7 @@ enum Parse {
 
 /// Whether `name` may name a package: lower case letters, digits and `_`,
 /// as a SystemVerilog module's name may be.
-fn valid(name: &str) -> bool {
+pub(crate) fn valid(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && (name.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }

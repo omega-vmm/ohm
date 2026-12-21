@@ -8,36 +8,37 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1.0.105"
+cc = "1.14.0"
+chip-build = { path = "sim/chip-build" }
+chip-server = { path = "servers/chip-server" }
+clap = { version = "4.6.10", features = ["derive"] }
 e2e-guest = { path = "../omega-vmm/e2e/guest" }
 e2e-protocol = { path = "../omega-vmm/e2e/protocol" }
 e2e-runner = { path = "../omega-vmm/e2e/runner" }
-nvme-spec = { path = "../omega-vmm/nvme/nvme-spec" }
-pci-host = { path = "../omega-vmm/pci/pci-host" }
-pci-spec = { path = "../omega-vmm/pci/pci-spec" }
-pcie-link = { path = "../omega-vmm/pci/pcie-link" }
-tap = { path = "../omega-vmm/net/tap" }
-virtio-host = { path = "../omega-vmm/virtio/virtio-host" }
-virtio-spec = { path = "../omega-vmm/virtio/virtio-spec" }
-pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
-pcie-sim = { path = "sim/pcie-sim" }
-verilate = { path = "sim/verilate" }
-chip-build = { path = "sim/chip-build" }
-chip-server = { path = "servers/chip-server" }
-ohm-package = { path = "package" }
-anyhow = "1.0.105"
-cc = "1.14.0"
-clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.13"
 libc = "0.2.191"
 log = "0.4.35"
+nvme-spec = { path = "../omega-vmm/nvme/nvme-spec" }
+ohm-package = { path = "package" }
+pci-host = { path = "../omega-vmm/pci/pci-host" }
+pci-spec = { path = "../omega-vmm/pci/pci-spec" }
+pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
+pcie-link = { path = "../omega-vmm/pci/pcie-link" }
+pcie-sim = { path = "sim/pcie-sim" }
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+tap = { path = "../omega-vmm/net/tap" }
 thiserror = "2.0.21"
 toml = "1.2.3"
+verilate = { path = "sim/verilate" }
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
+virtio-host = { path = "../omega-vmm/virtio/virtio-host" }
+virtio-spec = { path = "../omega-vmm/virtio/virtio-spec" }
+yaml-rust2 = "0.13.2"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }

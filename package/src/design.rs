@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::path::{Path, PathBuf};
 
-use crate::{Dependency, Fetch, GitRef, Lock, Locked, Package, PackageError, io, scan};
+use crate::{Dependency, Fetch, GitRef, Layout, Lock, Locked, Package, PackageError, io, scan};
 
 /// Packages and loose files that compile together: a package added brings
 /// those it depends on.
@@ -118,8 +118,14 @@ impl Design {
             let dir = match dep {
                 Dependency::Path(path) => canonical(&package.dir.join(path))?,
                 Dependency::Git { url, at } => self.git(name, url, at)?,
+                // Checked once the design has every package.
+                Dependency::Named => continue,
             };
-            let dependency = Package::open(&dir)?;
+            let mut dependency = Package::open(&dir)?;
+            if let (Layout::Listed { .. }, Some(locked)) = (&dependency.layout, self.lock.get(name))
+            {
+                dependency.version = locked.version.clone();
+            }
             if &dependency.name != name {
                 return Err(PackageError::Renamed {
                     path: package.manifest(),
@@ -147,12 +153,17 @@ impl Design {
             }
             return self.fetch.checkout(url, &have.commit);
         }
-        let commit = match self.locked.get(name).filter(|l| l.satisfies(url, at)) {
-            Some(locked) => locked.commit.clone(),
-            None => self.fetch.resolve(name, url, at)?.0,
+        let (commit, tag) = match self.locked.get(name).filter(|l| l.satisfies(url, at)) {
+            Some(locked) => (locked.commit.clone(), Some(locked.version.clone())),
+            None => self.fetch.resolve(name, url, at)?,
         };
         let dir = self.fetch.checkout(url, &commit)?;
-        let version = Package::open(&dir)?.version;
+        // A converted package's version is its tag's.
+        let package = Package::open(&dir)?;
+        let version = match (package.layout, tag) {
+            (Layout::Listed { .. }, Some(tag)) => tag,
+            _ => package.version,
+        };
         let locked = Locked {
             version,
             url: url.to_owned(),
@@ -170,7 +181,31 @@ impl Design {
         let mut svh_dirs = BTreeSet::new();
         let mut files = Vec::new();
         for package in &self.packages {
+            for (name, dep) in &package.dependencies {
+                if *dep == Dependency::Named && !self.packages.iter().any(|p| &p.name == name) {
+                    return Err(PackageError::Missing {
+                        path: package.manifest(),
+                        name: name.clone(),
+                    });
+                }
+            }
             sources.inputs.push(package.manifest());
+            if let Layout::Listed {
+                files: listed,
+                tests,
+                include_dirs,
+                configs,
+                ..
+            } = &package.layout
+            {
+                files.extend(listed.iter().cloned());
+                if self.tests.contains(&package.name) {
+                    files.extend(tests.iter().cloned());
+                }
+                svh_dirs.extend(include_dirs.iter().cloned());
+                sources.configs.extend(configs.iter().cloned());
+                continue;
+            }
             let mut dirs = vec![package.rtl()];
             if self.tests.contains(&package.name) {
                 dirs.push(package.tb());
@@ -587,5 +622,145 @@ mod tests {
             .resolve("b", &url, &GitRef::Version("3".parse().unwrap()))
             .unwrap_err();
         assert!(matches!(e, PackageError::NoVersion { .. }), "{e}");
+    }
+
+    #[test]
+    fn bender_packages_are_converted() {
+        let t = Tree::new("bender");
+        t.package("top", "top", &[])
+            .file(
+                "top/ohm.toml",
+                &format!(
+                    "[package]\nname = \"top\"\nversion = \"0.1.0\"\n[dependencies]\n\
+                     common_cells = {{ git = \"{}\", version = \"1.2\" }}\n",
+                    t.url("cells")
+                ),
+            )
+            .file("top/rtl/top.sv", "module top; endmodule")
+            .file(
+                "cells/Bender.yml",
+                "package:\n  name: common_cells\n\
+                 dependencies:\n  tech_cells: { path: \"tech\" }\n\
+                 export_include_dirs:\n  - include\n\
+                 sources:\n\
+                 \x20 - src/a_pkg.sv\n\
+                 \x20 - target: not(all(xilinx, vivado))\n\
+                 \x20   files:\n\
+                 \x20     - src/b.sv\n\
+                 \x20     - target: fpga\n\
+                 \x20       files: [src/fpga.sv]\n\
+                 \x20 - target: test\n\
+                 \x20   files: [test/tb.sv]\n\
+                 \x20 - target: any(verilator, vcs)\n\
+                 \x20   include_dirs: [src/inc]\n\
+                 \x20   files: [src/c.sv]\n",
+            )
+            .file("cells/src/a_pkg.sv", "package a_pkg; endpackage")
+            .file("cells/src/b.sv", "module b; import a_pkg::*; endmodule")
+            .file("cells/src/c.sv", "module c; endmodule")
+            .file("cells/src/fpga.sv", "module fpga; endmodule")
+            .file("cells/test/tb.sv", "module tb; endmodule")
+            .file("cells/include/cells.svh", "")
+            .file(
+                "cells/tech/Bender.yml",
+                "package: { name: tech_cells }\nsources: [rtl/clk.sv]\n",
+            )
+            .file("cells/tech/rtl/clk.sv", "module clk; endmodule")
+            .commit("cells", "v1.2.3");
+        let mut design = t.design();
+        design.package(&t.0.join("top")).unwrap();
+        let sources = design.sources().unwrap();
+        let cells = (design.packages().iter())
+            .find(|p| p.name == "common_cells")
+            .unwrap()
+            .dir
+            .clone();
+        let checkout = |f: &str| cells.join(f);
+        assert_eq!(
+            sources.files,
+            [
+                checkout("tech/rtl/clk.sv"),
+                checkout("src/a_pkg.sv"),
+                checkout("src/b.sv"),
+                checkout("src/c.sv"),
+                t.0.join("top/rtl/top.sv"),
+            ]
+        );
+        assert_eq!(
+            sources.include_dirs,
+            [checkout("include"), checkout("src/inc")]
+        );
+        assert_eq!(
+            design.lock().get("common_cells").unwrap().version,
+            semver::Version::new(1, 2, 3)
+        );
+        design.tests(&checkout("")).unwrap();
+        assert!(
+            design
+                .sources()
+                .unwrap()
+                .files
+                .contains(&checkout("test/tb.sv"))
+        );
+    }
+
+    #[test]
+    fn cores_are_converted() {
+        let t = Tree::new("core");
+        t.package("top", "top", &[("prim", "../prim")])
+            .file("top/rtl/top.sv", "module top; endmodule")
+            .file(
+                "prim/prim.core",
+                "CAPI=2:\nname: lowrisc:ip:prim:0.1\n\
+                 filesets:\n\
+                 \x20 rtl:\n\
+                 \x20   depend: [\">=lowrisc:prim:util\"]\n\
+                 \x20   file_type: systemVerilogSource\n\
+                 \x20   files:\n\
+                 \x20     - rtl/prim_pkg.sv\n\
+                 \x20     - rtl/inc/prim.svh: {is_include_file: true, include_path: rtl/inc}\n\
+                 \x20     - rtl/prim.sv\n\
+                 \x20     - lint/prim.vlt: {file_type: vlt}\n\
+                 \x20     - doc/prim.md: {file_type: user}\n\
+                 \x20 verilator:\n\
+                 \x20   files: [rtl/sim.sv]\n\
+                 \x20   file_type: verilogSource\n\
+                 \x20 vivado:\n\
+                 \x20   files: [rtl/xil.sv]\n\
+                 \x20   file_type: verilogSource\n\
+                 targets:\n\
+                 \x20 default:\n\
+                 \x20   filesets: [rtl, tool_verilator ? (verilator), tool_vivado ? (vivado)]\n",
+            )
+            .file("prim/rtl/prim_pkg.sv", "package prim_pkg; endpackage")
+            .file("prim/rtl/prim.sv", "module prim; endmodule")
+            .file("prim/rtl/sim.sv", "module sim; endmodule")
+            .file("prim/rtl/xil.sv", "module xil; endmodule")
+            .file("prim/lint/prim.vlt", "")
+            .file(
+                "util/util.core",
+                "CAPI=2:\nname: lowrisc:prim:util\ntargets: { default: {} }\n",
+            );
+        let mut design = Design::new();
+        design.package(&t.0.join("top")).unwrap();
+        assert!(matches!(
+            design.sources(),
+            Err(PackageError::Missing { name, .. }) if name == "util"
+        ));
+        design.package(&t.0.join("util")).unwrap();
+        let sources = design.sources().unwrap();
+        assert_eq!(
+            t.names(&sources.files),
+            [
+                "prim/rtl/prim_pkg.sv",
+                "prim/rtl/prim.sv",
+                "prim/rtl/sim.sv",
+                "top/rtl/top.sv"
+            ]
+        );
+        assert_eq!(t.names(&sources.include_dirs), ["prim/rtl/inc"]);
+        assert_eq!(t.names(&sources.configs), ["prim/lint/prim.vlt"]);
+        let prim = design.packages().iter().find(|p| p.name == "prim").unwrap();
+        assert_eq!(prim.version, semver::Version::new(0, 1, 0));
     }
 }

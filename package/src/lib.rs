@@ -5,7 +5,9 @@
 //! testbenches in `tb/`, and Verilator configuration files, `*.vlt`, beside
 //! `ohm.toml`. No package lists its files: a [`Design`] gathers a package
 //! and those it depends on, and orders their sources so that each
-//! SystemVerilog `package` compiles before the files that use it.
+//! SystemVerilog `package` compiles before the files that use it. A
+//! dependency may instead be a Bender package or a FuseSoC core, which
+//! ohm converts as it opens it, and whose files are as it lists them.
 //!
 //! ```toml
 //! [package]
@@ -23,6 +25,7 @@
 //! it stays until the lock is removed or no longer matches.
 
 mod design;
+mod foreign;
 mod git;
 mod lock;
 mod manifest;
@@ -31,7 +34,7 @@ mod scan;
 pub use design::{Design, Sources};
 pub use git::Fetch;
 pub use lock::{LOCK, Lock, Locked};
-pub use manifest::{Dependency, GitRef, Package};
+pub use manifest::{Dependency, GitRef, Layout, Package};
 pub use semver::Version;
 
 use std::io;
@@ -59,6 +62,23 @@ pub enum PackageError {
         path: PathBuf,
         /// Why it is invalid.
         source: Box<toml::de::Error>,
+    },
+    /// A Bender package or FuseSoC core could not be converted.
+    #[error("{}: {why}", path.display())]
+    Convert {
+        /// Its manifest, or directory.
+        path: PathBuf,
+        /// Why.
+        why: String,
+    },
+    /// A package depends on one by name alone, as a FuseSoC core does, and
+    /// no package of the design has the name.
+    #[error("{}: depends on `{name}`, which no package of the design is: add it to [dependencies]", path.display())]
+    Missing {
+        /// The dependent's manifest.
+        path: PathBuf,
+        /// The name.
+        name: String,
     },
     /// A package's name is not lower case letters, digits and `_`.
     #[error("{}: `{name}`: a package's name is lower case letters, digits and _", path.display())]
