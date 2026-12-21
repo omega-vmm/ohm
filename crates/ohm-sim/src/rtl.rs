@@ -174,6 +174,10 @@ struct Agents {
     dma: Slave,
     /// Each access not yet answered on the bus, in order.
     order: VecDeque<Pending>,
+    /// An access was answered this cycle. The core gets the next one too,
+    /// for what the access set off: a register's write pulses a cycle
+    /// after the write's response.
+    answered: bool,
 }
 
 /// An access on a BAR's agent, and its result once it has one.
@@ -191,6 +195,7 @@ impl Agents {
             bar2: Master::new(width),
             dma: Slave::new(width),
             order: VecDeque::new(),
+            answered: false,
         }
     }
 
@@ -251,9 +256,11 @@ impl Agents {
                 p.unwrap().result = Some(r.result);
             }
         }
+        self.answered = false;
         while let Some(result) = self.order.front_mut().and_then(|p| p.result.take()) {
             self.order.pop_front();
             bus.respond(result);
+            self.answered = true;
         }
         while let Some(burst) = self.dma.request() {
             bus.burst(burst);
@@ -268,7 +275,7 @@ impl Agents {
     }
 
     fn busy(&self) -> bool {
-        !self.order.is_empty() || self.dma.busy()
+        !self.order.is_empty() || self.answered || self.dma.busy()
     }
 }
 
