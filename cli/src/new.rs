@@ -119,22 +119,53 @@ fn ask(examples: &[String]) -> Result<String> {
 }
 
 /// Copies chip `from`, named `old`, to `to` as `new`: its name in each
-/// file and file name, in both cases, and its dependencies' paths from
-/// where it is now.
+/// file and file name, in both cases, and its dependencies' paths, and its
+/// driver's of the kit's `kmod.mk`, from where it is now.
 fn copy(from: &Path, to: &Path, old: &str, new: &str) -> Result<()> {
     for file in walk(from)? {
         let rel = file.strip_prefix(from)?;
-        if rel.starts_with(".ohm") || rel == Path::new(chip_build::LOCK) {
+        if rel.starts_with(".ohm") || rel == Path::new(chip_build::LOCK) || built(rel) {
             continue;
         }
         let dest = to.join(rel.to_string_lossy().replace(old, new));
         let mut text = rename(&std::fs::read_to_string(&file)?, old, new);
         if rel == Path::new("ohm.toml") {
             text = repath(&text, from, to)?;
+        } else if rel == Path::new("driver/Makefile") {
+            text = reinclude(&text, &from.join("driver"), &to.join("driver"))?;
         }
         write(&dest, &text)?;
     }
     Ok(())
+}
+
+/// Whether `rel`, of a chip, is what its driver's build makes: all of
+/// `driver/` but its Kbuild, Makefile and C sources.
+fn built(rel: &Path) -> bool {
+    let Ok(file) = rel.strip_prefix("driver") else {
+        return false;
+    };
+    let source = file.extension().is_some_and(|e| e == "c" || e == "h")
+        && !file.to_string_lossy().ends_with(".mod.c");
+    file.starts_with("gen")
+        || !(source || file == Path::new("Kbuild") || file == Path::new("Makefile"))
+}
+
+/// `text`, a Makefile's `include`s from `from` made to work from `to`.
+fn reinclude(text: &str, from: &Path, to: &Path) -> Result<String> {
+    let to = std::path::absolute(to)?;
+    let mut out = String::new();
+    for line in text.lines() {
+        match line.strip_prefix("include ") {
+            Some(path) => {
+                out += "include ";
+                out += &crate::glue::relative(&from.join(path), &to).to_string_lossy();
+            }
+            None => out += line,
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// `text`, its `path = "…"`s from `from` made to work from `to`.

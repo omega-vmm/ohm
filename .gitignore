@@ -1,5 +1,13 @@
 /build/
 /target/
 /.venv/
-/drivers/*/gen/
+/examples/*/driver/gen/
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
+compile_commands.json
 .ohm/

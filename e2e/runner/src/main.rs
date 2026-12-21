@@ -244,10 +244,16 @@ fn guest_files() -> Result<Vec<PathBuf>> {
     for deb in fs::read_dir(top().join("build/debs"))? {
         files.push(deb?.path());
     }
-    for driver in fs::read_dir(top().join("drivers"))? {
-        let driver = driver?.path();
-        let name = driver.file_name().context("a driver")?.to_owned();
-        files.push(driver.join(name).with_extension("ko"));
+    for chip in fs::read_dir(top().join("examples"))? {
+        let Ok(driver) = fs::read_dir(chip?.path().join("driver")) else {
+            continue;
+        };
+        for file in driver {
+            let file = file?.path();
+            if file.extension().is_some_and(|e| e == "ko") {
+                files.push(file);
+            }
+        }
     }
     Ok(files)
 }

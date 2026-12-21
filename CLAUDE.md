@@ -15,5 +15,4 @@ Design notes live in each component's header comment.
   it builds, from `ohm.toml`, `regs.rdl` and its top module's ports;
   nothing generated is committed.
 - A register change spans `regs.rdl`, the chip's RTL, its `tests/`, its
-  guest check in `e2e/guest/src/` and any driver in `drivers/` that it
-  uses.
+  guest check in `e2e/guest/src/` and its `driver/`, if it has one.

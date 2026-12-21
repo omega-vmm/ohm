@@ -35,8 +35,8 @@ guest driver ── root port ── PCIe link ── hard IP   Rust, AMD PG213'
 | `nvme0` | NVMe 1.2 controller, 2 VFs, ATS, a 2 MiB CMB |
 | `virtio_net0` | virtio-net on a host tap |
 | `virtio_blk0` | virtio-blk on on-chip RAM |
-| `accel0` | SR-IOV accelerator, [out-of-tree driver](drivers/accel) |
-| `dpu0` | DPU: virtio-net functions for the host; on a second link, to the DPU's own OS (Ubuntu), the eSwitch manager, [whose driver](drivers/dpu) represents each vport and offloads tc flower rules, and so Open vSwitch's flows, to its flow table |
+| `accel0` | SR-IOV accelerator, [out-of-tree driver](examples/accel0/driver) |
+| `dpu0` | DPU: virtio-net functions for the host; on a second link, to the DPU's own OS (Ubuntu), the eSwitch manager, [whose driver](examples/dpu0/driver) represents each vport and offloads tc flower rules, and so Open vSwitch's flows, to its flow table |
 
 ## Designing a chip
 
@@ -50,6 +50,7 @@ A chip is a directory, in [`examples/`](examples) or a repository of its own:
 | `rtl/` | Its logic; the top module is named after the chip |
 | `src/lib.rs` | Or its logic in Rust, in place of `rtl/`: a device on the AXI bridge, its type named after the chip in `CamelCase` |
 | `tests/` | Its tests, in Rust, on a simulated root complex |
+| `driver/` | Its Linux driver, if no standard class has one: a kernel module, its `Kbuild` and a `Makefile` that includes the kit's `tools/kmod.mk`, which generates the registers' C header |
 
 Its register block and Rust constants are generated, and its RTL
 Verilated, as it builds; `[chip]` and the ports its RTL declares are
@@ -62,10 +63,9 @@ else is written by hand: `ohm` keeps the chip's Rust crate in `.ohm/`.
 shell. Each time a source of the chip changes, it rebuilds the chip in
 the background and, if it builds, plugs it in place of the last, as if
 the card were swapped: the guest removes the old device and its driver
-binds to the new, in a few seconds and with the guest still up. A chip
-whose `[chip]` names its Linux driver, `driver = "../../drivers/accel"`,
-a directory of a kernel module, has it watched too: each build of it is
-loaded in the guest in place of the last, in about a second. A build
+binds to the new, in a few seconds and with the guest still up. A chip's
+`driver/` is watched too: each build of its module is loaded in the
+guest in place of the last, in about a second. A build
 that fails leaves the last one in. The terminal is the guest's console,
 but for Ctrl-A and a key, as in QEMU: `r` rebuilds and plugs in now, `t`
 runs the chip's tests, `q` quits.
@@ -149,7 +149,6 @@ make check                 # all of it
 | [`package/`](package) | ohm's packages: manifests, dependencies, the order sources compile in |
 | [`sim/`](sim) | The hard IP, Rust shell and root complex a chip is tested in; Verilator bindings; a chip's build |
 | [`servers/`](servers) | a chip, served on a PCIe link or over vfio-user |
-| [`drivers/`](drivers) | Linux drivers of chips of no standard class |
 | [`e2e/`](e2e) | the guest's checks of those chips, and of chips behind switches; their runner |
 | [`cli/`](cli) | `ohm`: new, dev, test, build, preview |
 | [`tools/`](tools) | the scripts the Makefile runs |

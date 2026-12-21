@@ -146,6 +146,27 @@ impl Chip {
         self.dir.join("src/lib.rs").is_file() && !self.dir.join("rtl").exists()
     }
 
+    /// Its Linux driver, if it has one: `driver/`, where its Makefile builds
+    /// a kernel module, and the module's name, its Kbuild's `obj-m`.
+    pub fn driver(&self) -> Result<Option<(PathBuf, String)>, ChipError> {
+        let dir = self.dir.join("driver");
+        let kbuild = dir.join("Kbuild");
+        if !kbuild.is_file() {
+            return Ok(None);
+        }
+        let name = read(&kbuild)?
+            .lines()
+            .find_map(|line| {
+                let objects = line.strip_prefix("obj-m")?.trim_start();
+                let objects = objects
+                    .strip_prefix(":=")
+                    .or_else(|| objects.strip_prefix("+="))?;
+                objects.trim().strip_suffix(".o").map(str::to_owned)
+            })
+            .ok_or_else(|| ChipError::new(format!("{}: no obj-m, the module", kbuild.display())))?;
+        Ok(Some((dir, name)))
+    }
+
     /// The name of its device's type, if it is written in Rust.
     pub fn device_type(&self) -> String {
         camel_case(&self.name)

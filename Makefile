@@ -1,4 +1,5 @@
 CHIPS := $(patsubst examples/%/ohm.toml,%,$(wildcard examples/*/ohm.toml))
+DRIVERS := $(wildcard examples/*/driver)
 # The omega-vmm the chips boot under: by default the commit of Cargo.lock,
 # checked out in build/omega-vmm; or a checkout of your own.
 OMEGA_VMM ?= build/omega-vmm
@@ -53,13 +54,13 @@ fetch-ubuntu: fetch-debs fetch-omega-vmm
 venv:
 	uv sync --quiet
 
-compile-commands: fetch-omega-vmm ## compile_commands.json for clangd in drivers/
+compile-commands: fetch-omega-vmm ## compile_commands.json for clangd in the chips' driver/
 	$(VMM) fetch
-	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) compile_commands.json &&) true
+	$(foreach d,$(DRIVERS),$(MAKE) -C $(d) compile_commands.json &&) true
 
-guest: venv fetch-omega-vmm ## omega-vmm's guest image, and over it build/chips.cpio: drivers/ and chip-guest
+guest: venv fetch-omega-vmm ## omega-vmm's guest image, and over it build/chips.cpio: the chips' drivers and chip-guest
 	$(VMM) guest
-	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) &&) true
+	$(foreach d,$(DRIVERS),$(MAKE) -C $(d) &&) true
 	tools/mkchips.sh build/chips.cpio
 
 e2e: vmm guest ## Test SR-IOV, hot-plug and P2P DMA of chips behind switches
@@ -80,7 +81,7 @@ check: lint test ## Lint and test; synthesize and boot every chip; `e2e`
 
 clean: ## Remove build outputs (keeps downloads)
 	cargo clean
-	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) clean &&) true
+	$(foreach d,$(DRIVERS),$(MAKE) -C $(d) clean &&) true
 	[ ! -d $(OMEGA_VMM) ] || $(VMM) clean
 
 distclean: clean ## Also remove build/ and .venv; keeps the download cache

@@ -62,9 +62,11 @@ pub(crate) fn run(
     };
     let apis: Vec<PathBuf> = links.iter().map(|l| socket(l, "api")).collect();
     let vsocks: Vec<PathBuf> = links.iter().map(|l| socket(l, "vsock")).collect();
-    let driver = (ctx.chip.manifest.driver.as_ref())
-        .map(|d| Driver::new(&ctx.chip.dir.join(d), kit))
-        .transpose()?;
+    let driver = (ctx.chip.driver()?).map(|(dir, name)| Driver {
+        dir,
+        name,
+        omega_vmm: kit.omega_vmm(),
+    });
 
     let first = Served::start(ctx, &program, &links, 0, &server_args)?;
     let mut guests = Vec::new();
@@ -480,7 +482,7 @@ fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
     changed.chain(removed).cloned().collect()
 }
 
-/// The chip's driver: a directory of a kernel module named as it is.
+/// The chip's driver, `driver/`, and its module's name.
 struct Driver {
     dir: PathBuf,
     name: String,
@@ -489,18 +491,6 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(dir: &Path, kit: &Kit) -> Result<Self> {
-        let dir = (dir.canonicalize()).with_context(|| format!("driver {}", dir.display()))?;
-        let name = (dir.file_name().and_then(|n| n.to_str()))
-            .context("a driver's directory is named as its module")?
-            .to_owned();
-        Ok(Self {
-            dir,
-            name,
-            omega_vmm: kit.omega_vmm(),
-        })
-    }
-
     fn module(&self) -> PathBuf {
         self.dir.join(format!("{}.ko", self.name))
     }

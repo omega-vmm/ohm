@@ -1,6 +1,6 @@
 #!/bin/bash
 # The chips' image, to load over omega-vmm's guest image: chip-guest, and
-# the modules of drivers/, which load after the guest image's own.
+# the modules of the chips' driver/, which load after the guest image's own.
 set -euo pipefail
 
 out=${1:?usage: $0 <out.cpio>}
@@ -13,10 +13,7 @@ mkdir -p "$root"/{bin,lib/modules,etc/init.d}
 musl=x86_64-unknown-linux-musl
 cargo build --release --quiet -p chip-guest --target $musl --manifest-path "$top/Cargo.toml"
 cp "$top/target/$musl/release/chip-guest" "$root/bin/"
-for d in "$top"/drivers/*/; do
-    m=$(basename "$d")
-    cp "$d/$m.ko" "$root/lib/modules/"
-done
+cp "$top"/examples/*/driver/*.ko "$root/lib/modules/"
 cat > "$root/etc/init.d/ohm-dev" <<'EOS'
 #!/bin/sh
 # ohm dev's agent: loads the drivers it sends, removes devices it swaps.

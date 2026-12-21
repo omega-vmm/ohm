@@ -4,7 +4,6 @@ version = "0.1.0"
 
 [chip]
 e2e = "chip-guest accel"
-driver = "../../drivers/accel"
 
 [chip.pcie]
 vendor-id = 0x1234

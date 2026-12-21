@@ -3,7 +3,6 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -14,10 +13,6 @@ pub struct Manifest {
     /// The guest's check of the chip: a command line of `e2e-guest`, for a
     /// chip of a standard class, or `chip-guest`.
     pub e2e: Option<String>,
-    /// The chip's Linux driver: a directory, from the chip's, of a kernel
-    /// module named as it is, built by its Makefile. `ohm dev` loads each
-    /// build of it in the guest in place of the last.
-    pub driver: Option<PathBuf>,
     /// Link 0's function.
     pub pcie: Pcie,
     /// The chip's other links, 1 and on in order of name, each a function
