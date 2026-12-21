@@ -1,7 +1,7 @@
 //! A chip's RTL core on a shell: the AXI ports of a `Core`, as
 //! `pcie_core.svh` gives them, which `RtlDevice` drives as a `Device`.
 
-use crate::Identity;
+use crate::Links;
 use crate::axi::{AxiResult, Beat, Burst, MAX_DWS, Master, MasterOut, Slave, SlaveOut};
 use crate::bridge::{Bar, Bus, Device};
 use crate::chip::{CfgIn, CfgOut, EthIn, EthOut, MAX_LINKS};
@@ -47,11 +47,8 @@ pub struct CoreLinkOut {
 
 /// A core's model, as `ohm-build` implements it for a Verilated one.
 pub trait Core: std::fmt::Debug + Sized + 'static {
-    /// Link 0's function.
-    const IDENTITY: Identity;
-
-    /// The function on each link.
-    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
+    /// The PFs on each link.
+    const LINKS: Links;
 
     const ETH: bool = false;
 
@@ -276,8 +273,7 @@ impl Agents {
 }
 
 impl<C: Core> Device for RtlDevice<C> {
-    const IDENTITY: Identity = C::IDENTITY;
-    const LINKS: &'static [&'static [Identity]] = C::LINKS;
+    const LINKS: Links = C::LINKS;
     const ETH: bool = C::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

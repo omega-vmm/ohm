@@ -344,22 +344,6 @@ pub(crate) fn implement(
             |p| format!("::ohm_sim::rtl::lanes(&self.{})", p.name),
         );
     let eth = model.port("eth_tx_valid").is_some();
-    let links = if manifest.link.is_empty() {
-        String::new()
-    } else {
-        let names: Vec<_> = std::iter::once("&[super::IDENTITY]".to_owned())
-            .chain(
-                manifest
-                    .link
-                    .keys()
-                    .map(|n| format!("&[super::{n}::IDENTITY]")),
-            )
-            .collect();
-        format!(
-            "const LINKS: &'static [&'static [::ohm_sim::Identity]] = &[{}];\n",
-            names.join(", ")
-        )
-    };
     Ok(format!(
         "impl {ty} {{
 /// Drives the core's inputs from `input`.
@@ -374,8 +358,8 @@ let mut output = ::ohm_sim::rtl::CoreOut::default();
 }}
 
 impl ::ohm_sim::rtl::Core for {ty} {{
-const IDENTITY: ::ohm_sim::Identity = super::IDENTITY;
-{links}const ETH: bool = {eth};
+const LINKS: ::ohm_sim::Links = super::LINKS;
+const ETH: bool = {eth};
 
 fn new(trace: Option<&::std::path::Path>, plusargs: &[&str]) -> Self {{
 Self::new(trace, plusargs)

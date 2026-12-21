@@ -1,9 +1,9 @@
 //! `mychip`, a device written in Rust, on the AXI bridge: `SUM` reads as
-//! `OP_A` plus `OP_B`. `crate::regs` and `crate::IDENTITY` are generated
+//! `OP_A` plus `OP_B`. `crate::regs` and `crate::LINKS` are generated
 //! from `regs.rdl` and `ohm.toml`.
 
 use crate::regs::{OP_A, OP_B, SUM};
-use ohm_sim::Identity;
+use ohm_sim::Links;
 use ohm_sim::axi::Op;
 use ohm_sim::bridge::{Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
@@ -17,7 +17,7 @@ pub struct Mychip {
 }
 
 impl Device for Mychip {
-    const IDENTITY: Identity = crate::IDENTITY;
+    const LINKS: Links = crate::LINKS;
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self::default()

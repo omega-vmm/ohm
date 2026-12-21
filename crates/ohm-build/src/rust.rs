@@ -140,7 +140,10 @@ pub mod regs {{
 {regs}}}
 
 /// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
-{identity}{links}
+{identity}
+/// The PFs on each of `{name}`'s links.
+pub const LINKS: ::ohm_sim::Links = &[{all}];
+{links}
 mod model {{
     include!(concat!(env!(\"OUT_DIR\"), \"/{top}.rs\"));
 
@@ -161,6 +164,7 @@ mod conformance {{
         regs = regs(r),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
+        all = all_links(links),
         conformance = link_conformance(links),
         top = model.top,
     ))
@@ -178,7 +182,10 @@ pub mod regs {{
 {regs}}}
 
 /// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
-{identity}{links}
+{identity}
+/// The PFs on each of `{name}`'s links.
+pub const LINKS: ::ohm_sim::Links = &[{all}];
+{links}
 pub use device::{ty};
 
 /// `{name}` on the AXI bridge in Rust.
@@ -194,9 +201,19 @@ mod conformance {{
         regs = regs(r),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
+        all = all_links(links),
         conformance = link_conformance(links),
         ty = chip.device_type(),
     )
+}
+
+/// `LINKS`' elements: link 0's `IDENTITY`, then each other link's.
+fn all_links(links: &[(String, Regs)]) -> String {
+    let names = links.iter().map(|(name, _)| format!("&[{name}::IDENTITY]"));
+    std::iter::once("&[IDENTITY]".to_owned())
+        .chain(names)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A module for each link but link 0: its `regs` and `IDENTITY`.

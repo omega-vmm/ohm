@@ -18,7 +18,6 @@
 //! A custom shell is a `Chip` that uses either, or neither.
 //! `pcie_axi_bridge` is the same bridge in RTL.
 
-use crate::Identity;
 use crate::atc::{Atc, AtcRequest};
 use crate::axi::{AxiError, AxiResult, Burst, Op, Response};
 use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, req, rq_user};
@@ -26,6 +25,7 @@ use crate::chip::{
     CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
 };
 use crate::config::MAX_FNS;
+use crate::{Identity, Links};
 use pcie_link::tlp::{
     self, AT_TRANSLATED, AT_TRANSLATION_REQUEST, CplStatus, INVALIDATE_COMPLETION,
     INVALIDATE_REQUEST, ROUTE_BY_ID,
@@ -191,11 +191,8 @@ impl Bus {
 
 /// A device on an AXI bridge.
 pub trait Device: std::fmt::Debug + Sized + 'static {
-    /// Link 0's first PF.
-    const IDENTITY: Identity;
-
     /// The PFs on each link.
-    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
+    const LINKS: Links;
 
     const ETH: bool = false;
 
@@ -909,8 +906,7 @@ impl Bridge {
 }
 
 impl<D: Device> Chip for AxiBridge<D> {
-    const IDENTITY: Identity = D::IDENTITY;
-    const LINKS: &'static [&'static [Identity]] = D::LINKS;
+    const LINKS: Links = D::LINKS;
     const ETH: bool = D::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

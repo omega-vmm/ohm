@@ -6,7 +6,7 @@
 //! device as accesses, which it answers in turn, and make its DMA bursts on
 //! the bridge's slave.
 
-use ohm_sim::Identity;
+use ohm_sim::Links;
 use ohm_sim::axi::{Burst, Master, MasterOut, Response, Slave, SlaveOut};
 use ohm_sim::axis::Axis;
 use ohm_sim::bridge::{Access, Bar, Bus, Device};
@@ -157,8 +157,7 @@ impl<D: Device> Rtl<D> {
 }
 
 impl<D: Device> Chip for Rtl<D> {
-    const IDENTITY: Identity = D::IDENTITY;
-    const LINKS: &'static [&'static [Identity]] = D::LINKS;
+    const LINKS: Links = D::LINKS;
     const ETH: bool = D::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

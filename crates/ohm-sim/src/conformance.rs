@@ -15,7 +15,7 @@ fn rc<C: Chip>() -> RootComplex<C> {
 
 pub fn enumeration<C: Chip>() {
     let rc = &mut rc::<C>();
-    let id = &C::IDENTITY;
+    let id = &C::LINKS[0][0];
     assert_eq!(rc.cfg_read(spec::ID), id.id(), "vendor/device id");
     assert_eq!(
         rc.cfg_read(spec::CLASS),
@@ -148,7 +148,7 @@ pub fn each_pf_presents_itself<C: Chip>() {
 
 pub fn bar_sizing<C: Chip>() {
     let rc = &mut rc::<C>();
-    let id = &C::IDENTITY;
+    let id = &C::LINKS[0][0];
     assert_eq!(
         rc.cfg_read(spec::BAR0),
         0,
@@ -253,7 +253,7 @@ pub fn mmio_requires_memory_space_enable<C: Chip>() {
 
 pub fn mmio_outside_bar_is_unsupported<C: Chip>() {
     let rc = &mut rc::<C>();
-    let id = &C::IDENTITY;
+    let id = &C::LINKS[0][0];
     enable_bar0(rc);
     for (addr, what) in [
         (BAR0 + id.bar0_size, "past BAR0"),

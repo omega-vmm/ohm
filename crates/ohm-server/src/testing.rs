@@ -223,7 +223,7 @@ impl Drop for PcieLink {
 /// completes configuration requests as the bus it is on, decodes BAR0 once
 /// memory is enabled, and comes out of reset as it went in.
 pub fn pcie_link<C: Chip>() {
-    let id = &C::IDENTITY;
+    let id = &C::LINKS[0][0];
     for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
         assert_eq!(t.cfg_read(0), id.id());
         t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);

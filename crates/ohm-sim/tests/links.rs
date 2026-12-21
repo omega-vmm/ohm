@@ -2,11 +2,11 @@
 //! writes `DATA`, by DMA, at `ADDR` on the other, then raises MSI-X vector
 //! 0 there. Each link's registers reset with it.
 
-use ohm_sim::Identity;
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
 use ohm_sim::rc::Port;
+use ohm_sim::{Identity, Links};
 use pci_host::{BAR0, Function, HOST, enable_master, enable_msix, iova};
 use std::path::Path;
 
@@ -43,8 +43,7 @@ struct Relay {
 }
 
 impl Device for Relay {
-    const IDENTITY: Identity = LINK0;
-    const LINKS: &'static [&'static [Identity]] = &[&[LINK0], &[LINK1]];
+    const LINKS: Links = &[&[LINK0], &[LINK1]];
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self::default()

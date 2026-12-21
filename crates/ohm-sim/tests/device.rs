@@ -2,11 +2,11 @@
 //! DWs from `SRC` to `DST` when `CTRL` is written, then raises MSI-X vector
 //! 0. No RTL is involved.
 
-use ohm_sim::Identity;
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
 use ohm_sim::rc::RootComplex;
+use ohm_sim::{Identity, Links};
 use pci_host::{BAR0, Function, HOST, enable_msix};
 use std::path::Path;
 
@@ -31,23 +31,25 @@ impl Copier {
     }
 }
 
+const ID: Identity = Identity {
+    vendor_id: 0x1234,
+    device_id: 0x0ec0,
+    revision: 0,
+    class_code: 0x00ff_0000,
+    subsys_vendor_id: 0x1234,
+    subsys_id: 0,
+    bar0_size: 0x2000,
+    bar2_size: 0,
+    msix_vectors: 1,
+    msix_offset: 0x1000,
+    total_vfs: 0,
+    vf_device_id: 0,
+    ats: false,
+    caps: &[],
+};
+
 impl Device for Copier {
-    const IDENTITY: Identity = Identity {
-        vendor_id: 0x1234,
-        device_id: 0x0ec0,
-        revision: 0,
-        class_code: 0x00ff_0000,
-        subsys_vendor_id: 0x1234,
-        subsys_id: 0,
-        bar0_size: 0x2000,
-        bar2_size: 0,
-        msix_vectors: 1,
-        msix_offset: 0x1000,
-        total_vfs: 0,
-        vf_device_id: 0,
-        ats: false,
-        caps: &[],
-    };
+    const LINKS: Links = &[&[ID]];
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self::default()

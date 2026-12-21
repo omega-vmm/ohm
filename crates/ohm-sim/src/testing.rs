@@ -1,12 +1,12 @@
 //! The root complex with a chip, set up as tests start from, and `App`, the
 //! device that tests of the bridges drive.
 
-use crate::Identity;
 use crate::axi::{AxiError, Burst, Op};
 use crate::bridge::{Access, Bar, Bus, Device};
 use crate::chip::{Chip, EthIn, EthOut};
 use crate::config::{CAPS, MAX_FNS};
 use crate::rc::{Port, RootComplex};
+use crate::{Identity, Links};
 use pci_host::{HOST, HOST_SIZE, IOVA};
 use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
@@ -192,8 +192,7 @@ impl App {
 }
 
 impl Device for App {
-    const IDENTITY: Identity = IDENTITY;
-    const LINKS: &'static [&'static [Identity]] = &[&[IDENTITY, SECOND]];
+    const LINKS: Links = &[&[IDENTITY, SECOND]];
 
     fn new(_trace: Option<&Path>, _plusargs: &[&str]) -> Self {
         Self {

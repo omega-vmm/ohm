@@ -2,7 +2,7 @@
 //! interface (see `axis`) and its configuration sideband; an Ethernet
 //! port; and a clock request.
 
-use crate::Identity;
+use crate::Links;
 use crate::axi::{Beat, MAX_DWS};
 use crate::axis::Axis;
 use crate::config::MAX_FNS;
@@ -133,11 +133,8 @@ pub struct EthOut {
 pub const ETH_BEAT: usize = 4 * MAX_DWS;
 
 pub trait Chip: std::fmt::Debug + Sized + 'static {
-    /// Link 0's first PF.
-    const IDENTITY: Identity;
-
     /// The PFs on each link.
-    const LINKS: &'static [&'static [Identity]] = &[&[Self::IDENTITY]];
+    const LINKS: Links;
 
     const ETH: bool = false;
 
@@ -157,8 +154,7 @@ pub trait Chip: std::fmt::Debug + Sized + 'static {
 pub struct Link<C, const N: usize>(pub C);
 
 impl<C: Chip, const N: usize> Chip for Link<C, N> {
-    const IDENTITY: Identity = C::LINKS[N][0];
-    const LINKS: &'static [&'static [Identity]] = &[C::LINKS[N]];
+    const LINKS: Links = &[C::LINKS[N]];
     const ETH: bool = C::ETH;
 
     fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {

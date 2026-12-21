@@ -4,11 +4,11 @@
 //!
 //! The build script of a chip's crate calls `build`, which generates its
 //! register block and packages, Verilates it, and writes `chip.rs` for its
-//! `lib.rs` to include: its `regs`, its `IDENTITY`, those of each other
-//! link in a module named after it, the core's model, and `Top`, the chip
-//! on the AXI bridge in Rust. The standard IP and the simulator come from
-//! the kit this crate is part of, and the tools from its toolchain, so a
-//! chip may live anywhere.
+//! `lib.rs` to include: its `regs` and `IDENTITY`, those of each other link in
+//! a module named after it, `LINKS`, the core's model, and `Top`, the chip on
+//! the AXI bridge in Rust. The standard IP and the simulator come from the kit
+//! this crate is part of, and the tools from its toolchain, so a chip may live
+//! anywhere.
 //!
 //! A chip written in Rust has `src/lib.rs` and no `rtl/`: its device is the
 //! type its `lib.rs` names after the chip in `CamelCase`, which implements

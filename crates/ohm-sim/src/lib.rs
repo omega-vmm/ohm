@@ -25,6 +25,9 @@ pub mod rc;
 pub mod rtl;
 pub mod testing;
 
+/// The PFs on each of a chip's links, link 0's first.
+pub type Links = &'static [&'static [Identity]];
+
 /// A PF, as its configuration space presents it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
