@@ -3,6 +3,7 @@
 use crate::{ChipError, Kit, Tool};
 use pcie_sim::config::CAPS;
 use serde::Deserialize;
+use std::fmt::Write as _;
 use std::path::Path;
 
 #[derive(Debug, Deserialize)]
@@ -42,7 +43,8 @@ pub(crate) struct Field {
     pub doc: Vec<String>,
 }
 
-pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<Regs, ChipError> {
+/// Elaborates `rdl` with `rdl.py`, into its JSON.
+pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
     let script = kit.root.join("sim/chip-build/rdl.py");
     let caps = CAPS.to_string();
     let args = [
@@ -51,6 +53,31 @@ pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<Regs, ChipError> {
         "--caps".as_ref(),
         caps.as_ref(),
     ];
-    let json = crate::output(&mut kit.rdl(Tool::Python, args)?)?;
-    serde_json::from_str(&json).map_err(|e| ChipError::new(format!("rdl.py: {e}")))
+    crate::output(&mut kit.rdl(Tool::Python, args)?)
+}
+
+pub(crate) fn parse(json: &str) -> Result<Regs, ChipError> {
+    serde_json::from_str(json).map_err(|e| ChipError::new(format!("rdl.py: {e}")))
+}
+
+/// What `rdl`'s elaboration and register block are made from: the tools,
+/// the capabilities a chip may have, and the size and modification time of
+/// `rdl` and of each IP block's RDL, which it may include.
+pub(crate) fn stamp(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
+    let mut stamp = format!("{}\n{CAPS}", kit.tool(Tool::Peakrdl)?.display());
+    let mut inputs = vec![rdl.to_path_buf()];
+    for dir in kit.ip_dirs()? {
+        let files = std::fs::read_dir(&dir).map_err(|e| crate::io(&dir, &e))?;
+        inputs.extend(
+            (files.filter_map(|e| e.ok().map(|e| e.path())))
+                .filter(|p| p.extension().is_some_and(|e| e == "rdl")),
+        );
+    }
+    inputs[1..].sort();
+    for path in inputs {
+        let meta = std::fs::metadata(&path).map_err(|e| crate::io(&path, &e))?;
+        let modified = meta.modified().map_err(|e| crate::io(&path, &e))?;
+        write!(stamp, "\n{} {} {modified:?}", path.display(), meta.len()).unwrap();
+    }
+    Ok(stamp)
 }

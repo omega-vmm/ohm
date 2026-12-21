@@ -66,6 +66,7 @@ impl Model {
 #[derive(Debug, Default)]
 pub struct Verilate {
     root: Option<PathBuf>,
+    dir: Option<PathBuf>,
 }
 
 impl Verilate {
@@ -78,6 +79,15 @@ impl Verilate {
     #[must_use]
     pub fn root<P: Into<PathBuf>>(mut self, root: P) -> Self {
         self.root = Some(root.into());
+        self
+    }
+
+    /// Builds each model in `dir`, rather than in `OUT_DIR`: one for each
+    /// target, which the builds of every profile share. Two builds must
+    /// not use `dir` at once.
+    #[must_use]
+    pub fn dir<P: Into<PathBuf>>(mut self, dir: P) -> Self {
+        self.dir = Some(dir.into());
         self
     }
 
@@ -96,12 +106,13 @@ impl Verilate {
         args.extend(sources.files.iter().map(|f| f.display().to_string()));
         args.extend(["--top-module".to_owned(), top.to_owned()]);
         let prefix = format!("V{top}");
-        let obj_dir = out.join(top);
-        let stamp = obj_dir.join("verilate.stamp");
-        let fresh = verilator::stamp(&obj_dir, &prefix, &args).ok();
-        if fresh.is_none() || fresh != read(&stamp).ok() {
+        let obj_dir = match &self.dir {
+            Some(dir) => dir.join(format!("{top}-{}", cargo_env("TARGET")?)),
+            None => out.join(top),
+        };
+        if !verilator.fresh(&obj_dir, &prefix, &args) {
             verilator.build(&prefix, &obj_dir, &args)?;
-            write(&stamp, &verilator::stamp(&obj_dir, &prefix, &args)?)?;
+            verilator.record(&obj_dir, &prefix, &args)?;
         }
         for path in verilator::inputs(&obj_dir, &prefix)? {
             println!("cargo::rerun-if-changed={path}");
@@ -111,26 +122,48 @@ impl Verilate {
         }
 
         let ports = verilator::ports(&obj_dir, &prefix)?;
-        let shim = out.join(format!("{top}.cpp"));
-        write(&shim, &cpp::shim(top, &ports))?;
         write(&out.join(format!("{top}.rs")), &rust::model(top, &ports))?;
-        cc::Build::new()
-            .cpp(true)
-            .std("c++17")
-            .file(&shim)
-            .include(&obj_dir)
-            .include(&include)
-            .include(include.join("vltstd"))
-            .warnings(false)
-            .try_compile(&format!("{top}_shim"))
-            .map_err(BuildError::Compile)?;
+        let shim = format!("{top}_shim");
+        let source = cpp::shim(top, &ports);
+        let header = read(&obj_dir.join(format!("{prefix}.h")))?;
+        let stamp = obj_dir.join(format!("{shim}.stamp"));
+        let made = format!("{:x}", hash(&(&source, &header)));
+        if read(&stamp).ok().as_deref() != Some(&made) {
+            let path = obj_dir.join(format!("{shim}.cpp"));
+            write(&path, &source)?;
+            cc::Build::new()
+                .cpp(true)
+                .std("c++17")
+                .file(&path)
+                .include(&obj_dir)
+                .include(&include)
+                .include(include.join("vltstd"))
+                .opt_level(2)
+                .debug(false)
+                .warnings(false)
+                .out_dir(&obj_dir)
+                .cargo_metadata(false)
+                .try_compile(&shim)
+                .map_err(BuildError::Compile)?;
+            write(&stamp, &made)?;
+        }
         println!("cargo::rustc-link-search=native={}", obj_dir.display());
+        println!("cargo::rustc-link-lib=static={shim}");
         println!("cargo::rustc-link-lib=static={prefix}");
         Ok(Model {
             top: top.to_owned(),
             ports,
         })
     }
+}
+
+/// A hash of `value`, to stamp what a build was made from: the same for
+/// as long as the build script is.
+fn hash(value: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::hash::DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Links Verilator's runtime and the C++ library, once the models are built.

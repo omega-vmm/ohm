@@ -4,11 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::port::Port;
-use crate::{BuildError, Tool, Toolchain, output, read, run};
+use crate::{BuildError, Tool, Toolchain, output, read, run, write};
 
 /// How the model is compiled: for speed, where Verilator's default is for
 /// size, as tests run millions of cycles.
 const OPTIMIZE: [&str; 2] = ["OPT_FAST=-O2", "OPT_GLOBAL=-O2"];
+
+/// Where a model's build records what it was built from.
+const STAMP: &str = "verilate.stamp";
 
 pub(crate) struct Verilator {
     bin: PathBuf,
@@ -36,9 +39,17 @@ impl Verilator {
         obj_dir: &Path,
         args: &[String],
     ) -> Result<(), BuildError> {
-        // From scratch: make's dependency files in a previous build would
-        // point into whichever Verilator made it.
-        drop(std::fs::remove_dir_all(obj_dir));
+        // Objects whose sources are as they were are kept, Verilator's
+        // runtime among them; but make's dependency files point into the
+        // Verilator that wrote them, so another starts from scratch.
+        let stamp = read(&obj_dir.join(STAMP)).unwrap_or_default();
+        if stamp.lines().next() != Some(&*self.bin.to_string_lossy()) {
+            drop(std::fs::remove_dir_all(obj_dir));
+        }
+        std::fs::create_dir_all(obj_dir).map_err(|source| BuildError::Io {
+            path: obj_dir.to_path_buf(),
+            source,
+        })?;
         let mut command = Command::new(&self.bin);
         if let Ok(flags) = std::env::var("CARGO_MAKEFLAGS") {
             command.env("MAKEFLAGS", flags);
@@ -57,6 +68,47 @@ impl Verilator {
             .args(["-CFLAGS", "-fPIC", "-Mdir"])
             .arg(obj_dir)
             .args(args))
+    }
+
+    /// Whether the model in `obj_dir` was built by this Verilator from
+    /// `args`, and from its inputs as they are now.
+    pub(crate) fn fresh(&self, obj_dir: &Path, prefix: &str, args: &[String]) -> bool {
+        let now = self.stamp(obj_dir, prefix, args).ok();
+        now.is_some() && now == read(&obj_dir.join(STAMP)).ok()
+    }
+
+    /// Records what the model in `obj_dir` was built from, once it is.
+    pub(crate) fn record(
+        &self,
+        obj_dir: &Path,
+        prefix: &str,
+        args: &[String],
+    ) -> Result<(), BuildError> {
+        write(&obj_dir.join(STAMP), &self.stamp(obj_dir, prefix, args)?)
+    }
+
+    /// What a build of `prefix` in `obj_dir` depends on: this Verilator on
+    /// its first line, then its arguments, and the size and modification
+    /// time of each input it read.
+    fn stamp(&self, obj_dir: &Path, prefix: &str, args: &[String]) -> Result<String, BuildError> {
+        let mut stamp = format!(
+            "{}\n{} {}",
+            self.bin.display(),
+            OPTIMIZE.join(" "),
+            args.join(" ")
+        );
+        for path in inputs(obj_dir, prefix)? {
+            let meta = std::fs::metadata(&path).map_err(|source| BuildError::Io {
+                path: path.clone().into(),
+                source,
+            })?;
+            let modified = meta.modified().map_err(|source| BuildError::Io {
+                path: path.clone().into(),
+                source,
+            })?;
+            write!(stamp, "\n{path} {} {modified:?}", meta.len()).unwrap();
+        }
+        Ok(stamp)
     }
 }
 
@@ -104,22 +156,4 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, BuildErro
         });
     }
     Ok(ports)
-}
-
-/// What a build of `prefix` in `obj_dir` depends on: its arguments, and the
-/// size and modification time of each input it read.
-pub(crate) fn stamp(obj_dir: &Path, prefix: &str, args: &[String]) -> Result<String, BuildError> {
-    let mut stamp = OPTIMIZE.join(" ") + " " + &args.join(" ");
-    for path in inputs(obj_dir, prefix)? {
-        let meta = std::fs::metadata(&path).map_err(|source| BuildError::Io {
-            path: path.clone().into(),
-            source,
-        })?;
-        let modified = meta.modified().map_err(|source| BuildError::Io {
-            path: path.clone().into(),
-            source,
-        })?;
-        write!(stamp, "\n{path} {} {modified:?}", meta.len()).unwrap();
-    }
-    Ok(stamp)
 }

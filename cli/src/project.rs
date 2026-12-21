@@ -32,7 +32,7 @@ impl Project {
         })?;
         let chip = Chip::open(&dir)?;
         resolve(kit, &chip.dir)?;
-        let out = chip.dir.join("target");
+        let out = chip.out();
         let manifest = glue::write(kit, &chip, &out.join("crate"))?;
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| kit.root.join("target"), PathBuf::from);

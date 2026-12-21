@@ -235,6 +235,11 @@ impl Chip {
         Ok(design)
     }
 
+    /// Its `target/`: what is generated from it, its crate, and its logs.
+    pub fn out(&self) -> PathBuf {
+        self.dir.join("target")
+    }
+
     /// Its lock file, `ohm.lock`.
     pub fn lock_path(&self) -> PathBuf {
         self.dir.join(LOCK)
@@ -253,8 +258,22 @@ impl Chip {
         library: &Path,
     ) -> Result<rdl::Regs, ChipError> {
         let rdl = self.dir.join(format!("{file}.rdl"));
-        let regs = rdl::elaborate(kit, &rdl)?;
         let addrmap = self.addrmap(file);
+        let blocks = [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")];
+        // PeakRDL runs only when what it is made from has changed.
+        let (json, stamp) = (
+            scratch.join(format!("{addrmap}.json")),
+            scratch.join(format!("{addrmap}.stamp")),
+        );
+        let made = rdl::stamp(kit, &rdl)?;
+        let fresh = read(&stamp).is_ok_and(|s| s == made)
+            && blocks.iter().all(|f| library.join(f).is_file());
+        let elaborated = if fresh {
+            read(&json)?
+        } else {
+            rdl::elaborate(kit, &rdl)?
+        };
+        let regs = rdl::parse(&elaborated)?;
         if regs.name != addrmap {
             return Err(ChipError::new(format!(
                 "{}: the addrmap is {}; name it {addrmap}",
@@ -264,13 +283,17 @@ impl Chip {
         }
         (pcie.check(regs.size))
             .map_err(|e| ChipError::new(format!("{}: {e}", self.manifest_path().display())))?;
-        let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
-        let args = args
-            .into_iter()
-            .chain([scratch.as_os_str(), rdl.as_os_str()]);
-        output(&mut kit.rdl(Tool::Peakrdl, args)?)?;
-        for file in [format!("{addrmap}.sv"), format!("{addrmap}_pkg.sv")] {
-            write(&library.join(&file), &read(&scratch.join(&file))?)?;
+        if !fresh {
+            let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
+            let args = args
+                .into_iter()
+                .chain([scratch.as_os_str(), rdl.as_os_str()]);
+            output(&mut kit.rdl(Tool::Peakrdl, args)?)?;
+            for file in &blocks {
+                write(&library.join(file), &read(&scratch.join(file))?)?;
+            }
+            write(&json, &elaborated)?;
+            write(&stamp, &made)?;
         }
         Ok(regs)
     }
@@ -360,16 +383,27 @@ fn try_build(dir: &Path) -> Result<(), ChipError> {
             chip.name
         )));
     }
-    let rdls = chip.manifest.link.keys().map(|l| format!("{l}.rdl"));
-    for path in ["regs.rdl".to_owned(), LOCK.to_owned()]
+    // Not the lock when it is not there, as Cargo would then run this every
+    // build: it appears with a git dependency, which changes `ohm.toml`.
+    let rdls = (chip.manifest.link.keys()).map(|l| chip.dir.join(format!("{l}.rdl")));
+    let lock = Some(chip.lock_path()).filter(|p| p.is_file());
+    for path in [chip.manifest_path(), chip.dir.join("regs.rdl")]
         .into_iter()
         .chain(rdls)
+        .chain(lock)
     {
-        println!("cargo::rerun-if-changed={}", dir.join(path).display());
+        println!("cargo::rerun-if-changed={}", path.display());
     }
     println!("cargo::rerun-if-env-changed=OHM_CACHE");
     let kit = Kit::here()?;
-    let generated = chip.generate(&kit, &out)?;
+    // What is generated and Verilated goes in the chip's `target/`, where
+    // the builds of every profile share it, one at a time.
+    let work = chip.out();
+    std::fs::create_dir_all(&work).map_err(|e| io(&work, &e))?;
+    let lock = work.join(".lock");
+    let held = std::fs::File::create(&lock).map_err(|e| io(&lock, &e))?;
+    held.lock().map_err(|e| io(&lock, &e))?;
+    let generated = chip.generate(&kit, &work)?;
     if chip.rust() {
         let code = rust::device(&chip, &generated.regs, &generated.links);
         return write_formatted(&out.join("chip.rs"), &code);
@@ -377,6 +411,7 @@ fn try_build(dir: &Path) -> Result<(), ChipError> {
     let sources = chip.design(&kit, &generated)?.sources()?;
     let model = verilate::Verilate::new()
         .root(&kit.root)
+        .dir(work.join("verilated"))
         .model(&chip.name, &sources)?;
     verilate::link()?;
     let svh = read(&kit.root.join(SVH))?;
