@@ -28,6 +28,9 @@ struct Args {
     /// A kernel module for the guests to load, as a chip's driver.
     #[arg(long = "module", value_name = "KO", global = true)]
     modules: Vec<PathBuf>,
+    /// A file for the guests' `PATH`, as one of a chip's `guest/`.
+    #[arg(long = "file", value_name = "FILE", global = true)]
+    files: Vec<PathBuf>,
     #[command(subcommand)]
     test: Test,
 }
@@ -53,7 +56,8 @@ enum Test {
         #[arg(long = "link", value_name = "NAME=CHECK", value_parser = link)]
         links: Vec<(String, String)>,
         /// A link whose guest is Ubuntu's cloud image, with the out-of-tree
-        /// drivers, `e2e-guest` and `ohm-guest` on its seed disk.
+        /// drivers, `e2e-guest`, `ohm-guest` and the files of `--file` on
+        /// its seed disk: `host` for link 0's.
         #[arg(long, value_name = "NAME")]
         ubuntu: Vec<String>,
         /// Echo what comes to the machine's bridge of taps, for a chip with
@@ -76,9 +80,13 @@ enum Test {
 /// The modules of `--module`.
 static MODULES: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
+/// The files of `--file`.
+static FILES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
 fn main() -> ExitCode {
     let args = Args::parse();
     MODULES.get_or_init(|| args.modules);
+    FILES.get_or_init(|| args.files);
     let status = match args.test {
         Test::Chip {
             iommu,
@@ -114,14 +122,14 @@ fn omega_vmm() -> Result<PathBuf> {
     Ok(toolchain()?.omega_vmm()?)
 }
 
-/// omega-vmm's guest image, with the chips' overlay over it: `ohm-guest`
-/// and the modules of `--module`.
+/// omega-vmm's guest image, with the chips' overlay over it: `ohm-guest`,
+/// the modules of `--module` and the files of `--file`.
 fn run(name: &str) -> Result<Run> {
     let omega_vmm = omega_vmm()?;
     let build = omega_vmm.join("build");
     let out = top().join("target/e2e").join(name);
     let overlay = out.join("chips.cpio");
-    ohm_toolchain::overlay(&overlay, &ohm_guest(), modules())?;
+    ohm_toolchain::overlay(&overlay, &ohm_guest(), modules(), files())?;
     let image = Image {
         vmm: omega_vmm.join("target/release/omega-vmm"),
         kernel: build.join("vmlinuz"),
@@ -133,6 +141,10 @@ fn run(name: &str) -> Result<Run> {
 
 fn modules() -> &'static [PathBuf] {
     MODULES.get().map_or(&[], Vec::as_slice)
+}
+
+fn files() -> &'static [PathBuf] {
+    FILES.get().map_or(&[], Vec::as_slice)
 }
 
 fn ohm_guest() -> PathBuf {
@@ -191,7 +203,7 @@ fn chip(
     }
     args.extend(server[1..].iter().map(String::as_str));
     run.server(program, "sim", &args)?;
-    let boot = |run: &Run, console: Option<&str>, check: &str, addr: &str| {
+    let boot = |run: &Run, name: &str, console: Option<&str>, check: &str, addr: &str| {
         let link = format!("addr={addr},bus=rp0");
         let args = [
             "--iommu",
@@ -201,25 +213,24 @@ fn chip(
             "--pcie-link",
             &link,
         ];
-        match console {
-            Some(name) if ubuntu.iter().any(|u| u == name) => {
-                let mut vmm = run.ubuntu(name, &ubuntu_check(check), &guest_files()?)?;
-                vmm.args(args);
-                run.start_as(console, vmm)
-            }
-            _ => run.boot_as(console, check, &args),
+        if ubuntu.iter().any(|u| u == name) {
+            let mut vmm = run.ubuntu(name, &ubuntu_check(check), &guest_files()?)?;
+            vmm.args(args);
+            run.start_as(console, vmm)
+        } else {
+            run.boot_as(console, check, &args)
         }
     };
     let mut others = Vec::new();
     for ((name, check), addr) in links.iter().zip(&addrs[1..]) {
-        let mut vm = boot(&run, Some(name), check, addr)?;
+        let mut vm = boot(&run, name, Some(name), check, addr)?;
         if !vm.step(Some(READY)) {
             ensure!(vm.wait()? != 0, "{name}'s guest exited before step {READY}");
             return Ok(1);
         }
         others.push(vm);
     }
-    let mut status = boot(&run, None, check, &addrs[0])?.wait()?;
+    let mut status = boot(&run, "host", None, check, &addrs[0])?.wait()?;
     for ((name, _), vm) in links.iter().zip(&mut others) {
         if vm.child.try_wait()?.is_some() {
             println!(
@@ -259,18 +270,19 @@ runcmd:
     )
 }
 
-/// The guests' checks, the modules of `--module`, and the packages the
-/// toolchain gives the cloud image.
+/// The guests' checks, the modules of `--module`, the files of `--file`,
+/// and the packages the toolchain gives the cloud image.
 fn guest_files() -> Result<Vec<PathBuf>> {
-    let mut files = vec![
+    let mut seed = vec![
         omega_vmm()?.join(format!("target/{MUSL}/release/e2e-guest")),
         ohm_guest(),
     ];
     for deb in fs::read_dir(toolchain()?.debs())? {
-        files.push(deb?.path());
+        seed.push(deb?.path());
     }
-    files.extend(modules().iter().cloned());
-    Ok(files)
+    seed.extend(modules().iter().cloned());
+    seed.extend(files().iter().cloned());
+    Ok(seed)
 }
 
 /// The hierarchy `ohm-guest fabric` describes, hot-plugging at each step it

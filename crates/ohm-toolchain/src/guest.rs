@@ -11,8 +11,14 @@ use std::path::{Path, PathBuf};
 /// removes the devices it swaps.
 const AGENT: &str = "#!/bin/sh\nohm-guest dev </dev/null >/dev/null 2>&1 &\n";
 
-/// Writes the overlay to `out`: `ohm_guest` and `modules`.
-pub fn overlay(out: &Path, ohm_guest: &Path, modules: &[PathBuf]) -> Result<(), ToolchainError> {
+/// Writes the overlay to `out`: `ohm_guest`, `modules`, and `files` in
+/// `/bin`.
+pub fn overlay(
+    out: &Path,
+    ohm_guest: &Path,
+    modules: &[PathBuf],
+    files: &[PathBuf],
+) -> Result<(), ToolchainError> {
     let mut cpio = Cpio::default();
     for dir in ["bin", "lib", "lib/modules", "etc", "etc/init.d"] {
         cpio.entry(dir, 0o040_755, &[]);
@@ -21,6 +27,10 @@ pub fn overlay(out: &Path, ohm_guest: &Path, modules: &[PathBuf]) -> Result<(), 
     for module in modules {
         let name = module.file_name().unwrap_or_default().to_string_lossy();
         cpio.entry(&format!("lib/modules/{name}"), 0o100_644, &read(module)?);
+    }
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        cpio.entry(&format!("bin/{name}"), 0o100_755, &read(file)?);
     }
     cpio.entry("etc/init.d/ohm-dev", 0o100_755, AGENT.as_bytes());
     let bytes = cpio.finish();

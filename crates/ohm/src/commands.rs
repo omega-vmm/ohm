@@ -86,12 +86,15 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
             project.chip.manifest_path().display()
         );
     };
-    let ubuntu = manifest.link.values().any(|l| l.os == Os::Ubuntu);
+    let ubuntu = manifest.os == Os::Ubuntu || manifest.link.values().any(|l| l.os == Os::Ubuntu);
     let guest = Guest::prepare(kit, project, ubuntu)?;
     project::build_kit(kit, &["ohm-e2e"], None)?;
     let mut runner = Command::new(project.target.join("release/ohm-e2e"));
     for module in guest.modules() {
         runner.arg("--module").arg(module);
+    }
+    for file in &guest.files {
+        runner.arg("--file").arg(file);
     }
     runner.args([
         "chip",
@@ -100,6 +103,9 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
         "--check",
         &check.with(&manifest.params).to_string(),
     ]);
+    if manifest.os == Os::Ubuntu {
+        runner.args(["--ubuntu", "host"]);
+    }
     for (name, link) in &manifest.link {
         let Some(check) = &link.e2e else {
             bail!("link {name} has no e2e, the check of the guest on it");

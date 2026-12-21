@@ -198,6 +198,24 @@ impl Chip {
         Ok(Some((dir, name)))
     }
 
+    /// The files of its `guest/`, which each guest has in its `PATH`.
+    pub fn guest_files(&self) -> Result<Vec<PathBuf>, ChipError> {
+        let dir = self.dir.join("guest");
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let entries = std::fs::read_dir(&dir).map_err(|e| io(&dir, e))?;
+        let mut files = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| io(&dir, e))?.path();
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+        files.sort();
+        Ok(files)
+    }
+
     /// The name of its device's type, if it is written in Rust.
     pub fn device_type(&self) -> String {
         camel_case(&self.name)

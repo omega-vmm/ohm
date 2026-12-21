@@ -82,8 +82,11 @@ fn sums() {
 
 `ohm new mychip --template rust` writes the logic in `src/lib.rs` instead.
 A chip with no standard class driver keeps its own in `driver/`, as a
-`Kbuild` and C sources. Nothing ohm generates is committed: it goes in
-`target/`, and the driver's headers in `driver/gen/`.
+`Kbuild` and C sources. The files of `guest/` are in the guest's `PATH`,
+so `e2e` in `[chip]` can name one as the guest's check of the chip, and
+`os = "ubuntu"` boots that guest on Ubuntu's cloud image. Nothing ohm
+generates is committed: it goes in `target/`, and the driver's headers in
+`driver/gen/`.
 
 ## Your logic sees AXI
 

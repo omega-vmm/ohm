@@ -12,8 +12,12 @@ pub struct Manifest {
     #[serde(default)]
     pub ethernet: bool,
     /// The guest's check of the chip: `e2e-guest`, for a chip of a standard
-    /// class, or `ohm-guest`, and their arguments.
+    /// class, `ohm-guest`, or a file of the chip's `guest/`, and their
+    /// arguments.
     pub e2e: Option<Check>,
+    /// The OS of link 0's guest.
+    #[serde(default)]
+    pub os: Os,
     /// Constants of the chip that its RTL, its tests and its checks share:
     /// `<chip>_params_pkg` in SystemVerilog, `params` in Rust, and in a
     /// check an argument `{NAME}`.
