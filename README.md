@@ -141,6 +141,23 @@ need no root. `kubectl` and `helm` are on its `PATH`, and CoreDNS answers
 for Services. Its images are kept on a disk in `target/` from run to run,
 so a rebuild pulls only the layers that changed.
 
+### The lab
+
+`ohm up` boots the same guest and keeps it: a lab, which runs until
+`ohm down`. It loads the driver, puts `guest/` on the `PATH`, pushes the
+image and installs the chart, then returns; run it again to do it again in
+the running lab. The lab boots from a disk ohm bakes once from Ubuntu's
+cloud image, with k3s and Helm in it, and reaches k3s in about 10 seconds.
+Its disks stay in `target/lab/` until `ohm lab reset`.
+
+```sh
+ohm up
+ohm exec mychip-e2e               # a command in the lab, as root
+ohm kubectl get pods
+ohm logs deploy/mychip            # a pod's logs; with none named, the console
+ohm down
+```
+
 ## Commands
 
 | | |
@@ -150,6 +167,9 @@ so a rebuild pulls only the layers that changed.
 | `ohm test` | Run the chip's tests, and the conformance tests every chip passes |
 | `ohm dev` | Boot a guest and swap in each build. Ctrl-A `r` rebuilds, `t` tests, `q` quits |
 | `ohm e2e` | Boot a guest and run the chip's check through its driver |
+| `ohm up`, `down` | Boot the chip's lab and make the chip live in it, or power it off |
+| `ohm exec`, `kubectl`, `logs` | Run a command or kubectl in the lab, or show its logs |
+| `ohm lab reset` | Power the lab off and throw its disks away |
 | `ohm build` | Build the chip's server, and its driver |
 | `ohm synth` | Synthesize with Yosys; fail on latches; report cells and logic depth |
 | `ohm docs` | Write HTML documentation of the registers |

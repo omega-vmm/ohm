@@ -1,6 +1,7 @@
 //! The commands on a chip: check, test, build, e2e, synth, docs and dist;
 //! and `toolchain`.
 
+use crate::image::Kubernetes;
 use crate::project::{self, Project};
 use crate::vm::Guest;
 use crate::{status, ui};
@@ -88,6 +89,25 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
     };
     let ubuntu = manifest.os == Os::Ubuntu || manifest.link.values().any(|l| l.os == Os::Ubuntu);
     let guest = Guest::prepare(kit, project, ubuntu)?;
+    let kubernetes = match project.chip.dockerfile() {
+        Some(dockerfile) => {
+            ensure!(
+                manifest.os == Os::Ubuntu,
+                "{} is for pods, which need os = \"ubuntu\" in [chip]",
+                dockerfile.display()
+            );
+            let images = project.out.join("images.ext4");
+            let chip = &project.chip;
+            Some(Kubernetes::prepare(
+                kit,
+                chip,
+                Some(&dockerfile),
+                &project.out,
+                &images,
+            )?)
+        }
+        None => None,
+    };
     project::build_kit(kit, &["ohm-e2e"], None)?;
     let mut runner = Command::new(project.target.join("release/ohm-e2e"));
     for module in guest.modules() {
@@ -106,7 +126,7 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
     if manifest.os == Os::Ubuntu {
         runner.args(["--ubuntu", "host"]);
     }
-    if let Some(kubernetes) = &guest.kubernetes {
+    if let Some(kubernetes) = &kubernetes {
         runner.args(["--registry", &kubernetes.registry, "--images"]);
         runner.arg(&kubernetes.images);
         if let Some(chart) = &kubernetes.chart {

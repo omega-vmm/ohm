@@ -1,14 +1,12 @@
 //! What a guest with the chip in it needs: omega-vmm and its guest image,
 //! and over that image the chip's overlay: `ohm-guest`, the chip's driver,
-//! if it has one, and the files of its `guest/`; and on Ubuntu, for a chip
-//! with a `Dockerfile`, Kubernetes and the chip's image.
+//! if it has one, and the files of its `guest/`.
 
 use crate::driver::Driver;
-use crate::image::Kubernetes;
 use crate::project::{self, Project};
 use crate::ui;
-use anyhow::{Result, ensure};
-use ohm_build::{Kit, Os};
+use anyhow::Result;
+use ohm_build::Kit;
 use ohm_toolchain::Component;
 use std::path::PathBuf;
 
@@ -17,13 +15,13 @@ const MUSL: &str = "x86_64-unknown-linux-musl";
 pub(crate) struct Guest {
     /// The omega-vmm checkout, built.
     pub(crate) omega_vmm: PathBuf,
+    /// `ohm-guest`, ohm's program in the guest, built for it.
+    pub(crate) program: PathBuf,
     /// The chip's overlay of the guest image.
     pub(crate) overlay: PathBuf,
     pub(crate) driver: Option<Driver>,
     /// The files of the chip's `guest/`.
     pub(crate) files: Vec<PathBuf>,
-    /// Kubernetes, for link 0's guest on Ubuntu.
-    pub(crate) kubernetes: Option<Kubernetes>,
 }
 
 impl Guest {
@@ -45,31 +43,15 @@ impl Guest {
             modules.push(driver.build(kit)?);
         }
         let files = project.chip.guest_files()?;
-        let kubernetes = match project.chip.dockerfile() {
-            Some(dockerfile) => {
-                ensure!(
-                    project.chip.manifest.os == Os::Ubuntu,
-                    "{} is for pods, which need os = \"ubuntu\" in [chip]",
-                    dockerfile.display()
-                );
-                Some(Kubernetes::prepare(
-                    kit,
-                    &project.chip,
-                    &dockerfile,
-                    &project.out,
-                )?)
-            }
-            None => None,
-        };
         let overlay = project.out.join("guest.cpio");
         let ohm_guest = (project.target).join(MUSL).join("release/ohm-guest");
         ohm_toolchain::overlay(&overlay, &ohm_guest, &modules, &files)?;
         Ok(Self {
             omega_vmm,
+            program: ohm_guest,
             overlay,
             driver,
             files,
-            kubernetes,
         })
     }
 

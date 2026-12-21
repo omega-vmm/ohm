@@ -9,9 +9,9 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-/// Starts `ohm-guest dev`, which loads the drivers `ohm dev` sends and
+/// Starts `ohm-guest agent`, which loads the drivers `ohm dev` sends and
 /// removes the devices it swaps.
-const AGENT: &str = "#!/bin/sh\nohm-guest dev </dev/null >/dev/null 2>&1 &\n";
+const AGENT: &str = "#!/bin/sh\nohm-guest agent </dev/null >/dev/null 2>&1 &\n";
 
 /// The name of the registry on the host in a guest's image names.
 pub const REGISTRY: &str = "ohm.local";

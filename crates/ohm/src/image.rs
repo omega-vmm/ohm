@@ -26,19 +26,28 @@ pub(crate) struct Kubernetes {
 }
 
 impl Kubernetes {
-    /// Builds the image of `chip`'s `dockerfile` and pushes it, with the
-    /// images of k3s's own pods, to the registry, which it starts unless it is
-    /// running; makes the disk of images in `out` unless it is there; and
-    /// packages the chip's chart, if it has one, in `out`.
-    pub(crate) fn prepare(kit: &Kit, chip: &Chip, dockerfile: &Path, out: &Path) -> Result<Self> {
+    /// Builds the image of `chip`'s `dockerfile`, if it has one, and pushes
+    /// it, with the images of k3s's own pods, to the registry, which it
+    /// starts unless it is running; makes the disk of images, `images`,
+    /// unless it is there; and packages the chip's chart, if it has one, in
+    /// `out`.
+    pub(crate) fn prepare(
+        kit: &Kit,
+        chip: &Chip,
+        dockerfile: Option<&Path>,
+        out: &Path,
+        images: &Path,
+    ) -> Result<Self> {
         let k3s = &kit.toolchain.spec.k3s;
         let registry = registry(&k3s.registry)?;
-        let image = format!("{registry}/{}", chip.name);
-        ui::status("Building", &format!("image {}", chip.name));
-        run(docker(&["build", "--quiet", "--tag", &image, "--file"])
-            .arg(dockerfile)
-            .arg(&chip.dir))?;
-        run(&mut docker(&["push", "--quiet", &image]))?;
+        if let Some(dockerfile) = dockerfile {
+            let image = format!("{registry}/{}", chip.name);
+            ui::status("Building", &format!("image {}", chip.name));
+            run(docker(&["build", "--quiet", "--tag", &image, "--file"])
+                .arg(dockerfile)
+                .arg(&chip.dir))?;
+            run(&mut docker(&["push", "--quiet", &image]))?;
+        }
         for system in &k3s.images {
             let name = system.strip_prefix("docker.io/").unwrap_or(system);
             let name = name.split('@').next().unwrap_or(name);
@@ -49,11 +58,10 @@ impl Kubernetes {
             run(&mut docker(&["tag", system, &pushed]))?;
             run(&mut docker(&["push", "--quiet", &pushed]))?;
         }
-        let images = out.join("images.ext4");
         if !images.exists() {
             run(Command::new("mke2fs")
                 .args(["-q", "-t", "ext4", "-L", "ohm-images"])
-                .arg(&images)
+                .arg(images)
                 .arg("64G"))?;
         }
         let chart = match chip.chart() {
@@ -62,7 +70,7 @@ impl Kubernetes {
         };
         Ok(Self {
             registry,
-            images,
+            images: images.to_owned(),
             chart,
         })
     }

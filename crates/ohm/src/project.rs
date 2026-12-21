@@ -22,23 +22,9 @@ pub(crate) struct Project {
 }
 
 impl Project {
-    /// The chip in `dir`.
+    /// The chip in `dir` or above it, resolved, with its glue written.
     pub(crate) fn open(kit: &Kit, dir: &Path) -> Result<Self> {
-        // A manifest that does not parse is taken for the chip's, so that
-        // what is wrong with it is shown.
-        let is_chip = |d: &Path| {
-            ohm_package::Package::open(d).map_or_else(
-                |_| d.join(ohm_package::MANIFEST).is_file(),
-                |p| p.tables.contains_key("chip"),
-            )
-        };
-        let dir = root(dir, is_chip).with_context(|| {
-            format!(
-                "{} is not in a chip: no ohm.toml with a [chip] here or above",
-                dir.display()
-            )
-        })?;
-        let chip = Chip::open(&dir)?;
+        let chip = chip(dir)?;
         resolve(kit, &chip.dir)?;
         let out = chip.out();
         let manifest = glue::write(kit, &chip, &out.join("crate"))?;
@@ -114,6 +100,25 @@ impl Project {
         let others = self.chip.manifest.link.keys().map(String::as_str);
         std::iter::once("host").chain(others).collect()
     }
+}
+
+/// The chip in `dir` or above it, as it is: neither resolved nor built.
+pub(crate) fn chip(dir: &Path) -> Result<Chip> {
+    // A manifest that does not parse is taken for the chip's, so that what
+    // is wrong with it is shown.
+    let is_chip = |d: &Path| {
+        ohm_package::Package::open(d).map_or_else(
+            |_| d.join(ohm_package::MANIFEST).is_file(),
+            |p| p.tables.contains_key("chip"),
+        )
+    };
+    let dir = root(dir, is_chip).with_context(|| {
+        format!(
+            "{} is not in a chip: no ohm.toml with a [chip] here or above",
+            dir.display()
+        )
+    })?;
+    Ok(Chip::open(&dir)?)
 }
 
 /// The package directory at or above `dir` that `is` takes.

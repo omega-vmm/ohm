@@ -11,7 +11,7 @@
 //!
 //! The chip's driver, if it names one, is watched too, and rebuilt when it
 //! or the chip changes. Each new build of its module goes to each guest
-//! over vsock, to `ohm-guest dev`, which loads it in place of the last.
+//! over vsock, to `ohm-guest agent`, which loads it in place of the last.
 //! Before a swap, that agent also removes the old device while it can
 //! still answer, for drivers, as virtio's, that wait on a device gone.
 //!
@@ -21,8 +21,6 @@
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -31,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::agent::Agent;
 use crate::console::{self, Key};
 use crate::driver::Driver;
 use crate::project::Project;
@@ -40,9 +39,6 @@ use ohm_build::{Fetch, Kit};
 
 /// How often the sources are looked at.
 const POLL: Duration = Duration::from_millis(250);
-
-/// The guest's vsock port of `ohm-guest dev`.
-const AGENT: u32 = 5000;
 
 pub(crate) fn run(kit: &Kit, ctx: &Project, tap: &str, trace: bool, args: &[String]) -> Result<()> {
     let image = Guest::prepare(kit, ctx, false)?;
@@ -391,7 +387,7 @@ impl Watcher<'_> {
         for ((api, vsock), socket) in guests {
             // Without the agent, a driver that lets go of a device gone
             // still lets go.
-            drop(ask(vsock, b"unplug\n"));
+            drop(Agent::new(vsock).unplug());
             let link = format!("addr=unix:{}", socket.display());
             remote(&self.omega_vmm, api, &["plug", "rp0", "--pcie-link", &link])?;
         }
@@ -402,9 +398,8 @@ impl Watcher<'_> {
     /// Loads `module`, a build of `driver`, in each guest.
     fn load(&self, driver: &Driver, module: &[u8]) -> Result<()> {
         for (link, vsock) in self.links.iter().zip(&self.vsocks) {
-            let mut request = format!("load {} {}\n", driver.name, module.len()).into_bytes();
-            request.extend(module);
-            ask(vsock, &request).with_context(|| format!("{link}'s guest"))?;
+            (Agent::new(vsock).load(&driver.name, module))
+                .with_context(|| format!("{link}'s guest"))?;
         }
         Ok(())
     }
@@ -465,26 +460,6 @@ fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
         .map(|(p, _)| p);
     let removed = old.keys().filter(|p| !new.contains_key(*p));
     changed.chain(removed).cloned().collect()
-}
-
-/// Asks `ohm-guest dev`, in the guest whose vsock is at `vsock`, for
-/// `request`.
-fn ask(vsock: &Path, request: &[u8]) -> Result<()> {
-    let mut stream = UnixStream::connect(vsock)?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    writeln!(stream, "CONNECT {AGENT}")?;
-    reader.read_line(&mut line)?;
-    ensure!(line.starts_with("OK "), "ohm-guest dev is not listening");
-    stream.write_all(request)?;
-    line.clear();
-    reader.read_line(&mut line)?;
-    match line.trim_end() {
-        "ok" => Ok(()),
-        "" => anyhow::bail!("ohm-guest dev did not answer"),
-        why => anyhow::bail!("{why}"),
-    }
 }
 
 /// Runs `omega-remote`, of `omega_vmm`, on the VMM whose API is at `api`.
