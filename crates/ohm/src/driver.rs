@@ -4,10 +4,11 @@
 //! module against the guest's kernel.
 
 use crate::project::Project;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use ohm_build::{Kit, Tool};
+use ohm_cache::run;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::SystemTime;
 
 /// The compiler the guest's kernel is built with.
@@ -69,16 +70,14 @@ impl Driver {
                 "-o".as_ref(),
                 header.as_os_str(),
             ];
-            quiet(&mut kit.rdl(Tool::Peakrdl, args)?)?;
+            run(&mut kit.rdl(Tool::Peakrdl, args)?)?;
         }
-        quiet(
-            Command::new("make")
-                .arg("-C")
-                .arg(&self.kernel)
-                .arg(format!("M={}", self.dir.display()))
-                .arg(format!("CC={CC}"))
-                .args(["modules", "compile_commands.json"]),
-        )?;
+        run(Command::new("make")
+            .arg("-C")
+            .arg(&self.kernel)
+            .arg(format!("M={}", self.dir.display()))
+            .arg(format!("CC={CC}"))
+            .args(["modules", "compile_commands.json"]))?;
         Ok(self.module())
     }
 
@@ -112,16 +111,4 @@ fn kernel(omega_vmm: &Path) -> Result<PathBuf> {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
-}
-
-/// Runs `command`, its output shown only if it fails.
-fn quiet(command: &mut Command) -> Result<()> {
-    let out = command.stdin(Stdio::null()).output()?;
-    ensure!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr).trim_end()
-    );
-    Ok(())
 }

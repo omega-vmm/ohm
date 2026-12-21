@@ -371,16 +371,11 @@ impl Watcher<'_> {
 
     /// Builds the server, its output shown only if it fails.
     fn build(&self) -> Result<()> {
-        let out = (self
-            .ctx
-            .cargo(&self.kit, &["build", "--release", "--quiet"]))
-        .stdin(Stdio::null())
-        .output()?;
-        ensure!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr).trim_end()
-        );
+        ohm_cache::run(
+            &mut self
+                .ctx
+                .cargo(&self.kit, &["build", "--release", "--quiet"]),
+        )?;
         Ok(())
     }
 

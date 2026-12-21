@@ -7,6 +7,7 @@ use crate::{status, ui};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
 use ohm_build::{Kit, Os, Sources, Tool};
+use ohm_cache::run;
 use ohm_toolchain::Component;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -232,24 +233,17 @@ pub(crate) fn docs(kit: &Kit, project: &Project) -> Result<()> {
 /// The kit and the chip are mounted where they are, so that the chip's
 /// crate builds there as it does here.
 pub(crate) fn dist(kit: &Kit, project: &Project) -> Result<()> {
-    let output = |command: &mut Command| -> Result<String> {
-        let out = command.stderr(Stdio::inherit()).output()?;
-        ensure!(out.status.success(), "{command:?} failed ({})", out.status);
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    };
     let version = match std::env::var("VERSION") {
         Ok(version) => version,
-        Err(_) => output(
-            Command::new("git")
-                .arg("-C")
-                .arg(&kit.root)
-                .args(["describe", "--tags", "--always", "--dirty"]),
-        )?,
+        Err(_) => run(Command::new("git")
+            .arg("-C")
+            .arg(&kit.root)
+            .args(["describe", "--tags", "--always", "--dirty"]))?,
     };
     let user = format!(
         "{}:{}",
-        output(Command::new("id").arg("-u"))?,
-        output(Command::new("id").arg("-g"))?
+        run(Command::new("id").arg("-u"))?,
+        run(Command::new("id").arg("-g"))?
     );
     let start = Instant::now();
     ui::status("Building", "the Alpine image");
