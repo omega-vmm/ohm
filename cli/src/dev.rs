@@ -8,10 +8,19 @@
 //! API, as if the card were swapped: the guest sees the link retrain, and
 //! its driver lets go of the old device and binds to the new. A build that
 //! fails leaves the last one in.
+//!
+//! The chip's driver, if it names one, is watched too, and rebuilt when it
+//! or the chip changes. Each new build of its module goes to each guest
+//! over vsock, to `chip-guest dev`, which loads it in place of the last.
+//! Before a swap, that agent also removes the old device while it can
+//! still answer, for drivers, as virtio's, that wait on a device gone.
 
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -23,6 +32,9 @@ use chip_build::Fetch;
 
 /// How often the sources are looked at.
 const POLL: Duration = Duration::from_millis(250);
+
+/// The guest's vsock port of `chip-guest dev`.
+const AGENT: u32 = 5000;
 
 pub(crate) fn run(
     kit: &Kit,
@@ -40,22 +52,29 @@ pub(crate) fn run(
     server_args.extend(args.iter().map(Into::into));
     let links: Vec<String> = ctx.links().into_iter().map(str::to_owned).collect();
     let pid = std::process::id();
-    let apis: Vec<PathBuf> = (links.iter())
-        .map(|l| std::env::temp_dir().join(format!("{}-{l}-{pid}-api.sock", ctx.chip.name)))
-        .collect();
+    let socket = |l: &String, what: &str| {
+        std::env::temp_dir().join(format!("{}-{l}-{pid}-{what}.sock", ctx.chip.name))
+    };
+    let apis: Vec<PathBuf> = links.iter().map(|l| socket(l, "api")).collect();
+    let vsocks: Vec<PathBuf> = links.iter().map(|l| socket(l, "vsock")).collect();
+    let driver = (ctx.chip.manifest.driver.as_ref())
+        .map(|d| Driver::new(&ctx.chip.dir.join(d)))
+        .transpose()?;
 
     let first = Served::start(ctx, &program, &links, 0, &server_args)?;
     let mut guests = Vec::new();
-    for ((link, socket), api) in links.iter().zip(&first.sockets).zip(&apis).skip(1) {
+    let ends = first.sockets.iter().zip(&apis).zip(&vsocks);
+    for (link, ((socket, api), vsock)) in links.iter().zip(ends).skip(1) {
         let console = ctx.out.join(format!("{link}-console.log"));
-        let mut vm = vmm(kit, ctx, socket, api);
+        let mut vm = vmm(kit, ctx, socket, api, vsock);
         vm.arg("--serial")
             .arg(format!("file={}", console.display()))
             .stdin(Stdio::null());
-        guests.push(vm.spawn().context("omega-vmm")?);
+        guests.push(Process::spawn(&mut vm).context("omega-vmm")?);
         eprintln!("{link}'s guest: console in {}", console.display());
     }
-    let mut guest = vmm(kit, ctx, &first.sockets[0], &apis[0]);
+    let mut guest = Process::spawn(&mut vmm(kit, ctx, &first.sockets[0], &apis[0], &vsocks[0]))
+        .context("omega-vmm")?;
     let served = Mutex::new(Some(first));
     let stop = AtomicBool::new(false);
     let watcher = Watcher {
@@ -64,29 +83,25 @@ pub(crate) fn run(
         program,
         links,
         apis: apis.clone(),
+        vsocks: vsocks.clone(),
+        driver,
         args: server_args,
         served: &served,
         stop: &stop,
     };
     let vm = std::thread::scope(|scope| {
         let watching = scope.spawn(|| watcher.run());
-        let vm = guest.status();
+        let vm = guest.0.wait();
         stop.store(true, Ordering::Relaxed);
         if let Err(e) = watching.join().unwrap_or_else(|_| Ok(())) {
             eprintln!("ohm: {e:#}");
         }
         vm
     });
-    for guest in &mut guests {
-        drop(guest.kill());
-        drop(guest.wait());
-    }
-    let last = served.lock().unwrap().take();
-    if let Some(last) = last {
-        last.stop();
-    }
-    for api in &apis {
-        drop(std::fs::remove_file(api));
+    drop(guests);
+    drop(served);
+    for socket in apis.iter().chain(&vsocks) {
+        drop(std::fs::remove_file(socket));
     }
     if trace {
         eprintln!("waveform: {}", ctx.out.join("trace.vcd").display());
@@ -96,8 +111,8 @@ pub(crate) fn run(
 }
 
 /// omega-vmm with its guest image, the chips' over it, its API on `api`,
-/// and the chip's link on `socket`, in root port rp0.
-fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path) -> Command {
+/// its vsock on `vsock`, and the chip's link on `socket`, in root port rp0.
+fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path, vsock: &Path) -> Command {
     let omega = kit.root.join("../omega-vmm");
     let build = omega.join("build");
     let mut vm = Command::new(omega.join("target/release/omega-vmm"));
@@ -109,6 +124,8 @@ fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path) -> Command {
         .arg(kit.root.join("build/chips.cpio"))
         .arg("--api-socket")
         .arg(api)
+        .arg("--vsock")
+        .arg(format!("cid=3,socket={}", vsock.display()))
         .args([
             "--iommu",
             ctx.iommu(),
@@ -120,15 +137,51 @@ fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path) -> Command {
     vm
 }
 
-/// The chip's server, and the socket of each of its links.
+/// A process `ohm dev` started, killed when dropped or when the thread
+/// that started it ends, as when ohm does.
+struct Process(Child);
+
+impl Process {
+    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+        let die_with_ohm = || {
+            // SAFETY: prctl takes no pointers, and is async-signal-safe.
+            if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        // SAFETY: what runs after the fork, `die_with_ohm`, only calls prctl.
+        let child = unsafe { command.pre_exec(die_with_ohm) }.spawn()?;
+        Ok(Self(child))
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
+/// The chip's server, and the socket of each of its links, removed when
+/// it is dropped.
 struct Served {
-    child: Child,
+    _process: Process,
     sockets: Vec<PathBuf>,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        for socket in &self.sockets {
+            drop(std::fs::remove_file(socket));
+        }
+    }
 }
 
 impl Served {
     /// Starts `program`, the `generation`th server of the chip, with a
-    /// link at a socket each of `links`, logging to `server.log`.
+    /// link at a socket each of `links`, logging to `server.log` after
+    /// those before it.
     fn start(
         ctx: &Ctx,
         program: &Path,
@@ -150,39 +203,46 @@ impl Served {
                 .arg("--pcie-link")
                 .arg(format!("unix:{}", socket.display()));
         }
-        let child = server
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(std::fs::File::create(&log)?)
-            .spawn()
-            .with_context(|| program.display().to_string())?;
+        server.args(args).stdin(Stdio::null()).stderr(
+            std::fs::File::options()
+                .create(true)
+                .append(generation > 0)
+                .truncate(generation == 0)
+                .write(true)
+                .open(&log)?,
+        );
+        let mut process =
+            Process::spawn(&mut server).with_context(|| program.display().to_string())?;
         if generation == 0 {
             eprintln!("{} logging to {}", ctx.chip.name, log.display());
         }
         // Its links listen before the VMMs connect.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !sockets.iter().all(|s| s.exists()) && Instant::now() < deadline {
+        while !sockets.iter().all(|s| s.exists()) {
+            if process.0.try_wait()?.is_some() || Instant::now() > deadline {
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                let why = text.lines().last().unwrap_or("its links did not listen");
+                anyhow::bail!("{}: {why}", ctx.chip.name);
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(Self { child, sockets })
-    }
-
-    fn stop(mut self) {
-        drop(self.child.kill());
-        drop(self.child.wait());
-        for socket in &self.sockets {
-            drop(std::fs::remove_file(socket));
-        }
+        Ok(Self {
+            _process: process,
+            sockets,
+        })
     }
 }
 
-/// Watches the chip's packages, and plugs in each build of them.
+/// Watches the chip's packages and driver, and plugs in each build of the
+/// chip and loads each of the driver.
 struct Watcher<'a> {
     kit: Kit,
     ctx: &'a Ctx,
     program: PathBuf,
     links: Vec<String>,
     apis: Vec<PathBuf>,
+    vsocks: Vec<PathBuf>,
+    driver: Option<Driver>,
     args: Vec<OsString>,
     served: &'a Mutex<Option<Served>>,
     stop: &'a AtomicBool,
@@ -191,37 +251,61 @@ struct Watcher<'a> {
 impl Watcher<'_> {
     fn run(&self) -> Result<()> {
         let mut seen = self.snapshot()?;
+        let mut loaded = (self.driver.as_ref()).and_then(|d| std::fs::read(d.module()).ok());
         let mut generation = 0;
         while !self.stop.load(Ordering::Relaxed) {
             std::thread::sleep(POLL);
             let now = self.snapshot()?;
-            let Some(changed) = first_change(&seen, &now) else {
+            let changed = changes(&seen, &now);
+            let Some(first) = changed.first() else {
                 continue;
             };
             // Let an editor finish writing.
             std::thread::sleep(POLL);
             seen = self.snapshot()?;
-            let name = changed
-                .strip_prefix(&self.ctx.chip.dir)
-                .unwrap_or(&changed)
-                .display()
-                .to_string();
-            say(&format!("↻ {name} changed: rebuilding"));
+            let name = (first.strip_prefix(&self.ctx.chip.dir))
+                .or_else(|_| first.strip_prefix(&self.kit.root))
+                .unwrap_or(first);
+            say(&format!("↻ {} changed: rebuilding", name.display()));
             let start = Instant::now();
-            if let Err(e) = self.build() {
-                say(&format!("✖ {e:#}\nthe last build stays plugged in"));
-                continue;
+            let mut done = Vec::new();
+            let driver = self.driver.as_ref();
+            if changed
+                .iter()
+                .any(|p| driver.is_none_or(|d| !p.starts_with(&d.dir)))
+            {
+                match self.build() {
+                    Err(e) => say(&format!("✖ {e:#}\nthe last build of the chip stays in")),
+                    Ok(()) if self.stop.load(Ordering::Relaxed) => break,
+                    Ok(()) => {
+                        generation += 1;
+                        match self.replug(generation) {
+                            Ok(()) => done.push("plugged in the chip".to_owned()),
+                            Err(e) => say(&format!("✖ plugging the chip in: {e:#}")),
+                        }
+                    }
+                }
             }
-            if self.stop.load(Ordering::Relaxed) {
-                break;
+            if let Some(driver) = driver {
+                match driver.build() {
+                    Err(e) => say(&format!(
+                        "✖ {e:#}\nthe last build of {} stays loaded",
+                        driver.name
+                    )),
+                    Ok(module) if loaded.as_ref() == Some(&module) => {}
+                    Ok(_) if self.stop.load(Ordering::Relaxed) => break,
+                    Ok(module) => match self.load(driver, &module) {
+                        Ok(()) => {
+                            done.push(format!("loaded {}", driver.name));
+                            loaded = Some(module);
+                        }
+                        Err(e) => say(&format!("✖ loading {}: {e:#}", driver.name)),
+                    },
+                }
             }
-            generation += 1;
-            match self.replug(generation) {
-                Ok(()) => say(&format!(
-                    "✔ rebuilt in {:.1} s and plugged in",
-                    start.elapsed().as_secs_f32()
-                )),
-                Err(e) => say(&format!("✖ plugging it in again: {e:#}")),
+            if !done.is_empty() {
+                let secs = start.elapsed().as_secs_f32();
+                say(&format!("✔ rebuilt in {secs:.1} s: {}", done.join(", ")));
             }
         }
         Ok(())
@@ -243,60 +327,145 @@ impl Watcher<'_> {
     }
 
     /// Starts the new server, and plugs it into each guest's slot in
-    /// place of the old, which then stops.
+    /// place of the old, which then stops: until it does, the new waits
+    /// for what the old holds, as its tap.
     fn replug(&self, generation: u32) -> Result<()> {
         let new = Served::start(self.ctx, &self.program, &self.links, generation, &self.args)?;
-        for (api, socket) in self.apis.iter().zip(&new.sockets) {
+        let guests = self.apis.iter().zip(&self.vsocks).zip(&new.sockets);
+        for ((api, vsock), socket) in guests {
+            // Without the agent, a driver that lets go of a device gone
+            // still lets go.
+            drop(ask(vsock, b"unplug\n"));
             let link = format!("addr=unix:{}", socket.display());
             remote(&self.kit, api, &["plug", "rp0", "--pcie-link", &link])?;
         }
-        let old = self.served.lock().unwrap().replace(new);
-        if let Some(old) = old {
-            old.stop();
+        drop(self.served.lock().unwrap().replace(new));
+        Ok(())
+    }
+
+    /// Loads `module`, a build of `driver`, in each guest.
+    fn load(&self, driver: &Driver, module: &[u8]) -> Result<()> {
+        for (link, vsock) in self.links.iter().zip(&self.vsocks) {
+            let mut request = format!("load {} {}\n", driver.name, module.len()).into_bytes();
+            request.extend(module);
+            ask(vsock, &request).with_context(|| format!("{link}'s guest"))?;
         }
         Ok(())
     }
 
-    /// The files of the chip's packages that its server is built from,
-    /// each with when it last changed and its size.
-    fn snapshot(&self) -> Result<BTreeMap<PathBuf, (SystemTime, u64)>> {
+    /// The sources of the chip's packages and of its driver, each with
+    /// when it last changed and its size.
+    fn snapshot(&self) -> Result<Files> {
         let design = self.ctx.chip.packages(&self.kit, Fetch::offline())?;
+        let driver = self.driver.as_ref().map(|d| d.dir.as_path());
         let mut files = BTreeMap::new();
         for package in design.packages() {
-            walk(&package.dir, &mut files)?;
+            walk(&package.dir, driver, &mut files, &|_| true)?;
+        }
+        if let Some(dir) = driver {
+            walk(dir, None, &mut files, &|name| {
+                let ext = Path::new(name).extension().and_then(|e| e.to_str());
+                let written = name.ends_with(".mod.c");
+                (matches!(ext, Some("c" | "h")) && !written)
+                    || matches!(name, "Kbuild" | "Makefile")
+            })?;
         }
         Ok(files)
     }
 }
 
-/// The files under `dir`, but those of its tests, of what ohm writes and
-/// of hidden directories.
-fn walk(dir: &Path, files: &mut BTreeMap<PathBuf, (SystemTime, u64)>) -> Result<()> {
+/// Files, each with when it last changed and its size.
+type Files = BTreeMap<PathBuf, (SystemTime, u64)>;
+
+/// The files under `dir` that `wanted` takes, but those under `skip`, of
+/// its tests, of what ohm writes and of hidden directories.
+fn walk(
+    dir: &Path,
+    skip: Option<&Path>,
+    files: &mut Files,
+    wanted: &dyn Fn(&str) -> bool,
+) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let meta = entry.metadata()?;
+        if name.starts_with('.') {
+            continue;
+        }
         if meta.is_dir() {
-            if !name.starts_with('.') && !matches!(&*name, "tests" | "target") {
-                walk(&path, files)?;
+            if !matches!(&*name, "tests" | "target" | "gen") && skip != Some(path.as_path()) {
+                walk(&path, skip, files, wanted)?;
             }
-        } else if !name.starts_with('.') {
+        } else if wanted(&name) {
             files.insert(path, (meta.modified()?, meta.len()));
         }
     }
     Ok(())
 }
 
-/// The first file added, removed or changed between `old` and `new`.
-fn first_change(
-    old: &BTreeMap<PathBuf, (SystemTime, u64)>,
-    new: &BTreeMap<PathBuf, (SystemTime, u64)>,
-) -> Option<PathBuf> {
-    let changed = new.iter().find(|(p, v)| old.get(*p) != Some(v));
-    let removed = || old.keys().find(|p| !new.contains_key(*p));
-    changed.map(|(p, _)| p).or_else(removed).cloned()
+/// The files added, removed or changed between `old` and `new`.
+fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
+    let changed = new
+        .iter()
+        .filter(|(p, v)| old.get(*p) != Some(v))
+        .map(|(p, _)| p);
+    let removed = old.keys().filter(|p| !new.contains_key(*p));
+    changed.chain(removed).cloned().collect()
+}
+
+/// The chip's driver: a directory of a kernel module named as it is.
+struct Driver {
+    dir: PathBuf,
+    name: String,
+}
+
+impl Driver {
+    fn new(dir: &Path) -> Result<Self> {
+        let dir = (dir.canonicalize()).with_context(|| format!("driver {}", dir.display()))?;
+        let name = (dir.file_name().and_then(|n| n.to_str()))
+            .context("a driver's directory is named as its module")?
+            .to_owned();
+        Ok(Self { dir, name })
+    }
+
+    fn module(&self) -> PathBuf {
+        self.dir.join(format!("{}.ko", self.name))
+    }
+
+    /// Builds the module, its output shown only if it fails.
+    fn build(&self) -> Result<Vec<u8>> {
+        let out = (Command::new("make").arg("-C").arg(&self.dir))
+            .stdin(Stdio::null())
+            .output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        );
+        Ok(std::fs::read(self.module())?)
+    }
+}
+
+/// Asks `chip-guest dev`, in the guest whose vsock is at `vsock`, for
+/// `request`.
+fn ask(vsock: &Path, request: &[u8]) -> Result<()> {
+    let mut stream = UnixStream::connect(vsock)?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    writeln!(stream, "CONNECT {AGENT}")?;
+    reader.read_line(&mut line)?;
+    ensure!(line.starts_with("OK "), "chip-guest dev is not listening");
+    stream.write_all(request)?;
+    line.clear();
+    reader.read_line(&mut line)?;
+    match line.trim_end() {
+        "ok" => Ok(()),
+        "" => anyhow::bail!("chip-guest dev did not answer"),
+        why => anyhow::bail!("{why}"),
+    }
 }
 
 /// Runs `omega-remote` on the VMM whose API is at `api`.

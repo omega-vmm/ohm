@@ -58,9 +58,12 @@ keeps the chip's Rust crate in `.ohm/`.
 `ohm dev` boots a guest with the chip in root port rp0 and gives its
 shell. Each time a source of the chip changes, it rebuilds the chip in
 the background and, if it builds, plugs it in place of the last, as if
-the card were swapped: the guest sees its link retrain, and its driver
-binds to the new device, in a few seconds and with the guest still up. A
-build that fails leaves the last one in.
+the card were swapped: the guest removes the old device and its driver
+binds to the new, in a few seconds and with the guest still up. A chip
+whose `[chip]` names its Linux driver, `driver = "../../drivers/accel"`,
+a directory of a kernel module, has it watched too: each build of it is
+loaded in the guest in place of the last, in about a second. A build
+that fails leaves the last one in.
 
 ```sh
 cargo install --path cli       # ohm; or `cargo ohm` in this checkout

@@ -4,29 +4,44 @@ use pcie_link::{Listener, Message, Stream};
 use pcie_sim::chip::Chip;
 use pcie_sim::endpoint::Endpoint;
 use std::fs::File;
+use std::io;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::Duration;
 
 enum Event {
     Connected(usize, Stream),
     Message(usize, Message),
     Closed(usize),
     Frame(Vec<u8>),
+    Tap(File),
 }
 
 /// Runs `chip` with a link on each of `listeners`, link 0's first, and its
-/// Ethernet port on `tap`, until every link has connected and closed.
+/// Ethernet port on tap `tap`, until every link has connected and closed.
 ///
-/// A link is down until its far end connects; what the chip sends on it
-/// meanwhile is lost. The chip is clocked only while it needs to be.
-pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<File>) -> Result<()> {
+/// A link is down until its far end connects, and the port until the tap
+/// is free, which another program, as a server this one replaces, may
+/// hold; what the chip sends on either meanwhile is lost. The chip is
+/// clocked only while it needs to be.
+pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<&str>) -> Result<()> {
     assert_eq!(listeners.len(), C::LINKS.len(), "a listener for each link");
     let (tx, events) = mpsc::channel();
     for (link, listener) in listeners.into_iter().enumerate() {
         accept(link, listener, tx.clone());
     }
-    if let Some(tap) = &tap {
-        crate::frames::read(tap.try_clone().context("tap")?, tx, Event::Frame);
-    }
+    let tap = match tap.map(|name| (name, tap::open(name))) {
+        None => None,
+        Some((_, Ok(tap))) => {
+            crate::frames::read(tap.try_clone().context("tap")?, tx, Event::Frame);
+            Some(tap)
+        }
+        Some((name, Err(e))) if e.kind() == io::ErrorKind::ResourceBusy => {
+            info!("tap {name} is busy: the Ethernet port is down until it is free");
+            wait_for(name.to_owned(), tx);
+            None
+        }
+        Some((name, Err(e))) => return Err(e).with_context(|| format!("tap {name}")),
+    };
     let mut server = Server {
         ep: Endpoint::new(chip),
         links: C::LINKS.iter().map(|_| Link::Down).collect(),
@@ -34,6 +49,29 @@ pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<File>) -> R
     };
     server.run(&events);
     Ok(())
+}
+
+/// Opens tap `name` once it is free, on a thread of its own, which then
+/// reads it.
+fn wait_for(name: String, tx: Sender<Event>) {
+    std::thread::spawn(move || {
+        let tap = loop {
+            std::thread::sleep(Duration::from_millis(20));
+            match tap::open(&name) {
+                Ok(tap) => break tap,
+                Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {}
+                Err(e) => return warn!("tap {name}: {e}"),
+            }
+        };
+        match tap.try_clone() {
+            Ok(reader) => {
+                info!("Ethernet port up on tap {name}");
+                drop(tx.send(Event::Tap(tap)));
+                crate::frames::read(reader, tx, Event::Frame);
+            }
+            Err(e) => warn!("tap {name}: {e}"),
+        }
+    });
 }
 
 /// Accepts `link`'s far end on a thread of its own, which then reads it.
@@ -108,6 +146,7 @@ impl<C: Chip> Server<C> {
                     self.write(link, &Message::Reset);
                 }
                 Some(Event::Frame(frame)) => self.ep.eth.push(frame),
+                Some(Event::Tap(tap)) => self.tap = Some(tap),
                 Some(Event::Closed(link)) => {
                     info!("link {link} closed");
                     self.links[link] = Link::Closed;

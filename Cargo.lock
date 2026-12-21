@@ -420,6 +420,7 @@ dependencies = [
  "anyhow",
  "chip-build",
  "clap",
+ "libc",
  "serde_json",
  "toml",
 ]

@@ -8,7 +8,7 @@ top=$(cd "$(dirname "$0")/.." && pwd)
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 
-mkdir -p "$root"/{bin,lib/modules}
+mkdir -p "$root"/{bin,lib/modules,etc/init.d}
 musl=x86_64-unknown-linux-musl
 cargo build --release --quiet -p chip-guest --target $musl --manifest-path "$top/Cargo.toml"
 cp "$top/target/$musl/release/chip-guest" "$root/bin/"
@@ -16,6 +16,12 @@ for d in "$top"/drivers/*/; do
     m=$(basename "$d")
     cp "$d/$m.ko" "$root/lib/modules/"
 done
+cat > "$root/etc/init.d/ohm-dev" <<'EOS'
+#!/bin/sh
+# ohm dev's agent: loads the drivers it sends, removes devices it swaps.
+chip-guest dev </dev/null >/dev/null 2>&1 &
+EOS
+chmod +x "$root/etc/init.d/ohm-dev"
 
 mkdir -p "$(dirname "$out")"
 (cd "$root" && find . | "$top/../omega-vmm/build/bin/busybox" cpio -o -H newc 2>/dev/null) > "$out"

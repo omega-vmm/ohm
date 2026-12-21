@@ -72,7 +72,7 @@ fn serve<C: Chip>(args: Args) -> Result<()> {
     let tap = match args.tap {
         Some(name) if C::ETH => {
             info!("Ethernet port on tap {name}");
-            Some(tap::open(&name)?)
+            Some(name)
         }
         Some(name) => {
             info!("no Ethernet port to connect to tap {name}");
@@ -83,6 +83,7 @@ fn serve<C: Chip>(args: Args) -> Result<()> {
     let plusargs: Vec<&str> = args.plusargs.iter().map(String::as_str).collect();
     let chip = C::new(args.trace.as_deref(), &plusargs);
     if let Some(socket) = args.vfio_user {
+        let tap = tap.map(|name| tap::open(&name)).transpose()?;
         serve_vfio_user(&socket, chip, tap)?;
     } else {
         let mut listeners = Vec::new();
@@ -90,7 +91,7 @@ fn serve<C: Chip>(args: Args) -> Result<()> {
             listeners.push(addr.listen().with_context(|| addr.to_string())?);
             info!("link {link} listening on {addr}");
         }
-        crate::link::serve(listeners, chip, tap)?;
+        crate::link::serve(listeners, chip, tap.as_deref())?;
     }
     info!("client disconnected");
     Ok(())

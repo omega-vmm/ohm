@@ -1,8 +1,10 @@
 //! `chip-guest TEST`: the guest's checks of devices of this repository's
 //! own: a chip of no standard class, through its driver, and the VMM's PCI
-//! Express hierarchy, `fabric` and `p2p`, with chips in it.
+//! Express hierarchy, `fabric` and `p2p`, with chips in it. And `chip-guest
+//! dev`, `ohm dev`'s agent in the guest.
 
 mod accel;
+mod dev;
 mod dpu;
 mod fabric;
 mod p2p;
@@ -26,6 +28,9 @@ enum Test {
         #[arg(value_enum)]
         function: dpu::Function,
     },
+    /// `ohm dev`'s agent: loads the drivers it sends and removes devices
+    /// before it swaps them, until the guest powers off.
+    Dev,
     /// SR-IOV and hot-plug on accel0s behind switches.
     Fabric,
     /// Peer-to-peer DMA between two NVM Express controllers' namespaces and
@@ -41,6 +46,7 @@ fn main() -> ExitCode {
     let result = match Args::parse().test {
         Test::Accel => accel::run(),
         Test::Dpu { function } => dpu::run(function),
+        Test::Dev => dev::run(),
         Test::Fabric => fabric::run(),
         Test::P2p { ats } => p2p::run(ats),
     };
