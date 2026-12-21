@@ -23,6 +23,9 @@ use std::thread;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const MUSL: &str = "x86_64-unknown-linux-musl";
+/// The seconds a chip's chart has to come up in its guest, before the
+/// guest shows its pods, their warnings and their logs.
+const INSTALL: u32 = 75;
 
 #[derive(Parser, Debug)]
 struct Args {
@@ -261,7 +264,11 @@ fn chip(
                 let release = chart.file_stem().context("a chart's name")?;
                 let release = release.to_string_lossy();
                 install = format!(
-                    "helm install {release} /run/e2e/{release}.tgz --wait > /dev/null &&\n"
+                    "helm install {release} /run/e2e/{release}.tgz --wait --timeout {INSTALL}s \
+                     > /dev/null || {{ kubectl get pods --all-namespaces --output wide; \
+                     kubectl get events --all-namespaces --field-selector type=Warning; \
+                     for pod in $(kubectl get pods --output name); do \
+                     kubectl logs $pod --all-containers --prefix --tail 20; done; false; }} &&\n"
                 );
                 files.push(chart.to_path_buf());
             }

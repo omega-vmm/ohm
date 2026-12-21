@@ -43,7 +43,7 @@ pub fn cloud_config(script: &str, kubernetes: bool) -> String {
 runcmd:
   - |
     exec > /dev/ttyS0 2>&1 < /dev/ttyS0
-    kill -RTMIN+21 1
+    kill -55 1
     mkdir -p /run/e2e
     mount -o ro /dev/disk/by-label/cidata /run/e2e
     dpkg --install /run/e2e/*.deb > /dev/null
