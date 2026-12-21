@@ -21,8 +21,16 @@ module nvme0_identify
     output logic [31:0]   data
 );
 
-  localparam logic [8*40-1:0] SN = "0001                ";
-  localparam logic [8*40-1:0] MN = "omega nvme0                             ";
+  // An ASCII field of n bytes: the len bytes of s, then spaces.
+  function automatic logic [8*40-1:0] field(input logic [8*40-1:0] s, input int len, input int n);
+    field = '0;
+    for (int i = 0; i < n; i++) field[8*(n-1-i)+:8] = i < len ? s[8*(len-1-i)+:8] : " ";
+  endfunction
+
+  localparam int SN_LEN = $bits(nvme0_params_pkg::SERIAL) / 8;
+  localparam int MN_LEN = $bits(nvme0_params_pkg::MODEL) / 8;
+  localparam logic [8*40-1:0] SN = field(320'(nvme0_params_pkg::SERIAL), SN_LEN, 20);
+  localparam logic [8*40-1:0] MN = field(320'(nvme0_params_pkg::MODEL), MN_LEN, 40);
   localparam logic [8*40-1:0] FR = "1.0     ";
 
   // DW j of an ASCII field of len bytes, stored at the low end of s.

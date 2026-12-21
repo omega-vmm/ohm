@@ -97,12 +97,13 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
         "--iommu",
         project.iommu(),
         "--check",
-        &check.to_string(),
+        &check.with(&manifest.params).to_string(),
     ]);
     for (name, link) in &manifest.link {
         let Some(check) = &link.e2e else {
             bail!("link {name} has no e2e, the check of the guest on it");
         };
+        let check = check.with(&manifest.params);
         runner.arg("--link").arg(format!("{name}={check}"));
         if link.os == Os::Ubuntu {
             runner.args(["--ubuntu", name]);

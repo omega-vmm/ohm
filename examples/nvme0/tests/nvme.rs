@@ -6,11 +6,10 @@ mod virt;
 use driver::*;
 use nvme_spec::cns;
 use nvme0::regs::*;
+use nvme0::params::{MODEL, NS_BLOCKS, SERIAL};
 use nvme0::{IDENTITY, Top};
 use ohm_test::PcieLink;
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
-
-const NS_BLOCKS: u64 = 2048;
 
 fn text(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap().trim_end()
@@ -35,8 +34,8 @@ fn identify_controller() {
     assert_eq!(cqe.status, SUCCESS);
     assert_eq!(le16(&id, 0), IDENTITY.vendor_id, "VID");
     assert_eq!(le16(&id, 2), IDENTITY.subsys_vendor_id, "SSVID");
-    assert_eq!(text(&id[4..24]), "0001", "SN");
-    assert_eq!(text(&id[24..64]), "omega nvme0", "MN");
+    assert_eq!(text(&id[4..24]), SERIAL, "SN");
+    assert_eq!(text(&id[24..64]), MODEL, "MN");
     assert_eq!(text(&id[64..72]), "1.0", "FR");
     assert_eq!((id[76], id[77]), (2, 5), "CMIC: controllers; MDTS");
     assert_eq!(le16(&id, 78), 0, "CNTLID");

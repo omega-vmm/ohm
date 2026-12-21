@@ -6,7 +6,8 @@ version = "0.1.0"
 spram = "0.1"
 
 [chip]
-e2e = ["e2e-guest", "nvme", "--model", "omega nvme0", "--serial", "0001", "--sectors", "2048", "--vfs", "2"]
+e2e = ["e2e-guest", "nvme", "--model", "{MODEL}", "--serial", "{SERIAL}", "--sectors", "{NS_BLOCKS}", "--vfs", "2"]
+params = { NS_BLOCKS = 2048, SERIAL = "0001", MODEL = "omega nvme0" }
 
 [chip.pcie]
 vendor-id = 0x1234

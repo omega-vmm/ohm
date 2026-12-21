@@ -21,7 +21,7 @@ mod rdl;
 mod rust;
 mod sv;
 
-pub use manifest::{Check, Link, Manifest, Msix, Os, Pcie, Sriov};
+pub use manifest::{Check, Link, Manifest, Msix, Os, Param, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 
@@ -142,7 +142,9 @@ impl Chip {
         let path = package.manifest();
         let table = (package.tables.get("chip").cloned())
             .ok_or_else(|| ChipError::new(format!("{}: no [chip]", path.display())))?;
-        let manifest = (table.try_into())
+        let manifest: Manifest = (table.try_into())
+            .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
+        (manifest.check_params())
             .map_err(|e| ChipError::new(format!("{}: [chip]: {e}", path.display())))?;
         Ok(Self {
             name: package.name,
@@ -208,6 +210,11 @@ impl Chip {
         let package = library.join(format!("{}_pcie_pkg.sv", self.name));
         write(&package, &sv::package(self, &regs, &links))?;
         let mut files = vec![package];
+        if !self.manifest.params.is_empty() {
+            let params = library.join(format!("{}_params_pkg.sv", self.name));
+            write(&params, &sv::params(self))?;
+            files.push(params);
+        }
         for addrmap in std::iter::once(&regs).chain(links.iter().map(|(_, r)| r)) {
             let name = &addrmap.name;
             files.push(library.join(format!("{name}_pkg.sv")));

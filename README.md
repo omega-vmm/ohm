@@ -54,6 +54,10 @@ reg { field { sw = rw; hw = r; } value[31:0] = 0; } OP_B @ 0x04;
 reg { field { sw = r; hw = w; } value[31:0]; } SUM @ 0x08;
 ```
 
+Constants that the RTL, the tests and the guest's check share go in
+`[chip.params]`; ohm gives them to the RTL as `<chip>_params_pkg`, to the
+tests as `params`, and to the check's arguments as `{NAME}`.
+
 The top module is named after the chip. The tests are Rust, and run the
 chip from reset:
 

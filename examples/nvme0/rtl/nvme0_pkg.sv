@@ -1,7 +1,7 @@
 package nvme0_pkg;
 
   localparam int NQ        = 4;     // queue pairs a controller has, the admin pair included
-  localparam int NS_BLOCKS = 2048;  // of 512 bytes, in each controller's namespace
+  localparam int NS_BLOCKS = nvme0_params_pkg::NS_BLOCKS;  // of 512 bytes, in each controller's namespace
   localparam int MDTS      = 5;     // largest transfer: 2^5 pages
 
   typedef logic [2:0] fn_t;

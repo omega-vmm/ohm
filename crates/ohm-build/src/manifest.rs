@@ -14,6 +14,11 @@ pub struct Manifest {
     /// The guest's check of the chip: `e2e-guest`, for a chip of a standard
     /// class, or `ohm-guest`, and their arguments.
     pub e2e: Option<Check>,
+    /// Constants of the chip that its RTL, its tests and its checks share:
+    /// `<chip>_params_pkg` in SystemVerilog, `params` in Rust, and in a
+    /// check an argument `{NAME}`.
+    #[serde(default)]
+    pub params: BTreeMap<String, Param>,
     /// Link 0's function.
     pub pcie: Pcie,
     /// The chip's other links, 1 and on in order of name, each a function
@@ -38,6 +43,55 @@ pub struct Link {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct Check(pub Vec<String>);
+
+impl Check {
+    /// The check with each argument `{NAME}` given the value of parameter
+    /// `NAME`.
+    #[must_use]
+    pub fn with(&self, params: &BTreeMap<String, Param>) -> Self {
+        let arg = |arg: &String| {
+            let name = arg.strip_prefix('{').and_then(|a| a.strip_suffix('}'));
+            match name.and_then(|n| params.get(n)) {
+                Some(Param::Int(v)) => v.to_string(),
+                Some(Param::Str(s)) => s.clone(),
+                None => arg.clone(),
+            }
+        };
+        Self(self.0.iter().map(arg).collect())
+    }
+}
+
+/// A constant of `[chip.params]`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Param {
+    Int(u64),
+    /// Printable ASCII; in SystemVerilog a vector of its bytes, the first
+    /// the most significant, as a string literal is.
+    Str(String),
+}
+
+impl Manifest {
+    /// Checks that each parameter's name is a constant's in both
+    /// languages, and each string ASCII.
+    pub(crate) fn check_params(&self) -> Result<(), String> {
+        for (name, param) in &self.params {
+            let mut chars = name.chars();
+            let upper = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+            if !chars.next().is_some_and(|c| c.is_ascii_uppercase()) || !chars.all(upper) {
+                return Err(format!("params.{name}: name it in UPPER_SNAKE_CASE"));
+            }
+            if let Param::Str(s) = param
+                && (s.is_empty() || !s.bytes().all(|b| (b' '..=b'~').contains(&b)))
+            {
+                return Err(format!(
+                    "params.{name}: a string is printable ASCII, and not empty"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// As the guest's shell reads it.
 impl fmt::Display for Check {
@@ -169,7 +223,7 @@ impl Pcie {
 
 #[cfg(test)]
 mod tests {
-    use super::Check;
+    use super::{Check, Manifest, Param};
 
     #[test]
     fn checks_quote_what_the_shell_would_split() {
@@ -180,5 +234,40 @@ mod tests {
         );
         assert_eq!(check(&["--model", "omega nvme0"]), "--model 'omega nvme0'");
         assert_eq!(check(&["it's", ""]), r"'it'\''s' ''");
+    }
+
+    fn manifest(params: &str) -> Manifest {
+        let toml = format!(
+            "params = {{ {params} }}\n[pcie]\nvendor-id = 1\ndevice-id = 2\nclass-code = 3\nbar0 = 0x1000\n"
+        );
+        toml::from_str(&toml).unwrap()
+    }
+
+    #[test]
+    fn checks_take_parameters_by_name() {
+        let m = manifest(r#"SERIAL = "0001", SECTORS = 2048"#);
+        let check = Check(
+            ["--serial", "{SERIAL}", "{SECTORS}", "{OTHER}", "x{SERIAL}"]
+                .map(String::from)
+                .to_vec(),
+        );
+        assert_eq!(
+            check.with(&m.params).to_string(),
+            "--serial 0001 2048 '{OTHER}' 'x{SERIAL}'"
+        );
+        assert_eq!(m.params["SECTORS"], Param::Int(2048));
+    }
+
+    #[test]
+    fn parameters_are_constants_in_both_languages() {
+        assert!(
+            manifest(r#"QSIZE = 128, MODEL_2 = "a b""#)
+                .check_params()
+                .is_ok()
+        );
+        assert!(manifest("qsize = 128").check_params().is_err());
+        assert!(manifest("_Q = 1").check_params().is_err());
+        assert!(manifest(r#"S = """#).check_params().is_err());
+        assert!(manifest(r#"S = "é""#).check_params().is_err());
     }
 }

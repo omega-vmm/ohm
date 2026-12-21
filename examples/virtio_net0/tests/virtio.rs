@@ -6,6 +6,7 @@ use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
 use virtio_host::suite::net::{self, FEATURES};
 use virtio_host::{Driver, Virtio};
 use virtio_net0::Top;
+use virtio_net0::params::QSIZE;
 
 type Chip = RootComplex<Top>;
 
@@ -13,7 +14,7 @@ const VIRTIO: Virtio<Chip> = Virtio {
     new: function,
     id: VIRTIO_ID_NET as u16,
     features: FEATURES,
-    sizes: &[128; 2],
+    sizes: &[QSIZE as u16; 2],
     nop_queue: TXQ,
     nop: net::nop,
     drain: |rc| drop(rc.eth().take()),

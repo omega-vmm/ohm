@@ -1,7 +1,7 @@
 //! `chip.rs`, which a chip's `lib.rs` includes.
 
 use crate::Chip;
-use crate::manifest::Pcie;
+use crate::manifest::{Param, Pcie};
 use crate::rdl::Regs;
 use ohm_verilator::Model;
 use std::fmt::Write as _;
@@ -67,6 +67,25 @@ fn regs(regs: &Regs) -> String {
         }
     }
     out
+}
+
+/// `[chip.params]`, if any, as a module `params`.
+fn params(chip: &Chip) -> String {
+    if chip.manifest.params.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "/// `{}`'s parameters, from `[chip.params]`.\npub mod params {{\n",
+        chip.name
+    );
+    for (name, param) in &chip.manifest.params {
+        match param {
+            Param::Int(v) => writeln!(out, "    pub const {name}: u64 = {v};"),
+            Param::Str(s) => writeln!(out, "    pub const {name}: &str = {s:?};"),
+        }
+        .unwrap();
+    }
+    out + "}\n\n"
 }
 
 fn identity(p: &Pcie, regs: &Regs) -> String {
@@ -139,7 +158,7 @@ pub(crate) fn chip(
 pub mod regs {{
 {regs}}}
 
-/// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
+{params}/// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
 {identity}
 /// The PFs on each of `{name}`'s links.
 pub const LINKS: ::ohm_sim::Links = &[{all}];
@@ -159,6 +178,7 @@ pub type Top = ::ohm_sim::bridge::AxiBridge<::ohm_sim::rtl::RtlDevice<{ty}>>;
 ",
         dir = chip.dir.display(),
         regs = regs(r),
+        params = params(chip),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
         all = all_links(links),
@@ -177,7 +197,7 @@ pub(crate) fn device(chip: &Chip, r: &Regs, links: &[(String, Regs)]) -> String 
 pub mod regs {{
 {regs}}}
 
-/// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
+{params}/// What `{name}` presents on PCI Express on link 0, from its `[chip]`.
 {identity}
 /// The PFs on each of `{name}`'s links.
 pub const LINKS: ::ohm_sim::Links = &[{all}];
@@ -192,6 +212,7 @@ pub type Top = ::ohm_sim::bridge::AxiBridge<{ty}>;
 ",
         dir = chip.dir.display(),
         regs = regs(r),
+        params = params(chip),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
         all = all_links(links),

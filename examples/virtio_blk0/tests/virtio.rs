@@ -4,20 +4,16 @@ use pci_host::{Function, NOWHERE};
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_blk0::Top;
+use virtio_blk0::params::{QSIZE, SECTORS, SERIAL};
 use virtio_host::driver::blk::{Blk, SECTOR};
 use virtio_host::suite::blk::{self, Disk, FEATURES};
 use virtio_host::{Buf, Driver, Virtio};
-
-/// As `virtio_blk0_pkg` has them.
-const QSIZE: u16 = 128;
-const SECTORS: u64 = 2048;
-const SERIAL: &[u8] = b"0001";
 
 const fn disk<F>(new: fn() -> F) -> Disk<F> {
     Disk {
         new,
         sectors: SECTORS,
-        serial: SERIAL,
+        serial: SERIAL.as_bytes(),
     }
 }
 
@@ -26,7 +22,7 @@ const fn virtio<F: Function>(new: fn() -> F) -> Virtio<F> {
         new,
         id: VIRTIO_ID_BLOCK as u16,
         features: FEATURES,
-        sizes: &[QSIZE],
+        sizes: &[QSIZE as u16],
         nop_queue: 0,
         nop: blk::nop,
         drain: |_| (),
