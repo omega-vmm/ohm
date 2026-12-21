@@ -10,7 +10,7 @@ install = ["dep:flate2", "dep:tar", "dep:ureq"]
 
 [dependencies]
 flate2 = { workspace = true, optional = true }
-ohm-package.workspace = true
+ohm-cache.workspace = true
 serde.workspace = true
 sha2.workspace = true
 tar = { workspace = true, optional = true }

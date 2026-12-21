@@ -1,0 +1,12 @@
+[package]
+name = "ohm-cache"
+description = "ohm's cache: where it is, directories filled whole or not at all, and the commands that fill them"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

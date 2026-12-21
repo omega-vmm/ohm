@@ -20,6 +20,7 @@ libc = "0.2.191"
 log = "0.4.35"
 nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 ohm-build = { path = "crates/ohm-build" }
+ohm-cache = { path = "crates/ohm-cache" }
 ohm-package = { path = "crates/ohm-package" }
 ohm-server = { path = "crates/ohm-server" }
 ohm-sim = { path = "crates/ohm-sim" }

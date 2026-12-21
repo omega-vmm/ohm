@@ -8,15 +8,12 @@
 //! directory instead.
 
 use crate::ui;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use ohm_build::Kit;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const REPOSITORY: &str = "https://github.com/omega-vmm/ohm";
-
-/// Marks a kit clone that finished.
-const CLONED: &str = ".ohm-cloned";
 
 pub(crate) fn locate() -> Result<Kit> {
     if let Some(dir) = std::env::var_os("OHM_KIT") {
@@ -37,30 +34,23 @@ pub(crate) fn locate() -> Result<Kit> {
 /// The kit at `commit`, cloned into the cache unless it is there.
 fn clone(commit: &str) -> Result<PathBuf> {
     let short = commit.get(..12).unwrap_or(commit);
-    let dir = ohm_toolchain::cache_dir().join("kit").join(short);
-    if dir.join(CLONED).is_file() {
-        return Ok(dir);
+    let dir = ohm_cache::dir().join("kit").join(short);
+    if !ohm_cache::is_done(&dir) {
+        ui::status("Cloning", &format!("the ohm kit at {short}"));
     }
-    ui::status("Cloning", &format!("the ohm kit at {short}"));
-    std::fs::create_dir_all(&dir)?;
-    for args in [
-        &["init", "-q"][..],
-        &["fetch", "-q", "--depth", "1", REPOSITORY, commit],
-        &[
+    ohm_cache::fill(&dir, |scratch| {
+        let git =
+            |args: &[&str]| ohm_cache::run(Command::new("git").arg("-C").arg(scratch).args(args));
+        git(&["init", "-q"])?;
+        git(&["fetch", "-q", "--depth", "1", REPOSITORY, commit])?;
+        git(&[
             "-c",
             "advice.detachedHead=false",
             "checkout",
             "-q",
             "FETCH_HEAD",
-        ],
-    ] {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(&dir)
-            .args(args)
-            .status()?;
-        ensure!(status.success(), "git {} failed", args.join(" "));
-    }
-    std::fs::write(dir.join(CLONED), "")?;
+        ])?;
+        anyhow::Ok(())
+    })?;
     Ok(dir)
 }

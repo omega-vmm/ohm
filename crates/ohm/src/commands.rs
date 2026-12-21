@@ -261,7 +261,7 @@ pub(crate) fn dist(kit: &Kit, project: &Project) -> Result<()> {
     )?;
     let dist = kit.root.join("target/dist");
     let cache = dist.join("cache");
-    let downloads = ohm_toolchain::cache_dir().join("downloads");
+    let downloads = ohm_cache::dir().join("downloads");
     std::fs::create_dir_all(cache.join("downloads"))?;
     std::fs::create_dir_all(&downloads)?;
     let name = project.name();

@@ -1,6 +1,7 @@
 //! Git dependencies: a mirror of each repository, and a checkout of each
 //! commit a design uses, in a cache shared by every design.
 
+use ohm_cache::CommandError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -17,7 +18,7 @@ impl Fetch {
     /// Fetches what a design needs into `~/.cache/ohm`, or `$OHM_CACHE`.
     pub fn online() -> Self {
         Self {
-            cache: cache_dir(),
+            cache: ohm_cache::dir(),
             online: true,
         }
     }
@@ -25,7 +26,7 @@ impl Fetch {
     /// Takes only what is in the cache already, as a build script must.
     pub fn offline() -> Self {
         Self {
-            cache: cache_dir(),
+            cache: ohm_cache::dir(),
             online: false,
         }
     }
@@ -35,11 +36,6 @@ impl Fetch {
     pub fn cache<P: Into<PathBuf>>(mut self, dir: P) -> Self {
         self.cache = dir.into();
         self
-    }
-
-    /// Whether it may fetch.
-    pub const fn is_online(&self) -> bool {
-        self.online
     }
 
     /// The commit of `url` that `at` names: its newest tag of a version
@@ -84,37 +80,37 @@ impl Fetch {
             .join("git/checkouts")
             .join(slug(url))
             .join(commit);
-        if dir.join(".ohm-ok").exists() {
+        if ohm_cache::is_done(&dir) {
             return Ok(dir);
         }
         let db = self.db(url);
         if !db.exists() {
             self.mirror(url)?;
         }
-        drop(std::fs::remove_dir_all(&dir));
-        std::fs::create_dir_all(&dir).map_err(crate::io(&dir))?;
-        let mut archive = Command::new("git")
-            .arg("-C")
-            .arg(&db)
-            .args(["archive", "--format=tar", commit])
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(crate::io("git"))?;
-        let tar = Command::new("tar")
-            .arg("-x")
-            .arg("-C")
-            .arg(&dir)
-            .stdin(archive.stdout.take().unwrap())
-            .status()
-            .map_err(crate::io("tar"))?;
-        let archived = archive.wait().map_err(crate::io("git"))?;
-        if !archived.success() || !tar.success() {
-            return Err(PackageError::Git {
-                command: format!("git archive {commit} of {url}"),
-                stderr: String::new(),
-            });
-        }
-        std::fs::write(dir.join(".ohm-ok"), "").map_err(crate::io(&dir))?;
+        ohm_cache::fill(&dir, |scratch| {
+            let mut archive = Command::new("git")
+                .arg("-C")
+                .arg(&db)
+                .args(["archive", "--format=tar", commit])
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(crate::io("git"))?;
+            let tar = Command::new("tar")
+                .arg("-x")
+                .arg("-C")
+                .arg(scratch)
+                .stdin(archive.stdout.take().unwrap())
+                .status()
+                .map_err(crate::io("tar"))?;
+            let archived = archive.wait().map_err(crate::io("git"))?;
+            if archived.success() && tar.success() {
+                return Ok(());
+            }
+            Err(PackageError::Git(CommandError {
+                command: format!("git archive {commit} | tar -x"),
+                message: format!("checking out {url}"),
+            }))
+        })?;
         Ok(dir)
     }
 
@@ -159,18 +155,7 @@ fn commit(db: &Path, rev: &str) -> Result<String, PackageError> {
 }
 
 fn git(command: &mut Command) -> Result<String, PackageError> {
-    let describe = format!("{command:?}");
-    let out = command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(crate::io("git"))?;
-    if !out.status.success() {
-        return Err(PackageError::Git {
-            command: describe,
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        });
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    Ok(ohm_cache::run(command.env("GIT_TERMINAL_PROMPT", "0"))?)
 }
 
 /// A directory name for `url`: its last part, and a hash of it all.
@@ -186,17 +171,4 @@ fn slug(url: &str) -> String {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });
     format!("{last}-{:08x}", hash >> 32)
-}
-
-/// ohm's cache, shared by every design: `$OHM_CACHE`, or `ohm` in the
-/// user's cache directory.
-pub fn cache_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("OHM_CACHE") {
-        return dir.into();
-    }
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    cache.join("ohm")
 }

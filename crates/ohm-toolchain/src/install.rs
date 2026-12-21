@@ -1,9 +1,8 @@
 //! Installing a component: downloads, checked against their pins, unpacked
 //! into the cache; omega-vmm, cloned and built.
 
-use crate::{
-    Component, INSTALLED, Pin, Toolchain, ToolchainError as Error, hex, io, prefix, short,
-};
+use crate::{Component, Pin, Toolchain, ToolchainError as Error, hex, io, prefix, short};
+use ohm_cache::run;
 use sha2::Digest as _;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
@@ -32,15 +31,15 @@ impl Toolchain {
         let pin = &self.spec.oss_cad_suite;
         let archive = self.download(pin, "oss-cad-suite", report)?;
         report("Unpacking", &format!("oss-cad-suite {}", pin.version));
-        self.unpack(&archive, "oss-cad-suite", &self.cad())
+        Self::unpack(&archive, "oss-cad-suite", &self.cad())
     }
 
     fn install_rdl(&self, report: Report<'_>) -> Result<(), Error> {
         let uv = self.uv();
-        if !uv.join(INSTALLED).is_file() {
+        if !ohm_cache::is_done(&uv) {
             let pin = &self.spec.uv;
             let archive = self.download(pin, "uv", report)?;
-            self.unpack(&archive, "uv-x86_64-unknown-linux-musl", &uv)?;
+            Self::unpack(&archive, "uv-x86_64-unknown-linux-musl", &uv)?;
         }
         let env = self.rdl();
         report("Installing", "PeakRDL");
@@ -168,20 +167,21 @@ impl Toolchain {
     }
 
     /// Unpacks `top`, the directory of tar.gz `archive`, as `dir`.
-    fn unpack(&self, archive: &Path, top: &str, dir: &Path) -> Result<(), Error> {
-        let scratch = self
-            .tools()
-            .join(format!(".unpacking-{}", std::process::id()));
-        drop(fs::remove_dir_all(&scratch));
-        fs::create_dir_all(&scratch).map_err(io(&scratch))?;
-        let file = File::open(archive).map_err(io(archive))?;
-        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-        tar.set_preserve_permissions(true);
-        tar.unpack(&scratch).map_err(io(archive))?;
-        drop(fs::remove_dir_all(dir));
-        fs::rename(scratch.join(top), dir).map_err(io(dir))?;
-        drop(fs::remove_dir_all(&scratch));
-        mark(dir)
+    fn unpack(archive: &Path, top: &str, dir: &Path) -> Result<(), Error> {
+        ohm_cache::fill(dir, |scratch| {
+            let file = File::open(archive).map_err(io(archive))?;
+            let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
+            tar.set_preserve_permissions(true);
+            tar.unpack(scratch).map_err(io(archive))?;
+            let unpacked = scratch.join(top);
+            for entry in fs::read_dir(&unpacked).map_err(io(&unpacked))? {
+                let from = entry.map_err(io(&unpacked))?.path();
+                let to = scratch.join(from.file_name().unwrap_or_default());
+                fs::rename(&from, &to).map_err(io(&to))?;
+            }
+            fs::remove_dir(&unpacked).map_err(io(&unpacked))?;
+            Ok(())
+        })
     }
 }
 
@@ -192,40 +192,11 @@ fn file_name(url: &str) -> &str {
 }
 
 fn mark(dir: &Path) -> Result<(), Error> {
-    let path = dir.join(INSTALLED);
-    fs::write(&path, "").map_err(io(&path))
+    ohm_cache::mark(dir).map_err(io(dir))
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<(), Error> {
     fs::create_dir_all(dir).map_err(io(dir))?;
-    run(Command::new("git").arg("-C").arg(dir).args(args))
-}
-
-/// Runs `command`; its output is shown only if it fails.
-fn run(command: &mut Command) -> Result<(), Error> {
-    let describe = format!(
-        "{} {}",
-        command.get_program().to_string_lossy(),
-        (command.get_args())
-            .map(|a| a.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    let out = command.output().map_err(|e| Error::Command {
-        command: describe.clone(),
-        message: e.to_string(),
-    })?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let mut message = String::from_utf8_lossy(&out.stderr).trim_end().to_owned();
-    if message.is_empty() {
-        String::from_utf8_lossy(&out.stdout)
-            .trim_end()
-            .clone_into(&mut message);
-    }
-    Err(Error::Command {
-        command: describe,
-        message,
-    })
+    run(Command::new("git").arg("-C").arg(dir).args(args))?;
+    Ok(())
 }

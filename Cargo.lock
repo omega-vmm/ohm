@@ -622,6 +622,7 @@ dependencies = [
  "clap",
  "libc",
  "ohm-build",
+ "ohm-cache",
  "ohm-package",
  "ohm-toolchain",
  "serde_json",
@@ -640,6 +641,13 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "ohm-cache"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]
@@ -670,6 +678,7 @@ dependencies = [
 name = "ohm-package"
 version = "0.0.0"
 dependencies = [
+ "ohm-cache",
  "semver",
  "serde",
  "thiserror",
@@ -720,7 +729,7 @@ name = "ohm-toolchain"
 version = "0.0.0"
 dependencies = [
  "flate2",
- "ohm-package",
+ "ohm-cache",
  "serde",
  "sha2",
  "tar",

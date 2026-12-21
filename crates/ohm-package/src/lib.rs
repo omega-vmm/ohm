@@ -32,7 +32,7 @@ mod manifest;
 mod scan;
 
 pub use design::{Design, Sources};
-pub use git::{Fetch, cache_dir};
+pub use git::Fetch;
 pub use lock::{LOCK, Lock, Locked};
 pub use manifest::{Dependency, GitRef, Layout, Package};
 pub use semver::Version;
@@ -162,13 +162,11 @@ pub enum PackageError {
         url: String,
     },
     /// Git failed.
-    #[error("{command} failed: {stderr}")]
-    Git {
-        /// What was run.
-        command: String,
-        /// What it said.
-        stderr: String,
-    },
+    #[error(transparent)]
+    Git(#[from] ohm_cache::CommandError),
+    /// ohm's cache could not be written.
+    #[error("ohm's cache: {0}")]
+    Cache(#[from] io::Error),
     /// A lock file is not valid.
     #[error("{}: {why}", path.display())]
     Lock {

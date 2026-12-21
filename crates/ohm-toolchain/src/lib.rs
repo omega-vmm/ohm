@@ -25,8 +25,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use ohm_package::cache_dir;
-
 /// The kit's pin file, at its root.
 pub const SPEC: &str = "toolchain.toml";
 
@@ -119,8 +117,10 @@ pub enum ToolchainError {
         expected: String,
         actual: String,
     },
-    #[error("`{command}` failed: {message}")]
-    Command { command: String, message: String },
+    #[error(transparent)]
+    Command(#[from] ohm_cache::CommandError),
+    #[error("ohm's cache: {0}")]
+    Cache(#[from] io::Error),
 }
 
 /// A pinned download.
@@ -168,7 +168,7 @@ impl Toolchain {
         let spec = toml::from_str(&text).map_err(|source| ToolchainError::Spec { path, source })?;
         Ok(Self {
             kit: kit.to_path_buf(),
-            cache: cache_dir(),
+            cache: ohm_cache::dir(),
             spec,
         })
     }
@@ -205,7 +205,7 @@ impl Toolchain {
             Component::Vm => self.omega_vmm().unwrap_or_default(),
             Component::Ubuntu => self.debs(),
         };
-        dir.join(INSTALLED).is_file()
+        ohm_cache::is_done(&dir)
     }
 
     /// The OSS CAD Suite.
@@ -280,9 +280,6 @@ impl Toolchain {
     }
 }
 
-/// Marks a directory whose install finished.
-const INSTALLED: &str = ".ohm-installed";
-
 /// The first 16 hex digits of a SHA-256.
 fn short(hex: &str) -> &str {
     prefix(hex, 16)
@@ -329,7 +326,11 @@ mod tests {
         let toolchain = Toolchain::load(&kit).unwrap();
         assert_eq!(toolchain.omega_vmm_rev().unwrap().len(), 40);
         for tool in Tool::ALL {
-            assert!(toolchain.path(tool).starts_with(cache_dir().join("tools")));
+            assert!(
+                toolchain
+                    .path(tool)
+                    .starts_with(ohm_cache::dir().join("tools"))
+            );
         }
     }
 
