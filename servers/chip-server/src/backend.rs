@@ -28,6 +28,9 @@ pub const CONFIG_SIZE: u64 = 4096;
 /// and SR-IOV, read as none.
 const EXT_CAPS: u64 = pci_spec::EXT_CAPS as u64;
 pub const MSIX_IRQ: u32 = VFIO_PCI_MSIX_IRQ_INDEX;
+/// About the 50 ms at which PCI Express's default completion timeout range
+/// ends (Base 6.0, 7.5.3.16), in cycles of a 250 MHz user clock.
+const COMPLETION_TIMEOUT: u64 = 1 << 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Region {
@@ -67,8 +70,10 @@ fn log_access(dir: &str, region: Region, offset: u64, data: &[u8]) {
 
 impl<C: Chip> Backend<C> {
     pub fn new(chip: C) -> Self {
+        let mut rc = RootComplex::new(chip);
+        rc.set_completion_timeout(COMPLETION_TIMEOUT);
         Self {
-            rc: RootComplex::new(chip),
+            rc,
             bar0: None,
             bar2: None,
             msix: Vec::new(),

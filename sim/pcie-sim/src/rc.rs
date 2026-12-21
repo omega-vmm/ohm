@@ -13,6 +13,8 @@ use std::cell::{RefCell, RefMut};
 use std::fmt;
 use std::rc::Rc;
 
+/// Cycles a request waits for its completion, unless `set_completion_timeout`
+/// says otherwise.
 const CPL_TIMEOUT: u64 = 1000;
 const CLKREQ_LIMIT: u64 = 1 << 26;
 
@@ -45,6 +47,7 @@ pub struct RootComplex<C> {
     next_tag: u8,
     cycle: u64,
     stall: fn(u64) -> bool,
+    completion_timeout: u64,
     link: usize,
     upstream: Vec<Upstream>,
 }
@@ -55,13 +58,16 @@ pub struct Upstream {
     pub memory: Memory,
     msis: Vec<u32>,
     pub ta: TranslationAgent,
-    /// The header of each request the device sent.
+    /// The header of each request the device sent, once `record` is on.
     pub requests: Vec<[u32; 4]>,
+    /// Keep what the device asks of the host, in `requests` and `ta`, for a
+    /// test to look at.
+    pub record: bool,
 }
 
 /// The root complex's Translation Agent: the translations it gives to
-/// each requester, and what the device does with them. Translated
-/// addresses are addresses in `memory`.
+/// each requester, and, once its `Upstream` records, what the device does
+/// with them. Translated addresses are addresses in `memory`.
 #[derive(Debug, Default)]
 pub struct TranslationAgent {
     /// Each translation, of the range at an untranslated address that its
@@ -104,6 +110,7 @@ impl<C: Chip> RootComplex<C> {
             next_tag: 0,
             cycle: 4,
             stall: |_| false,
+            completion_timeout: CPL_TIMEOUT,
             link: 0,
             upstream: C::LINKS.iter().map(|_| Upstream::default()).collect(),
         }
@@ -128,6 +135,16 @@ impl<C: Chip> RootComplex<C> {
 
     pub fn set_stalls(&mut self, stall: fn(u64) -> bool) {
         self.stall = stall;
+    }
+
+    /// Cycles a request waits for its completion before it fails.
+    pub const fn set_completion_timeout(&mut self, cycles: u64) {
+        self.completion_timeout = cycles;
+    }
+
+    /// Keeps what the device asks of each link's host; see `Upstream::record`.
+    pub fn record(&mut self) {
+        self.upstream.iter_mut().for_each(|u| u.record = true);
     }
 
     pub fn reset(&mut self) {
@@ -221,7 +238,7 @@ impl<C: Chip> RootComplex<C> {
         let start = self.cycle;
         while self.cycle == start || rx.len() < replies || self.ep.busy() {
             let elapsed = self.cycle - start;
-            if rx.len() < replies && elapsed > CPL_TIMEOUT {
+            if rx.len() < replies && elapsed > self.completion_timeout {
                 self.ep.flush_trace();
                 return None;
             }
@@ -236,7 +253,9 @@ impl<C: Chip> RootComplex<C> {
                 let Some(tlp) = tlp else { continue };
                 if !tlp::is_completion(&tlp) {
                     let upstream = &mut self.upstream[link];
-                    upstream.requests.push(tlp::header(&tlp));
+                    if upstream.record {
+                        upstream.requests.push(tlp::header(&tlp));
+                    }
                     for cpl in pcie_link::serve(upstream, &tlp) {
                         self.ep.send(link, cpl);
                     }
@@ -337,22 +356,30 @@ impl Host for Upstream {
     }
 
     fn translate(&mut self, requester: Bdf, addr: u64, write: bool) -> Option<Translation> {
-        self.ta.requests.push((requester, addr, write));
+        if self.record {
+            self.ta.requests.push((requester, addr, write));
+        }
         (!self.ta.unsupported).then(|| self.ta.translate(requester, addr))
     }
 
     fn read_translated(&mut self, requester: Bdf, addr: u64, data: &mut [u8]) -> bool {
-        self.ta.accesses.push((requester, addr, data.len(), false));
+        if self.record {
+            self.ta.accesses.push((requester, addr, data.len(), false));
+        }
         self.read(requester, addr, data)
     }
 
     fn write_translated(&mut self, requester: Bdf, addr: u64, data: &[u8]) {
-        self.ta.accesses.push((requester, addr, data.len(), true));
+        if self.record {
+            self.ta.accesses.push((requester, addr, data.len(), true));
+        }
         self.write(requester, addr, data);
     }
 
     fn invalidated(&mut self, requester: Bdf, itags: u32) {
-        self.ta.completions.push((requester, itags));
+        if self.record {
+            self.ta.completions.push((requester, itags));
+        }
     }
 }
 

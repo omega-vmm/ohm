@@ -12,9 +12,10 @@ use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
 use std::path::Path;
 
-/// An endpoint with BAR0 on.
+/// An endpoint with BAR0 on, whose root complex records.
 pub fn endpoint<C: Chip>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None, &[]));
+    rc.record();
     pci_host::enable_bar0(&mut rc);
     rc
 }
