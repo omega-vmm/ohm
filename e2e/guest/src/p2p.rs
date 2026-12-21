@@ -2,7 +2,9 @@
 //! Controller Memory Buffer as p2pmem, and each moves data between its
 //! namespace and the other's p2pmem by `O_DIRECT` I/O: the controller reads
 //! and writes its peer's memory. Behind an IOMMU, with addresses it
-//! translated by ATS.
+//! translated by ATS, and through the root complex, where ACS redirects
+//! peers' requests: Linux takes that path only on a CPU it trusts to route
+//! them, and on another refuses the I/O.
 
 use anyhow::{Context, Result, ensure};
 use e2e_guest::check::{expect, ok, until};
@@ -34,18 +36,35 @@ pub(crate) fn run(ats: bool) -> Result<()> {
             "1",
         )?;
     }
+    let routed = !ats || root_complex_routes()?;
     for (seed, (ctrl, peer)) in [(&ctrls[0], &ctrls[1]), (&ctrls[1], &ctrls[0])]
         .into_iter()
         .enumerate()
     {
-        transfer(ctrl, peer, seed as u64)?;
+        transfer(ctrl, peer, seed as u64, routed)?;
     }
     Ok(())
 }
 
+/// Whether Linux lets peer-to-peer DMA through the root complex: on AMD's
+/// Zen and later, and on others only through host bridges it lists by ID,
+/// which omega-vmm's is not (`cpu_supports_p2pdma` in drivers/pci/p2pdma.c).
+fn root_complex_routes() -> Result<bool> {
+    let cpuinfo = fs::read_to_string("/proc/cpuinfo")?;
+    let field = |name: &str| {
+        cpuinfo.lines().find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            (key.trim() == name).then(|| value.trim())
+        })
+    };
+    let family = field("cpu family").and_then(|f| f.parse::<u32>().ok());
+    Ok(field("vendor_id") == Some("AuthenticAMD") && family.is_some_and(|f| f >= 0x17))
+}
+
 /// `ctrl` writes its namespace from `peer`'s p2pmem, then reads it back
-/// into the p2pmem.
-fn transfer(ctrl: &Path, peer: &Path, seed: u64) -> Result<()> {
+/// into the p2pmem; unless the path is not `routed`, where Linux must
+/// refuse the write.
+fn transfer(ctrl: &Path, peer: &Path, seed: u64, routed: bool) -> Result<()> {
     let (bdf, from) = (pci::bdf(ctrl), pci::bdf(peer));
     until(&format!("{bdf}'s namespace"), || {
         namespace(ctrl).is_ok_and(|disk| disk.exists())
@@ -64,9 +83,19 @@ fn transfer(ctrl: &Path, peer: &Path, seed: u64) -> Result<()> {
 
     let data = pattern(seed, LEN);
     buf.write(0, &data);
-    direct
-        .write_all_at(buf.io_buf(), 0)
-        .context("write from p2pmem")?;
+    let written = direct.write_all_at(buf.io_buf(), 0);
+    if !routed {
+        let refused = written.is_err_and(|e| e.raw_os_error() == Some(libc::EREMOTEIO));
+        ensure!(
+            refused,
+            "Linux let {bdf} write from {from}'s p2pmem through the root complex"
+        );
+        ok(format_args!(
+            "Linux refused {bdf} {from}'s p2pmem, through a root complex of this CPU"
+        ));
+        return Ok(());
+    }
+    written.context("write from p2pmem")?;
     fs::write("/proc/sys/vm/drop_caches", "3")?;
     let mut back = vec![0; LEN];
     File::open(&disk)?.read_exact_at(&mut back, 0)?;
