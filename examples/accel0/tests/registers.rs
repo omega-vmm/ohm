@@ -43,3 +43,19 @@ fn unmapped_bar0_offsets_read_zero() {
     assert_eq!(cpl.data, [0]);
     assert_eq!(rc.mem_read(BAR0 + SIZE.next_power_of_two(), 0xf), 0);
 }
+
+#[test]
+fn each_function_has_its_own_registers() {
+    let ports = ohm_sim::testing::vfs::<Top>();
+    let [pf, vf0, vf1] = [0, 1, 2].map(|f| ports[0].function(f));
+    for (n, mut f) in [pf, vf0, vf1].into_iter().enumerate() {
+        pci_host::enable_bar0(&mut f);
+        assert_eq!(f.mem_read(BAR0 + MAGIC, 0xf), MAGIC_RESET, "function {n}");
+        f.mem_write(BAR0 + SCRATCH, 0xf, n as u32);
+    }
+    for n in 0..3 {
+        let mut f = ports[0].function(n);
+        pci_host::enable_bar0(&mut f);
+        assert_eq!(f.mem_read(BAR0 + SCRATCH, 0xf), n.into(), "function {n}");
+    }
+}

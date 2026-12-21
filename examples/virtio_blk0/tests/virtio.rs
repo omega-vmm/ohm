@@ -1,4 +1,3 @@
-use ohm_server::testing::TestServer;
 use ohm_sim::rc::RootComplex;
 use ohm_sim::testing::function;
 use pci_host::{Function, NOWHERE};
@@ -50,15 +49,4 @@ fn writes_to_nowhere_are_posted() {
     };
     let (status, _) = d.request(VIRTIO_BLK_T_IN, 0, &[nowhere]);
     assert_eq!(status, VIRTIO_BLK_S_OK);
-}
-
-/// The same suites over vfio-user, through the chip's server.
-mod over_vfio_user {
-    use super::*;
-
-    const DISK: Disk<TestServer> = disk(TestServer::function::<Top>);
-    const VIRTIO: Virtio<TestServer> = virtio(TestServer::function::<Top>);
-
-    virtio_host::virtio_conformance!(VIRTIO);
-    virtio_host::virtio_blk_tests!(DISK);
 }

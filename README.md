@@ -156,7 +156,7 @@ that use it.
 | [`crates/ohm-build`](crates/ohm-build) | A chip's directory to a model: registers, port wiring, its Rust crate |
 | [`crates/ohm-verilator`](crates/ohm-verilator) | SystemVerilog to a model that Rust clocks |
 | [`crates/ohm-sim`](crates/ohm-sim) | The simulated root complex, hard IP and AXI shell |
-| [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm, over vfio-user or a PCIe link |
+| [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm on its PCI Express links |
 | [`crates/ohm-e2e`](crates/ohm-e2e), [`ohm-guest`](crates/ohm-guest) | Guests with chips behind switches, and the guest's side of each check |
 | [`ip`](ip) | The standard IP |
 | [`examples`](examples) | The example chips |

@@ -7,7 +7,7 @@ use driver::*;
 use nvme_spec::cns;
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
-use ohm_server::testing::{PcieLink, TestServer};
+use ohm_server::testing::PcieLink;
 use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
 
 const NS_BLOCKS: u64 = 2048;
@@ -395,36 +395,6 @@ fn shutdown_reports_complete() {
     let cc = host.reg(CC);
     host.set_reg(CC, cc | 1 << CC_SHN_SHIFT);
     assert_eq!(host.reg(CSTS), CSTS_RDY_MASK | 2 << CSTS_SHST_SHIFT);
-}
-
-#[test]
-fn over_vfio_user() {
-    let mut s = TestServer::function::<Top>();
-    enable_master(&mut s);
-    enable_msix(&mut s);
-    s.mem_write(BAR0 + AQA, 0xf, 0x0003_0003);
-    s.mem_write(BAR0 + ASQ_LO, 0xf, iova(HOST) as u32);
-    s.mem_write(BAR0 + ASQ_HI, 0xf, (iova(HOST) >> 32) as u32);
-    s.mem_write(BAR0 + ACQ_LO, 0xf, iova(HOST + PAGE) as u32);
-    s.mem_write(BAR0 + ACQ_HI, 0xf, (iova(HOST + PAGE) >> 32) as u32);
-    s.mem_write(BAR0 + CC, 0xf, CC_EN_MASK);
-    assert_eq!(s.mem_read(BAR0 + CSTS, 0xf), CSTS_RDY_MASK);
-    let mut identify = command(IDENTIFY);
-    identify[0] |= 0x42 << 16;
-    identify[6] = iova(HOST + 2 * PAGE) as u32;
-    identify[7] = (iova(HOST + 2 * PAGE) >> 32) as u32;
-    identify[10] = 1;
-    let sqe: Vec<u8> = identify.iter().flat_map(|d| d.to_le_bytes()).collect();
-    s.ram_write(HOST, &sqe);
-    s.mem_write(BAR0 + DB_SQTDBL, 0xf, 1);
-
-    let mut cqe = [0; 16];
-    s.ram_read(HOST + PAGE, &mut cqe);
-    assert_eq!(le32(&cqe, 12), 1 << 16 | 0x42, "success, phase 1, CID");
-    let mut vid = [0; 2];
-    s.ram_read(HOST + 2 * PAGE, &mut vid);
-    assert_eq!(u16::from_le_bytes(vid), IDENTITY.vendor_id);
-    assert_eq!(s.take_msis(), [0], "vector 0, once");
 }
 
 #[test]

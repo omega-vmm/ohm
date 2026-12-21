@@ -63,8 +63,8 @@ enum Test {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         server: Vec<String>,
     },
-    /// SR-IOV and hot-plug on accel0 chips behind switches, over vfio-user
-    /// and PCI Express links on Unix sockets and TCP, behind VT-d.
+    /// SR-IOV and hot-plug on accel0 chips behind switches, on PCI Express
+    /// links over Unix sockets and TCP, behind VT-d.
     Fabric,
     /// Two nvme0 chips under a switch, each moving data between its
     /// namespace and the other's Controller Memory Buffer: peer to peer
@@ -278,15 +278,12 @@ fn guest_files() -> Result<Vec<PathBuf>> {
 fn fabric() -> Result<u8> {
     let mut run = run("fabric")?;
     let accel0 = top().join("target/release/accel0");
-    let mut vfio_user = |name| -> Result<String> {
-        let sock = run.socket(name)?;
-        run.server(&accel0, name, &["--vfio-user", &sock])?;
-        Ok(sock)
+    let mut unix = |name| -> Result<String> {
+        let addr = format!("unix:{}", run.socket(name)?);
+        run.server(&accel0, name, &["--pcie-link", &addr])?;
+        Ok(addr)
     };
-    let (pf, vf0, vf1) = (vfio_user("pf")?, vfio_user("vf0")?, vfio_user("vf1")?);
-    let hot0 = vfio_user("hot0")?;
-    let hot1 = format!("unix:{}", run.socket("hot1")?);
-    run.server(&accel0, "hot1", &["--pcie-link", &hot1])?;
+    let (sw0_0, hot0, hot1) = (unix("sw0.0")?, unix("hot0")?, unix("hot1")?);
     let hot2 = format!("tcp:127.0.0.1:{}", free_port()?);
     run.server(&accel0, "hot2", &["--pcie-link", &hot2])?;
     let api = run.tmp.join("vmm.sock");
@@ -302,8 +299,8 @@ fn fabric() -> Result<u8> {
             "id=rp0,iommu=on",
             "--switch",
             "id=sw0,bus=rp0,ports=2",
-            "--vfio-user",
-            &format!("socket={pf},bus=sw0.0,vfs={vf0}:{vf1}"),
+            "--pcie-link",
+            &format!("addr={sw0_0},bus=sw0.0"),
             "--root-port",
             "id=rp1,iommu=on",
         ],
@@ -318,7 +315,7 @@ fn fabric() -> Result<u8> {
         ),
         (
             PLUG_SW0_1,
-            vec![format!("plug sw0.1 --vfio-user socket={hot0}")],
+            vec![format!("plug sw0.1 --pcie-link addr={hot0}")],
         ),
         (UNPLUG_SW0_1, vec!["unplug sw0.1".to_owned()]),
         (

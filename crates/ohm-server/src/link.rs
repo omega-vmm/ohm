@@ -4,7 +4,7 @@ use ohm_sim::chip::Chip;
 use ohm_sim::endpoint::Endpoint;
 use pcie_link::{Listener, Message, Stream};
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<&str>) -> R
     let tap = match tap.map(|name| (name, tap::open(name))) {
         None => None,
         Some((_, Ok(tap))) => {
-            crate::frames::read(tap.try_clone().context("tap")?, tx, Event::Frame);
+            read_frames(tap.try_clone().context("tap")?, tx, Event::Frame);
             Some(tap)
         }
         Some((name, Err(e))) if e.kind() == io::ErrorKind::ResourceBusy => {
@@ -67,7 +67,7 @@ fn wait_for(name: String, tx: Sender<Event>) {
             Ok(reader) => {
                 info!("Ethernet port up on tap {name}");
                 drop(tx.send(Event::Tap(tap)));
-                crate::frames::read(reader, tx, Event::Frame);
+                read_frames(reader, tx, Event::Frame);
             }
             Err(e) => warn!("tap {name}: {e}"),
         }
@@ -170,7 +170,7 @@ impl<C: Chip> Server<C> {
         }
         let frames = self.ep.eth.take();
         if let Some(tap) = &mut self.tap {
-            crate::frames::write(tap, frames);
+            write_frames(tap, frames);
         }
     }
 
@@ -182,6 +182,35 @@ impl<C: Chip> Server<C> {
         {
             warn!("link {link}: {e}");
             self.links[link] = Link::Closed;
+        }
+    }
+}
+
+/// Sends each frame `tap` reads as an `event` on `tx`, from a thread of its
+/// own.
+fn read_frames<E: Send + 'static>(mut tap: File, tx: Sender<E>, event: fn(Vec<u8>) -> E) {
+    std::thread::spawn(move || {
+        let mut buf = vec![0; 65536];
+        loop {
+            match tap.read(&mut buf) {
+                Ok(n) => {
+                    if tx.send(event(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    warn!("reading tap: {e}");
+                    return;
+                }
+            }
+        }
+    });
+}
+
+fn write_frames(tap: &mut File, frames: Vec<Vec<u8>>) {
+    for frame in frames {
+        if let Err(e) = tap.write_all(&frame) {
+            warn!("writing tap: {e}");
         }
     }
 }

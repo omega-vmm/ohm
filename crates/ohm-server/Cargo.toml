@@ -1,6 +1,6 @@
 [package]
 name = "ohm-server"
-description = "Serves a chip to omega-vmm, over vfio-user or a PCIe link"
+description = "Serves a chip to omega-vmm on its PCI Express links"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -9,15 +9,12 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 env_logger.workspace = true
-libc.workspace = true
 log.workspace = true
 ohm-sim.workspace = true
 pci-host.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
 tap.workspace = true
-vfio-bindings.workspace = true
-vfio_user.workspace = true
 
 [features]
 testing = []
