@@ -3,7 +3,7 @@ name = "nvme0"
 version = "0.1.0"
 
 [dependencies]
-spram = "0.1"
+spram = "0.2"
 
 [chip]
 e2e = ["e2e-guest", "nvme", "--model", "{MODEL}", "--serial", "{SERIAL}", "--sectors", "{NS_BLOCKS}", "--vfs", "2"]

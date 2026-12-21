@@ -5,4 +5,4 @@ description = "virtio over PCI: its capabilities, common configuration and virtq
 
 [dependencies]
 axi = "0.1"
-spram = "0.1"
+spram = "0.2"

@@ -406,18 +406,17 @@ module virtio_vq
   assign cache_addr  = state_q == S_LOAD ? idx_q[CW-1:0] : ndesc_q[CW-1:0];
   assign cache_wdata = {desc_len, desc_addr};
 
-  for (genvar i = 0; i < 3; i++) begin : g_cache
-    spram #(
-        .WORDS(QSIZE)
-    ) u_cache (
-        .clk  (clk),
-        .we   (cache_we),
-        .re   (cache_re),
-        .addr (cache_addr),
-        .wdata(cache_wdata[32*i+:32]),
-        .rdata(cache_rdata[32*i+:32])
-    );
-  end
+  spram #(
+      .WORDS(QSIZE),
+      .W    (96)
+  ) u_cache (
+      .clk  (clk),
+      .we   (cache_we),
+      .re   (cache_re),
+      .addr (cache_addr),
+      .wdata(cache_wdata),
+      .rdata(cache_rdata)
+  );
 
   logic [31:0] c_len;
   logic [63:0] c_addr;

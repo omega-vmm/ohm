@@ -3,7 +3,7 @@ name = "virtio_blk0"
 version = "0.1.0"
 
 [dependencies]
-spram = "0.1"
+spram = "0.2"
 virtio_pci = "0.1"
 
 [chip]

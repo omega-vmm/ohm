@@ -135,19 +135,18 @@ module nvme0
       .s_axi_rdata, .s_axi_rresp, .s_axi_rlast
   );
 
-  // The namespaces, a row of DATA_W bits at each address, a bank for each DW.
-  for (genvar k = 0; k < DATA_W / 32; k++) begin : g_ram
-    spram #(
-        .WORDS(NC * NS_ROWS)
-    ) u_ram (
-        .clk  (clk),
-        .we   (ram_we),
-        .re   (ram_re),
-        .addr (ram_addr),
-        .wdata(ram_wdata[32*k+:32]),
-        .rdata(ram_rdata[32*k+:32])
-    );
-  end
+  // The namespaces, a row of DATA_W bits at each address.
+  spram #(
+      .WORDS(NC * NS_ROWS),
+      .W    (DATA_W)
+  ) u_ram (
+      .clk  (clk),
+      .we   (ram_we),
+      .re   (ram_re),
+      .addr (ram_addr),
+      .wdata(ram_wdata),
+      .rdata(ram_rdata)
+  );
 
   logic unused;
   assign unused = ^fn_active[7:NC];

@@ -68,18 +68,17 @@ module virtio_blk0
       .RAM_W (RAM_W)
   ) u_req (.*);
 
-  for (genvar i = 0; i < DATA_W / 32; i++) begin : g_ram
-    spram #(
-        .WORDS(WORDS)
-    ) u_ram (
-        .clk,
-        .we   (ram_we),
-        .re   (ram_re),
-        .addr (ram_addr),
-        .wdata(ram_wdata[32*i+:32]),
-        .rdata(ram_rdata[32*i+:32])
-    );
-  end
+  spram #(
+      .WORDS(WORDS),
+      .W    (DATA_W)
+  ) u_ram (
+      .clk,
+      .we   (ram_we),
+      .re   (ram_re),
+      .addr (ram_addr),
+      .wdata(ram_wdata),
+      .rdata(ram_rdata)
+  );
 
   logic unused;
   assign unused = ^fn_active[7:1];

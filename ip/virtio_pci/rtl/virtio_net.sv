@@ -175,7 +175,8 @@ module virtio_net #(
     assign eth_tx_data[32*I+:32] = txb_rdata[32*j+:32];
 
     spram #(
-        .WORDS(WORDS)
+        .WORDS(WORDS),
+        .W    (32)
     ) u_txb (
         .clk,
         .we   (txb_we),
@@ -214,7 +215,8 @@ module virtio_net #(
       assign addr = ours ? src_q : rx_k_q + RAM_W'(j < RX_OFF);
 
       spram #(
-          .WORDS(WORDS)
+          .WORDS(WORDS),
+          .W    (32)
       ) u_rxb (
           .clk,
           .we,
