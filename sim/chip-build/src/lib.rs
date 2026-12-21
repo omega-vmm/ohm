@@ -8,6 +8,11 @@
 //! module named after it, the core's model, and `Top`, the chip on the AXI
 //! bridge in Rust. The IP library and the tools come from
 //! the checkout of this crate, `Kit::here`, so a chip may live anywhere.
+//!
+//! A chip written in Rust has `src/lib.rs` and no `rtl/`: its device is the
+//! type its `lib.rs` names after the chip in `CamelCase`, which implements
+//! `pcie_sim::bridge::Device`, and `Top` is it on the bridge. Nothing of it
+//! is Verilated.
 
 mod core;
 mod manifest;
@@ -128,6 +133,16 @@ impl Chip {
         })
     }
 
+    /// Whether it is written in Rust: it has `src/lib.rs`, and no `rtl/`.
+    pub fn rust(&self) -> bool {
+        self.dir.join("src/lib.rs").is_file() && !self.dir.join("rtl").exists()
+    }
+
+    /// The name of its device's type, if it is written in Rust.
+    pub fn device_type(&self) -> String {
+        camel_case(&self.name)
+    }
+
     /// Its manifest, `ohm.toml`.
     pub fn manifest_path(&self) -> PathBuf {
         self.dir.join(ohm_package::MANIFEST)
@@ -244,6 +259,18 @@ pub fn check_name(name: &str) -> Result<(), ChipError> {
     }
 }
 
+/// `name` in `CamelCase`: `virtio_net0` is `VirtioNet0`.
+pub fn camel_case(name: &str) -> String {
+    (name.split('_'))
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map_or_else(String::new, |f| {
+                f.to_ascii_uppercase().to_string() + c.as_str()
+            })
+        })
+        .collect()
+}
+
 /// What `Chip::generate` made.
 #[derive(Debug)]
 pub struct Generated {
@@ -292,6 +319,10 @@ fn try_build() -> Result<(), ChipError> {
     println!("cargo::rerun-if-env-changed=OHM_CACHE");
     let kit = Kit::here();
     let generated = chip.generate(&kit, &out)?;
+    if chip.rust() {
+        let code = rust::device(&chip, &generated.regs, &generated.links);
+        return write_formatted(&out.join("chip.rs"), &code);
+    }
     let sources = chip.design(&kit, &generated)?.sources()?;
     let model = verilate::Verilate::new()
         .root(&kit.root)
@@ -300,13 +331,17 @@ fn try_build() -> Result<(), ChipError> {
     let svh = read(&kit.root.join(SVH))?;
     let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
         .map_err(|e| ChipError::new(format!("{}/rtl/{}.sv:\n{e}", dir.display(), chip.name)))?;
-    let path = out.join("chip.rs");
-    write(&path, &code)?;
+    write_formatted(&out.join("chip.rs"), &code)
+}
+
+/// Writes `code` to `path`, and formats it there if rustfmt can.
+fn write_formatted(path: &Path, code: &str) -> Result<(), ChipError> {
+    write(path, code)?;
     let rustfmt = std::env::var_os("RUSTFMT").unwrap_or_else(|| "rustfmt".into());
     drop(
         Command::new(rustfmt)
             .args(["--edition", "2024"])
-            .arg(&path)
+            .arg(path)
             .status(),
     );
     Ok(())

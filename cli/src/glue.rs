@@ -1,7 +1,8 @@
 //! A chip's Rust crate, which ohm writes in the chip's `.ohm/`: a build
-//! script that builds the chip, a library of its model and a binary that
-//! serves it, its `tests/` and the kit's crates they use. A chip in the
-//! kit follows the kit's lints.
+//! script that builds the chip, a library of its model, or of its device
+//! in `src/` if it is written in Rust, and a binary that serves it, its
+//! `tests/` and the kit's crates they use. A chip in the kit follows the
+//! kit's lints.
 
 use anyhow::{Context, Result};
 use chip_build::{Chip, Kit};
@@ -29,10 +30,11 @@ pub(crate) fn write(kit: &Kit, chip: &Chip) -> Result<PathBuf> {
         &dir.join("build.rs"),
         "fn main() {\n    chip_build::build();\n}\n",
     )?;
-    update(
-        &dir.join("lib.rs"),
-        "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n",
-    )?;
+    let mut lib = "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n".to_owned();
+    if chip.rust() {
+        lib += "\n#[path = \"../src/lib.rs\"]\nmod device;\n";
+    }
+    update(&dir.join("lib.rs"), &lib)?;
     update(
         &dir.join("main.rs"),
         &format!(

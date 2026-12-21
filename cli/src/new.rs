@@ -1,17 +1,37 @@
 //! `ohm new`: a chip from a template, renamed. The templates are `blank`,
-//! of `template/`, and each chip of the kit's `examples/`, its tests
-//! and guest check with it.
+//! in SystemVerilog, and `rust`, its device written in Rust, both of
+//! `template/`, and each chip of the kit's `examples/`, its tests and
+//! guest check with it.
 
 use anyhow::{Context, Result, bail, ensure};
 use chip_build::{Chip, Kit};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
-const BLANK: &[(&str, &str)] = &[
-    ("ohm.toml", include_str!("../template/ohm.toml")),
-    ("regs.rdl", include_str!("../template/regs.rdl")),
-    ("rtl/mychip.sv", include_str!("../template/rtl/mychip.sv")),
-    ("tests/sum.rs", include_str!("../template/tests/sum.rs")),
+const MANIFEST: (&str, &str) = ("ohm.toml", include_str!("../template/ohm.toml"));
+const REGS: (&str, &str) = ("regs.rdl", include_str!("../template/regs.rdl"));
+const TEST: (&str, &str) = ("tests/sum.rs", include_str!("../template/tests/sum.rs"));
+
+/// The templates of `template/`, each a chip `mychip` that sums.
+const TEMPLATES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "blank",
+        &[
+            MANIFEST,
+            REGS,
+            ("rtl/mychip.sv", include_str!("../template/rtl/mychip.sv")),
+            TEST,
+        ],
+    ),
+    (
+        "rust",
+        &[
+            MANIFEST,
+            REGS,
+            ("src/lib.rs", include_str!("../template/src/lib.rs")),
+            TEST,
+        ],
+    ),
 ];
 
 /// A new chip at `path`, from `template`, or one asked for.
@@ -26,8 +46,8 @@ pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()>
         None if std::io::stdin().is_terminal() => ask(&examples)?,
         None => "blank".to_owned(),
     };
-    if template == "blank" {
-        for (file, text) in BLANK {
+    if let Some((_, files)) = TEMPLATES.iter().find(|(t, _)| *t == template) {
+        for (file, text) in *files {
             write(
                 &path.join(file.replace("mychip", name)),
                 &rename(text, "mychip", name),
@@ -36,7 +56,7 @@ pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()>
     } else {
         ensure!(
             examples.contains(&template),
-            "no template {template}; templates: blank, {}",
+            "no template {template}; templates: blank, rust, {}",
             examples.join(", ")
         );
         copy(
@@ -49,8 +69,13 @@ pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()>
     write(&path.join(".gitignore"), "/.ohm/\n")?;
     let at = path.display();
     println!(
-        "{at}: ohm.toml is what it presents on PCI Express, regs.rdl its registers, rtl/ its \
-         logic and tests/ its tests.\n\n    cd {at} && ohm test"
+        "{at}: ohm.toml is what it presents on PCI Express, regs.rdl its registers, {} its \
+         logic and tests/ its tests.\n\n    cd {at} && ohm test",
+        if path.join("src/lib.rs").exists() {
+            "src/"
+        } else {
+            "rtl/"
+        }
     );
     Ok(())
 }
@@ -68,7 +93,7 @@ fn examples(kit: &Kit) -> Result<Vec<String>> {
 
 /// Asks which template, in a terminal.
 fn ask(examples: &[String]) -> Result<String> {
-    let templates: Vec<&str> = std::iter::once("blank")
+    let templates: Vec<&str> = (TEMPLATES.iter().map(|(t, _)| *t))
         .chain(examples.iter().map(String::as_str))
         .collect();
     let mut out = std::io::stderr();
@@ -130,9 +155,13 @@ fn repath(text: &str, from: &Path, to: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// `text`, chip `old`'s name in it `new`'s: as it is, in upper case,
+/// and in `CamelCase`, as a Rust device's type is.
 fn rename(text: &str, old: &str, new: &str) -> String {
+    let camel = chip_build::camel_case;
     text.replace(old, new)
         .replace(&old.to_uppercase(), &new.to_uppercase())
+        .replace(&camel(old), &camel(new))
 }
 
 fn write(path: &Path, text: &str) -> Result<()> {

@@ -15,9 +15,16 @@ lint: fetch-cad venv ## rustfmt and clippy; Verilator -Wall and clippy on every 
 	cargo clippy --all-targets -- -D warnings
 	$(foreach c,$(CHIPS),cargo ohm build $(c) &&) true
 
-test: fetch-cad venv ## RTL, simulator and conformance tests (no VM)
+test: fetch-cad venv templates ## RTL, simulator and conformance tests (no VM)
 	cargo test
 	$(foreach c,$(CHIPS),cargo ohm test $(c) &&) true
+
+TEMPLATES := blank rust
+
+templates: fetch-cad venv ## Each of ohm new's own templates, made and tested
+	rm -rf target/templates
+	$(foreach t,$(TEMPLATES),cargo ohm new target/templates/$(t)_chip --template $(t) >/dev/null && \
+		cargo ohm test target/templates/$(t)_chip &&) true
 
 all: fetch-cad venv vmm guest ## Build omega-vmm, every chip's server, the e2e runners and the guest images
 	cargo build --release
@@ -74,5 +81,5 @@ distclean: clean ## Also remove build/ and .venv; keeps the download cache
 	rm -rf build .venv
 	$(VMM) distclean
 
-.PHONY: help lint test all vmm fetch-cad fetch-debs fetch-ubuntu venv compile-commands guest e2e \
+.PHONY: help lint test templates all vmm fetch-cad fetch-debs fetch-ubuntu venv compile-commands guest e2e \
 	dist dist-e2e check clean distclean

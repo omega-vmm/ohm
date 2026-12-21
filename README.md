@@ -48,12 +48,15 @@ A chip is a directory, in [`examples/`](examples) or a repository of its own:
 | `regs.rdl` | Its registers, in SystemRDL |
 | `<link>.rdl` | Those of another link, a `[chip.link.<link>]`, to a guest of its own |
 | `rtl/` | Its logic; the top module is named after the chip |
+| `src/lib.rs` | Or its logic in Rust, in place of `rtl/`: a device on the AXI bridge, its type named after the chip in `CamelCase` |
 | `tests/` | Its tests, in Rust, on a simulated root complex |
 
 Its register block and Rust constants are generated, and its RTL
 Verilated, as it builds; `[chip]` and the ports its RTL declares are
-checked against each other. Nothing else is written by hand: `ohm`
-keeps the chip's Rust crate in `.ohm/`.
+checked against each other. A chip in Rust is not Verilated: its device,
+`pcie_sim::bridge::Device`, takes the bridge's AXI accesses and makes
+its bursts, and uses the same generated `regs` and `IDENTITY`. Nothing
+else is written by hand: `ohm` keeps the chip's Rust crate in `.ohm/`.
 
 `ohm dev` boots a guest with the chip in root port rp0 and gives its
 shell. Each time a source of the chip changes, it rebuilds the chip in
@@ -67,8 +70,8 @@ that fails leaves the last one in.
 
 ```sh
 cargo install --path cli       # ohm; or `cargo ohm` in this checkout
-ohm new ../mynic               # a chip, from a template: blank or an example
-ohm new ../mynic --template virtio_net0
+ohm new ../mynic               # a chip, from a template: blank, rust or an example
+ohm new ../mynic --template rust
 ohm test mynic                 # its tests, and those every chip passes
 ohm dev mynic                  # a guest with it; each save plugs in a new build
 ohm build mynic                # Verilator -Wall, clippy, then its server

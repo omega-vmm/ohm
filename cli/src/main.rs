@@ -301,6 +301,9 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
 }
 
 fn lint(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    if ctx.chip.rust() {
+        return Ok(());
+    }
     make(kit, &["fetch-cad", "venv"])?;
     let sources = ctx.sources(kit)?;
     status(
@@ -322,6 +325,11 @@ fn verilator_args(sources: &Sources) -> Vec<String> {
 /// cannot synthesize, latches, or problems its `check` finds. RAMs marked
 /// `(* ram_block *)` stay memories, as macros would.
 fn synth(kit: &Kit, ctx: &Ctx) -> Result<()> {
+    ensure!(
+        !ctx.chip.rust(),
+        "{} is written in Rust: it has no RTL to synthesize",
+        ctx.chip.name
+    );
     make(kit, &["fetch-cad", "venv"])?;
     let sources = ctx.sources(kit)?;
     let top = &ctx.chip.name;
@@ -404,7 +412,7 @@ fn test(kit: &Kit, ctx: &Ctx, args: &[String]) -> Result<()> {
     status(ctx.cargo(kit, &["test"]).arg("--").args(args))
 }
 
-/// Lints the chip's RTL and Rust, and builds its server.
+/// Lints the chip's RTL, if it has any, and Rust, and builds its server.
 fn build(kit: &Kit, ctx: &Ctx) -> Result<()> {
     lint(kit, ctx)?;
     status(
