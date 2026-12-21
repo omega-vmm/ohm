@@ -7,7 +7,7 @@ use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function, HOST, enable_msix};
+use pci_host::{BAR0, Function, HOST, enable_msix, iova};
 use std::path::Path;
 
 const SRC: u64 = 0x00;
@@ -125,14 +125,11 @@ fn copies_then_interrupts() {
     let mut rc = ohm_test::master::<Chip>();
     enable_msix(&mut rc);
     let data: Vec<u8> = (0..=255).collect();
-    rc.upstream().memory.write(HOST, &data).unwrap();
+    rc.ram_write(HOST, &data);
 
-    assert_eq!(copy(&mut rc, HOST, HOST + 0x1000, 64), 0);
+    assert_eq!(copy(&mut rc, iova(HOST), iova(HOST + 0x1000), 64), 0);
     let mut copied = [0; 256];
-    rc.upstream()
-        .memory
-        .read(HOST + 0x1000, &mut copied)
-        .unwrap();
+    rc.ram_read(HOST + 0x1000, &mut copied);
     assert_eq!(copied[..], data[..]);
     assert_eq!(rc.take_msis(), [0]);
 }

@@ -27,7 +27,7 @@ fn bar2() -> RootComplex<Ep> {
 }
 
 fn master() -> RootComplex<Ep> {
-    ohm_test::master()
+    super::endpoint::master()
 }
 
 /// Sets each PF's Device Control's Max Payload Size and Max Read Request Size.

@@ -29,7 +29,7 @@ const fn rw(addr: u64, size: u64) -> Translation {
 
 /// A bus master with two VFs, and ATS enabled in the PF.
 fn ats() -> RootComplex<Ep> {
-    let mut rc = ohm_test::master();
+    let mut rc = super::endpoint::master();
     assert_eq!(enable_vfs(&mut rc, 2), SRIOV_CAP);
     enable(&mut rc, 0, true);
     rc

@@ -5,7 +5,7 @@ use ohm_sim::config::{
 };
 use ohm_test::rc::{EP_BDF, RootComplex};
 use ohm_test::{AppReq, Dma, IDENTITY};
-use pci_host::{BAR0, Function, HOST, MSI_WINDOW, NOWHERE, set_msix_entry};
+use pci_host::{BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, NOWHERE, set_msix_entry};
 use pci_spec::{self as spec, Bdf};
 use pci_spec::{ats, sriov};
 use pcie_link::ROOT;
@@ -493,9 +493,12 @@ const HIGH: u64 = 0x1_0000_0000;
 const TABLE: u64 = BAR0 + IDENTITY.msix_offset;
 const NO_MSIS: [u32; 0] = [];
 
-/// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`.
-fn master() -> RootComplex<Ep> {
-    let mut rc = ohm_test::master();
+/// A bus master, with host RAM at `HOST` and above 4 GiB at `HIGH`, at the
+/// addresses it uses.
+pub(super) fn master() -> RootComplex<Ep> {
+    let mut rc = ohm_test::endpoint();
+    pci_host::enable_master(&mut rc);
+    rc.upstream().memory.map_ram(HOST, HOST_SIZE);
     rc.upstream().memory.map_ram(HIGH, 0x1000);
     rc
 }

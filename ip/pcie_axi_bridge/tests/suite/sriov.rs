@@ -43,7 +43,7 @@ fn read(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16) -> u32 {
 /// The PF with BAR0 and bus mastering on, and `n` VFs enabled with their
 /// memory on.
 fn vfs(n: u16) -> RootComplex<Ep> {
-    let mut rc = ohm_test::master();
+    let mut rc = super::endpoint::master();
     assert_eq!(enable_vfs(&mut rc, n), SRIOV_CAP);
     rc
 }

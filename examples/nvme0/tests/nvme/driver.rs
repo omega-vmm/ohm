@@ -7,8 +7,8 @@ use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
 use ohm_test::rc::RootComplex;
 use pci_host::{
-    BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_msix, enable_vfs,
-    set_msix_entry,
+    BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_master, enable_msix,
+    enable_vfs, set_msix_entry,
 };
 use pci_spec as spec;
 
@@ -91,7 +91,9 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) fn new() -> Self {
-        let mut rc = ohm_test::master();
+        let mut rc = ohm_test::endpoint();
+        enable_master(&mut rc);
+        rc.upstream().memory.map_ram(HOST, HOST_SIZE);
         enable_msix(&mut rc);
         Self {
             rc,

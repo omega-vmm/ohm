@@ -16,7 +16,7 @@ const VF: u8 = 4;
 
 /// The first PF a bus master, the second with only its BAR0 placed.
 fn endpoint() -> RootComplex<Ep> {
-    let mut rc = ohm_test::master();
+    let mut rc = super::endpoint::master();
     rc.cfg_write_of(PF, spec::BAR0, 0xf, BAR as u32);
     rc
 }

@@ -19,7 +19,7 @@ pub use app::{App, AppReq, Dma, IDENTITY, SECOND};
 pub use link::PcieLink;
 
 use ohm_sim::chip::Chip;
-use pci_host::{HOST, HOST_SIZE, IOVA};
+use pci_host::{HOST_SIZE, IOVA};
 use rc::{Port, RootComplex};
 
 /// An endpoint with BAR0 on.
@@ -30,11 +30,11 @@ pub fn endpoint<C: Chip>() -> RootComplex<C> {
 }
 
 /// An endpoint with BAR0 and bus mastering on, which reaches the host's RAM
-/// at its own addresses.
+/// at `IOVA`, where `Function` puts it.
 pub fn master<C: Chip>() -> RootComplex<C> {
-    let mut rc = endpoint();
+    let mut rc = function();
+    pci_host::enable_bar0(&mut rc);
     pci_host::enable_master(&mut rc);
-    rc.upstream().memory.map_ram(HOST, HOST_SIZE);
     rc
 }
 
