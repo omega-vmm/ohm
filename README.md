@@ -153,3 +153,7 @@ make check                 # all of it
 | [`e2e/`](e2e) | the guest's checks of those chips, and of chips behind switches; their runner |
 | [`cli/`](cli) | `ohm`: new, dev, test, build, preview |
 | [`tools/`](tools) | the scripts the Makefile runs |
+
+## License
+
+[MIT](LICENSE).

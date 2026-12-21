@@ -1,0 +1,20 @@
+name: Host setup
+description: Host packages; omega-vmm, with KVM access and its taps for the runner user; the download cache
+runs:
+  using: composite
+  steps:
+    - name: Host packages
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q $(cat apt-requirements.txt)
+    - name: omega-vmm, KVM access and taps
+      shell: bash
+      run: |
+        make fetch-omega-vmm
+        build/omega-vmm/tools/enable-kvm.sh
+        build/omega-vmm/tools/tap-pair.sh
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/omega-vmm
+        key: downloads-${{ hashFiles('versions.env', 'build/omega-vmm/versions.env') }}
