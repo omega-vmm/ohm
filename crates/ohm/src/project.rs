@@ -160,7 +160,8 @@ pub(crate) fn build_kit(kit: &Kit, packages: &[&str], target: Option<&str>) -> R
     let mut cargo = Command::new(cargo_bin());
     cargo
         .args(["build", "--release", "--quiet", "--manifest-path"])
-        .arg(kit.root.join("Cargo.toml"));
+        .arg(kit.root.join("Cargo.toml"))
+        .current_dir(&kit.root);
     for package in packages {
         cargo.args(["-p", package]);
     }
