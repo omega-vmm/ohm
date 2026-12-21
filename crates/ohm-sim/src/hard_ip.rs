@@ -26,71 +26,26 @@ use crate::chip::{CfgIn, CfgOut, LinkIn, LinkOut};
 use crate::config::{Config, MAX_FNS};
 use pci_spec::Bdf;
 use pcie_link::tlp::{
-    self, Completion, CplStatus, FMT_4DW, FMT_DATA, FMT_PREFIX, INVALIDATE_REQUEST, Request,
-    TYPE_CFG0, TYPE_CPL, TYPE_MEM, TYPE_MSG, TYPE_MSG_ID,
+    self, Completion, CplStatus, Dw0, FMT_4DW, FMT_DATA, FMT_PREFIX, Header, INVALIDATE_REQUEST,
+    Request, TYPE_CFG0, TYPE_CPL, TYPE_MEM, TYPE_MSG, TYPE_MSG_ID,
 };
 use std::collections::VecDeque;
 
-/// The header fields of a TLP from the link.
-#[derive(Clone, Copy, Debug)]
-struct Header {
-    fmt: u32,
-    ty: u32,
-    length: u32,
-    tc: u32,
-    attr: u32,
-    requester: u16,
-    tag: u8,
-    first_be: u8,
-    last_be: u8,
+/// The byte enables of payload DW `i` of the request whose header is `h`.
+const fn be(h: &Header, i: usize) -> u8 {
+    if i == 0 {
+        h.first_be()
+    } else if i == h.dw0.dws() - 1 {
+        h.last_be()
+    } else {
+        0xf
+    }
 }
 
-impl Header {
-    const fn parse(dw0: u32, dw1: u32) -> Self {
-        Self {
-            fmt: dw0 >> 29,
-            ty: dw0 >> 24 & 0x1f,
-            length: dw0 & 0x3ff,
-            tc: dw0 >> 20 & 7,
-            attr: tlp::attr(dw0) as u32,
-            requester: (dw1 >> 16) as u16,
-            tag: (dw1 >> 8) as u8,
-            first_be: (dw1 & 0xf) as u8,
-            last_be: (dw1 >> 4 & 0xf) as u8,
-        }
-    }
-
-    const fn dws(&self) -> usize {
-        if self.length == 0 {
-            1024
-        } else {
-            self.length as usize
-        }
-    }
-
-    const fn has_data(&self) -> bool {
-        self.fmt & FMT_DATA != 0
-    }
-
-    const fn header_dws(&self) -> usize {
-        if self.fmt & FMT_4DW != 0 { 4 } else { 3 }
-    }
-
-    /// The byte enables of payload DW `i`.
-    const fn be(&self, i: usize) -> u8 {
-        if i == 0 {
-            self.first_be
-        } else if i == self.dws() - 1 {
-            self.last_be
-        } else {
-            0xf
-        }
-    }
-
-    /// The Byte Count of a read's completion whose data starts at DW `at`.
-    fn byte_count(&self, at: usize) -> u32 {
-        tlp::remaining_byte_count(self.dws(), self.first_be, self.last_be, at)
-    }
+/// The Byte Count of a completion of the read whose header is `h`, its data
+/// from DW `at`.
+fn byte_count(h: &Header, at: usize) -> u32 {
+    tlp::remaining_byte_count(h.dw0.dws(), h.first_be(), h.last_be(), at)
 }
 
 /// A `CfgRd0` waiting for the chip's `cfg_ext_read_data_valid`.
@@ -313,11 +268,11 @@ impl HardIp {
             completer: self.id(f),
             status,
             byte_count: byte_count as u16,
-            requester: Bdf::from_id(h.requester),
+            requester: h.requester,
             tag: h.tag,
             lower_addr,
-            tc: h.tc as u8,
-            attr: h.attr as u8,
+            tc: h.dw0.tc,
+            attr: h.dw0.attr,
             poisoned: false,
             data,
         };
@@ -326,12 +281,12 @@ impl HardIp {
 
     fn receive(&mut self, tlp: &[u32]) {
         let dw = |i: usize| tlp.get(i).copied().unwrap_or(0);
-        let h = Header::parse(dw(0), dw(1));
-        let prefix = h.fmt & FMT_PREFIX != 0;
-        let is_msg = h.ty & !7 == TYPE_MSG;
-        let is_cpl = h.ty == TYPE_CPL;
-        let is_mem = h.ty == TYPE_MEM;
-        let hdr = h.header_dws();
+        let h = Header::decode(dw(0), dw(1));
+        let prefix = h.dw0.fmt & FMT_PREFIX != 0;
+        let is_msg = h.dw0.ty & !7 == TYPE_MSG;
+        let is_cpl = h.dw0.ty == TYPE_CPL;
+        let is_mem = h.dw0.ty == TYPE_MEM;
+        let hdr = h.dw0.header_dws();
         let mps = 32 << self.config.max_payload();
         let overflow = tlp.len() > 4 + mps;
         if prefix {
@@ -345,20 +300,20 @@ impl HardIp {
         }
         let (addr_hi, addr_lo) = if hdr == 4 { (dw(2), dw(3)) } else { (0, dw(2)) };
         let addr = u64::from(addr_hi) << 32 | u64::from(addr_lo & !3);
-        let n = h.dws();
-        let data_dws = if h.has_data() { n } else { 0 };
-        let mem_len_ok = (!h.has_data() || n <= mps)
-            && (n == 1) == (h.last_be == 0)
-            && (n == 1 || h.first_be != 0)
+        let n = h.dw0.dws();
+        let data_dws = if h.dw0.has_data() { n } else { 0 };
+        let mem_len_ok = (!h.dw0.has_data() || n <= mps)
+            && (n == 1) == (h.last_be() == 0)
+            && (n == 1 || h.first_be() != 0)
             && (addr_lo >> 2 & 0x3ff) as usize + n <= 1024;
         let well_formed = !overflow
             && if is_mem {
                 mem_len_ok
             } else {
-                h.length == 1 && h.last_be == 0
+                h.dw0.length == 1 && h.last_be() == 0
             }
             && tlp.len() == hdr + data_dws;
-        let posted = is_mem && h.has_data();
+        let posted = is_mem && h.dw0.has_data();
         let payload: Vec<u32> = tlp
             .get(hdr..)
             .unwrap_or_default()
@@ -367,7 +322,7 @@ impl HardIp {
             .collect();
 
         let cfg_fn = (dw(2) >> 16) as u8;
-        if h.ty == TYPE_CFG0
+        if h.dw0.ty == TYPE_CFG0
             && hdr == 3
             && well_formed
             && self.config.is_present(usize::from(cfg_fn))
@@ -381,11 +336,11 @@ impl HardIp {
         if !(is_mem && well_formed && hit.is_some()) {
             if !posted {
                 let (bc, lower) = if is_mem {
-                    (h.byte_count(0), tlp::lower_addr(addr, h.first_be))
+                    (byte_count(&h, 0), tlp::lower_addr(addr, h.first_be()))
                 } else {
                     (4, 0)
                 };
-                let func = if h.ty == TYPE_CFG0 { cfg_fn } else { 0 };
+                let func = if h.dw0.ty == TYPE_CFG0 { cfg_fn } else { 0 };
                 let ur = CplStatus::UnsupportedRequest;
                 self.complete_request(func, &h, ur, bc, lower, Vec::new());
             }
@@ -407,21 +362,21 @@ impl HardIp {
             (0, id.bar0_size.trailing_zeros())
         };
         let desc = Cq {
-            at: dw(0) >> 10 & 3,
+            at: h.dw0.at,
             addr,
             dwords: n as u32,
-            req_type: if h.has_data() {
+            req_type: if h.dw0.has_data() {
                 req::MEM_WRITE
             } else {
                 req::MEM_READ
             },
-            requester: h.requester,
+            requester: h.requester.id(),
             tag: h.tag,
             target_function: f,
             bar_id,
             bar_aperture,
-            tc: h.tc,
-            attr: h.attr,
+            tc: u32::from(h.dw0.tc),
+            attr: u32::from(h.dw0.attr),
         };
         self.push_cq(&desc.pack(), &payload, &h);
     }
@@ -432,18 +387,18 @@ impl HardIp {
         let cfg_fn = (dw2 >> 16) as u8;
         let reg = (dw2 & 0xffc) as u16;
         let extended = self.config.is_extended(usize::from(cfg_fn), reg);
-        if h.has_data() {
+        if h.dw0.has_data() {
             self.config.bus = (dw2 >> 24) as u8;
             if extended {
                 self.ext_write = Some(ExtWrite {
                     func: cfg_fn,
                     reg,
-                    be: h.first_be,
+                    be: h.first_be(),
                     data: payload[0],
                 });
             } else {
                 self.config
-                    .write(usize::from(cfg_fn), reg, h.first_be, payload[0]);
+                    .write(usize::from(cfg_fn), reg, h.first_be(), payload[0]);
             }
             self.complete_request(cfg_fn, h, CplStatus::Success, 4, 0, Vec::new());
         } else if extended {
@@ -462,13 +417,13 @@ impl HardIp {
     /// A request in the MSI-X page of function `f`.
     fn msix_access(&mut self, f: u8, h: &Header, addr_lo: u32, payload: &[u32]) {
         let first = (addr_lo >> 2 & 0x3ff) as usize;
-        if h.has_data() {
+        if h.dw0.has_data() {
             for (i, &d) in payload.iter().enumerate() {
                 self.config
-                    .msix_write(usize::from(f), first + i, h.be(i), d);
+                    .msix_write(usize::from(f), first + i, be(h, i), d);
             }
         } else {
-            let data: Vec<u32> = (0..h.dws())
+            let data: Vec<u32> = (0..h.dw0.dws())
                 .map(|i| self.config.msix_read(usize::from(f), first + i))
                 .collect();
             self.complete_read(f, h, addr_lo, &data);
@@ -483,11 +438,11 @@ impl HardIp {
             let dw_addr = (addr_lo >> 2) as usize + at;
             let n = (32 - dw_addr % 32).min(data.len() - at);
             let lower = if at == 0 {
-                tlp::lower_addr(u64::from(addr_lo), h.first_be)
+                tlp::lower_addr(u64::from(addr_lo), h.first_be())
             } else {
                 0
             };
-            let (bc, data) = (h.byte_count(at), data[at..at + n].to_vec());
+            let (bc, data) = (byte_count(h, at), data[at..at + n].to_vec());
             self.complete_request(f, h, CplStatus::Success, bc, lower, data);
             at += n;
         }
@@ -498,15 +453,15 @@ impl HardIp {
         let user = |at: usize, lanes: usize| {
             let mut u = 0;
             if at == 0 {
-                u |= u128::from(h.first_be) << cq_user::FIRST_BE
-                    | u128::from(h.last_be) << cq_user::LAST_BE
+                u |= u128::from(h.first_be()) << cq_user::FIRST_BE
+                    | u128::from(h.last_be()) << cq_user::LAST_BE
                     | 1 << cq_user::SOP;
             }
             for lane in 0..lanes {
                 let Some(i) = (at + lane).checked_sub(4) else {
                     continue;
                 };
-                u |= u128::from(h.be(i)) << (cq_user::BYTE_EN as usize + 4 * lane);
+                u |= u128::from(be(h, i)) << (cq_user::BYTE_EN as usize + 4 * lane);
             }
             u
         };
@@ -514,12 +469,12 @@ impl HardIp {
     }
 
     fn receive_message(&mut self, tlp: &[u32], h: &Header, overflow: bool) {
-        let code = tlp[1] as u8;
+        let code = h.code();
         let target = tlp.get(2).map_or(0, |d| d >> 16);
-        let invalidate = h.fmt == FMT_4DW | FMT_DATA
-            && h.ty == TYPE_MSG_ID
+        let invalidate = h.dw0.fmt == FMT_4DW | FMT_DATA
+            && h.dw0.ty == TYPE_MSG_ID
             && code == INVALIDATE_REQUEST
-            && h.length == 2
+            && h.dw0.length == 2
             && tlp.len() == 6
             && !overflow
             && (self.function(target)).is_some_and(|f| self.config.identity(usize::from(f)).ats);
@@ -530,17 +485,13 @@ impl HardIp {
             header: [tlp[2], tlp[3]],
             dwords: 2,
             req_type: req::MSG_ATS,
-            requester: h.requester,
+            requester: h.requester.id(),
             tag: h.tag,
             code,
-            routing: h.ty & 7,
+            routing: h.dw0.ty & 7,
         };
         let payload = [tlp[4].swap_bytes(), tlp[5].swap_bytes()];
-        let unmasked = Header {
-            first_be: 0,
-            last_be: 0,
-            ..*h
-        };
+        let unmasked = Header { be: 0, ..*h };
         self.push_cq(&desc.pack(), &payload, &unmasked);
     }
 
@@ -639,40 +590,50 @@ impl HardIp {
         };
         let data = &dws[4..dws.len().min(4 + d.dwords as usize)];
         let fmt_data = if data.is_empty() { 0 } else { FMT_DATA };
+        let requester = Bdf::from_id(requester);
         let mut tlp = match d.req_type {
             req::MEM_READ | req::MEM_WRITE => {
                 let wide = d.addr >> 32 != 0;
                 let (first_be, last_be) = self.rq_be;
-                let mut tlp = vec![
-                    (fmt_data | if wide { FMT_4DW } else { 0 }) << 29
-                        | TYPE_MEM << 24
-                        | d.tc << 20
-                        | tlp::attr_bits(d.attr as u8)
-                        | u32::from(d.poisoned) << 14
-                        | d.at << 10
-                        | d.dwords & 0x3ff,
-                    u32::from(requester) << 16
-                        | u32::from(d.tag) << 8
-                        | u32::from(last_be) << 4
-                        | u32::from(first_be),
-                ];
+                let header = Header {
+                    dw0: Dw0 {
+                        fmt: fmt_data | if wide { FMT_4DW } else { 0 },
+                        ty: TYPE_MEM,
+                        tc: d.tc as u8,
+                        attr: d.attr as u8,
+                        poisoned: d.poisoned,
+                        at: d.at,
+                        length: d.dwords as u16,
+                    },
+                    requester,
+                    tag: d.tag,
+                    be: last_be << 4 | first_be,
+                };
+                let mut tlp = header.encode().to_vec();
                 if wide {
                     tlp.push((d.addr >> 32) as u32);
                 }
                 tlp.push(d.addr as u32 & !3);
                 if d.req_type == req::MEM_READ {
-                    self.outstanding.push((requester as u8, d.tag));
+                    self.outstanding.push((requester.id() as u8, d.tag));
                 }
                 tlp
             }
             req::MSG_ATS => {
                 let m = Msg::unpack(dws);
-                vec![
-                    (fmt_data | FMT_4DW) << 29 | (TYPE_MSG | m.routing) << 24 | m.dwords & 0x3ff,
-                    u32::from(requester) << 16 | u32::from(m.tag) << 8 | u32::from(m.code),
-                    m.header[0],
-                    m.header[1],
-                ]
+                let header = Header {
+                    dw0: Dw0 {
+                        fmt: fmt_data | FMT_4DW,
+                        ty: TYPE_MSG | m.routing,
+                        length: m.dwords as u16,
+                        ..Dw0::default()
+                    },
+                    requester,
+                    tag: m.tag,
+                    be: m.code,
+                };
+                let [dw0, dw1] = header.encode();
+                vec![dw0, dw1, m.header[0], m.header[1]]
             }
             _ => return,
         };
