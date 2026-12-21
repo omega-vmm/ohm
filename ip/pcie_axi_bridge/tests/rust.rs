@@ -1,6 +1,6 @@
 //! The bridge's suite on `ohm_sim::bridge::AxiBridge`, in Rust.
 
-type Ep = ohm_sim::bridge::AxiBridge<ohm_sim::testing::App>;
+type Ep = ohm_sim::bridge::AxiBridge<ohm_test::App>;
 
 #[path = "suite/ats.rs"]
 mod ats;

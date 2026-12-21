@@ -60,7 +60,7 @@ chip from reset:
 ```rust
 #[test]
 fn sums() {
-    let mut rc = ohm_sim::testing::endpoint::<Top>();
+    let mut rc = ohm_test::endpoint::<Top>();
     rc.mem_write(BAR0 + OP_A, 0xf, 40);
     rc.mem_write(BAR0 + OP_B, 0xf, 2);
     assert_eq!(rc.mem_read(BAR0 + SUM, 0xf), 42);
@@ -155,7 +155,8 @@ that use it.
 | [`crates/ohm-toolchain`](crates/ohm-toolchain) | The pinned tools of [`toolchain.toml`](toolchain.toml), in ohm's cache |
 | [`crates/ohm-build`](crates/ohm-build) | A chip's directory to a model: registers, port wiring, its Rust crate |
 | [`crates/ohm-verilator`](crates/ohm-verilator) | SystemVerilog to a model that Rust clocks |
-| [`crates/ohm-sim`](crates/ohm-sim) | The simulated root complex, hard IP and AXI shell |
+| [`crates/ohm-sim`](crates/ohm-sim) | A simulated chip: its hard IP and AXI shell |
+| [`crates/ohm-test`](crates/ohm-test) | The simulated root complex, and the conformance tests every chip passes |
 | [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm on its PCI Express links |
 | [`crates/ohm-e2e`](crates/ohm-e2e), [`ohm-guest`](crates/ohm-guest) | Guests with chips behind switches, and the guest's side of each check |
 | [`ip`](ip) | The standard IP |

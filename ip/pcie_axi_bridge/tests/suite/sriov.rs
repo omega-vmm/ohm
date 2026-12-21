@@ -1,7 +1,7 @@
 use super::Ep;
 use ohm_sim::config::{ACS_CAP, ARI_CAP, ATS_ARI_CAP, MSIX_CAP, PCIE_CAP, SRIOV_CAP};
-use ohm_sim::rc::{EP_BDF, RootComplex};
-use ohm_sim::testing::{AppReq, Dma, IDENTITY};
+use ohm_test::rc::{EP_BDF, RootComplex};
+use ohm_test::{AppReq, Dma, IDENTITY};
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pci_spec::{self as spec, Bdf, sriov};
 use pcie_link::tlp::{Completion, CplStatus, Request};
@@ -43,14 +43,14 @@ fn read(rc: &mut RootComplex<Ep>, f: Bdf, reg: u16) -> u32 {
 /// The PF with BAR0 and bus mastering on, and `n` VFs enabled with their
 /// memory on.
 fn vfs(n: u16) -> RootComplex<Ep> {
-    let mut rc = ohm_sim::testing::master();
+    let mut rc = ohm_test::master();
     assert_eq!(enable_vfs(&mut rc, n), SRIOV_CAP);
     rc
 }
 
 #[test]
 fn vfs_appear_when_enabled() {
-    let mut rc = ohm_sim::testing::endpoint::<Ep>();
+    let mut rc = ohm_test::endpoint::<Ep>();
     assert_eq!(
         cfg_rd(&mut rc, vf(1), 0).status,
         CplStatus::UnsupportedRequest

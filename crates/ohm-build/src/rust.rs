@@ -155,17 +155,13 @@ pub use model::{ty};
 pub type Top = ::ohm_sim::bridge::AxiBridge<::ohm_sim::rtl::RtlDevice<{ty}>>;
 
 #[cfg(test)]
-mod conformance {{
-    ::ohm_sim::endpoint_conformance!(crate::Top);
-    ::ohm_server::conformance!(crate::Top);
-{conformance}}}
+::ohm_test::conformance!(crate::Top);
 ",
         dir = chip.dir.display(),
         regs = regs(r),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
         all = all_links(links),
-        conformance = link_conformance(links),
         top = model.top,
     ))
 }
@@ -192,17 +188,13 @@ pub use device::{ty};
 pub type Top = ::ohm_sim::bridge::AxiBridge<{ty}>;
 
 #[cfg(test)]
-mod conformance {{
-    ::ohm_sim::endpoint_conformance!(crate::Top);
-    ::ohm_server::conformance!(crate::Top);
-{conformance}}}
+::ohm_test::conformance!(crate::Top);
 ",
         dir = chip.dir.display(),
         regs = regs(r),
         identity = identity(&chip.manifest.pcie, r),
         links = link_modules(chip, links),
         all = all_links(links),
-        conformance = link_conformance(links),
         ty = chip.device_type(),
     )
 }
@@ -216,10 +208,11 @@ fn all_links(links: &[(String, Regs)]) -> String {
         .join(", ")
 }
 
-/// A module for each link but link 0: its `regs` and `IDENTITY`.
+/// A module for each link but link 0: its `regs`, its `IDENTITY`, and its
+/// conformance tests, as a chip of its own.
 fn link_modules(chip: &Chip, links: &[(String, Regs)]) -> String {
     let mut out = String::new();
-    for (name, r) in links {
+    for (i, (name, r)) in links.iter().enumerate() {
         write!(
             out,
             "
@@ -230,31 +223,15 @@ pub mod {name} {{
 {regs}    }}
 
     /// What it presents on PCI Express, from its `[chip]`.
-    {identity}}}
+    {identity}
+    #[cfg(test)]
+    ::ohm_test::conformance!(::ohm_sim::chip::Link<crate::Top, {link}>);
+}}
 ",
+            link = i + 1,
             chip = chip.name,
             regs = regs(r),
             identity = identity(&chip.manifest.link[name].pcie, r),
-        )
-        .unwrap();
-    }
-    out
-}
-
-/// The conformance tests of each link but link 0, as a chip of its own.
-fn link_conformance(links: &[(String, Regs)]) -> String {
-    let mut out = String::new();
-    for (i, (name, _)) in links.iter().enumerate() {
-        write!(
-            out,
-            "
-    mod {name} {{
-        type Link = ::ohm_sim::chip::Link<crate::Top, {link}>;
-        ::ohm_sim::endpoint_conformance!(Link);
-        ::ohm_server::conformance!(Link);
-    }}
-",
-            link = i + 1,
         )
         .unwrap();
     }

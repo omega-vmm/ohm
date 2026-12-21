@@ -1,7 +1,7 @@
 use super::Ep;
 use ohm_sim::config::{MSIX_CAP, SRIOV_CAP};
-use ohm_sim::rc::RootComplex;
-use ohm_sim::testing::{Dma, SECOND};
+use ohm_test::rc::RootComplex;
+use ohm_test::{Dma, SECOND};
 use pci_host::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pci_spec::{self as spec, CMD_BUS_MASTER, CMD_MEM, sriov};
 use pcie_link::tlp::{CplStatus, Request};
@@ -16,7 +16,7 @@ const VF: u8 = 4;
 
 /// The first PF a bus master, the second with only its BAR0 placed.
 fn endpoint() -> RootComplex<Ep> {
-    let mut rc = ohm_sim::testing::master();
+    let mut rc = ohm_test::master();
     rc.cfg_write_of(PF, spec::BAR0, 0xf, BAR as u32);
     rc
 }

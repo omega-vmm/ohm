@@ -1,0 +1,17 @@
+[package]
+name = "ohm-test"
+description = "Tests of chips: a simulated root complex, a chip's server on a PCI Express link, and the conformance tests every chip passes"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log.workspace = true
+ohm-server.workspace = true
+ohm-sim.workspace = true
+pci-host.workspace = true
+pci-spec.workspace = true
+pcie-link.workspace = true
+
+[lints]
+workspace = true

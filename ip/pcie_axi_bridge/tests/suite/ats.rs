@@ -1,7 +1,7 @@
 use super::Ep;
 use ohm_sim::config::{ATS_ARI_CAP, PCIE_CAP, SRIOV_CAP};
-use ohm_sim::rc::{EP_BDF, RootComplex};
-use ohm_sim::testing::Dma;
+use ohm_test::Dma;
+use ohm_test::rc::{EP_BDF, RootComplex};
 use pci_host::{HOST, enable_vfs};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
@@ -29,7 +29,7 @@ const fn rw(addr: u64, size: u64) -> Translation {
 
 /// A bus master with two VFs, and ATS enabled in the PF.
 fn ats() -> RootComplex<Ep> {
-    let mut rc = ohm_sim::testing::master();
+    let mut rc = ohm_test::master();
     assert_eq!(enable_vfs(&mut rc, 2), SRIOV_CAP);
     enable(&mut rc, 0, true);
     rc

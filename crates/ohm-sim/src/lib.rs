@@ -1,14 +1,13 @@
-//! A chip in a simulated root complex.
+//! A simulated chip: a PCI Express endpoint.
 //!
 //! `Endpoint` clocks a `Chip` behind `HardIp`, the `PCIe` hard IP, on its
 //! user interface (`axis`). A chip is a shell with a `Device` on its AXI
 //! ports: `bridge::AxiBridge`, `pcie_axi_bridge`, or a shell of its own. A
 //! device is Rust, or an RTL `rtl::Core`, which `ohm-build` builds.
 //!
-//! A chip may have several links, each to a hard IP and a root complex of
-//! its own. `RootComplex` drives the endpoint with TLPs and serves each
-//! link's DMA from its `Memory`; `Link` carries the frames of the chip's
-//! Ethernet port.
+//! A chip may have several links, each to a hard IP of its own; `eth::Link`
+//! carries the frames of its Ethernet port. `ohm-test` puts a chip under a
+//! simulated root complex.
 
 pub mod atc;
 pub mod axi;
@@ -16,14 +15,10 @@ pub mod axis;
 pub mod bridge;
 pub mod chip;
 pub mod config;
-pub mod conformance;
 pub mod endpoint;
 pub mod eth;
 pub mod hard_ip;
-pub mod mem;
-pub mod rc;
 pub mod rtl;
-pub mod testing;
 
 /// The PFs on each of a chip's links, link 0's first.
 pub type Links = &'static [&'static [Identity]];

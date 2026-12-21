@@ -1,11 +1,11 @@
 use accel0::Top;
 use accel0::regs::*;
-use ohm_sim::rc::RootComplex;
+use ohm_test::rc::RootComplex;
 use pci_host::{BAR0, Function};
 use pcie_link::tlp::{CplStatus, Request};
 
 fn rc() -> RootComplex<Top> {
-    ohm_sim::testing::endpoint()
+    ohm_test::endpoint()
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn unmapped_bar0_offsets_read_zero() {
 
 #[test]
 fn each_function_has_its_own_registers() {
-    let ports = ohm_sim::testing::vfs::<Top>();
+    let ports = ohm_test::vfs::<Top>();
     let [pf, vf0, vf1] = [0, 1, 2].map(|f| ports[0].function(f));
     for (n, mut f) in [pf, vf0, vf1].into_iter().enumerate() {
         pci_host::enable_bar0(&mut f);

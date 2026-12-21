@@ -5,8 +5,8 @@
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
-use ohm_sim::rc::RootComplex;
 use ohm_sim::{Identity, Links};
+use ohm_test::rc::RootComplex;
 use pci_host::{BAR0, Function, HOST, enable_msix};
 use std::path::Path;
 
@@ -107,7 +107,7 @@ impl Device for Copier {
 
 type Chip = AxiBridge<Copier>;
 
-ohm_sim::endpoint_conformance!(Chip);
+ohm_test::conformance!(Chip);
 
 fn copy(rc: &mut RootComplex<Chip>, src: u64, dst: u64, len: u32) -> u32 {
     for (reg, value) in [(SRC, src), (DST, dst)] {
@@ -122,7 +122,7 @@ fn copy(rc: &mut RootComplex<Chip>, src: u64, dst: u64, len: u32) -> u32 {
 
 #[test]
 fn copies_then_interrupts() {
-    let mut rc = ohm_sim::testing::master::<Chip>();
+    let mut rc = ohm_test::master::<Chip>();
     enable_msix(&mut rc);
     let data: Vec<u8> = (0..=255).collect();
     rc.upstream().memory.write(HOST, &data).unwrap();
@@ -139,7 +139,7 @@ fn copies_then_interrupts() {
 
 #[test]
 fn without_bus_mastering_the_copy_fails() {
-    let mut rc = ohm_sim::testing::endpoint::<Chip>();
+    let mut rc = ohm_test::endpoint::<Chip>();
     assert_eq!(copy(&mut rc, HOST, HOST + 0x1000, 1), STATUS_ERR);
     assert!(rc.take_msis().is_empty());
 }

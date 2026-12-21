@@ -11,6 +11,9 @@ pci-host.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
 
+[dev-dependencies]
+ohm-test.workspace = true
+
 [build-dependencies]
 ohm-verilator.workspace = true
 pci-spec.workspace = true

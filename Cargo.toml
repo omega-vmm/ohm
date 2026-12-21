@@ -23,6 +23,7 @@ ohm-build = { path = "crates/ohm-build" }
 ohm-package = { path = "crates/ohm-package" }
 ohm-server = { path = "crates/ohm-server" }
 ohm-sim = { path = "crates/ohm-sim" }
+ohm-test = { path = "crates/ohm-test" }
 ohm-toolchain = { path = "crates/ohm-toolchain" }
 ohm-verilator = { path = "crates/ohm-verilator" }
 pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
@@ -132,6 +133,8 @@ wildcard_enum_match_arm = "warn"
 # The simulator runs millions of cycles a test: optimize it even in tests,
 # as ohm does each chip.
 [profile.dev.package.ohm-sim]
+opt-level = 2
+[profile.dev.package.ohm-test]
 opt-level = 2
 [profile.dev.package.pcie-axi-bridge]
 opt-level = 2

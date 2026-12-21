@@ -5,8 +5,8 @@
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
-use ohm_sim::rc::Port;
 use ohm_sim::{Identity, Links};
+use ohm_test::rc::Port;
 use pci_host::{BAR0, Function, HOST, enable_master, enable_msix, iova};
 use std::path::Path;
 
@@ -89,11 +89,11 @@ impl Device for Relay {
 
 type Chip = AxiBridge<Relay>;
 
-ohm_sim::endpoint_conformance!(Chip);
+ohm_test::conformance!(Chip);
 
 /// A port on each link, BAR0, bus mastering and MSI-X on.
 fn ports() -> [Port<Chip>; 2] {
-    let mut ports: [Port<Chip>; 2] = ohm_sim::testing::ports().try_into().unwrap();
+    let mut ports: [Port<Chip>; 2] = ohm_test::ports().try_into().unwrap();
     for p in &mut ports {
         enable_master(p);
         enable_msix(p);
@@ -121,10 +121,7 @@ fn ram<F: Function>(f: &mut F, offset: u64) -> u32 {
 
 #[test]
 fn each_link_presents_its_function() {
-    for (mut p, id) in ohm_sim::testing::ports::<Chip>()
-        .into_iter()
-        .zip([LINK0, LINK1])
-    {
+    for (mut p, id) in ohm_test::ports::<Chip>().into_iter().zip([LINK0, LINK1]) {
         assert_eq!(p.cfg_read(0), id.id());
     }
 }

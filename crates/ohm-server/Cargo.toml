@@ -16,8 +16,5 @@ pci-spec.workspace = true
 pcie-link.workspace = true
 tap.workspace = true
 
-[features]
-testing = []
-
 [lints]
 workspace = true

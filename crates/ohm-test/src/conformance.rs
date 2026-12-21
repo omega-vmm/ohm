@@ -1,11 +1,12 @@
-use crate::Identity;
-use crate::chip::Chip;
-use crate::config::{
+use crate::link::PcieLink;
+use crate::rc::{EP_BDF, RootComplex};
+use ohm_sim::Identity;
+use ohm_sim::chip::Chip;
+use ohm_sim::config::{
     ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
-use crate::rc::{EP_BDF, RootComplex};
 use pci_host::{BAR0, Function, enable_bar0};
-use pci_spec::{self as spec, Bdf};
+use pci_spec::{self as spec, BAR0 as BAR0_REG, Bdf, CMD_MEM};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 
@@ -273,14 +274,56 @@ pub fn partial_read_completion_fields<C: Chip>() {
     assert_eq!(cpl.lower_addr, 0x02);
 }
 
+/// Across a PCI Express link, on a Unix socket and on TCP, the chip
+/// completes configuration requests as the bus it is on, decodes BAR0 once
+/// memory is enabled, and comes out of reset as it went in.
+pub fn pcie_link<C: Chip>() {
+    let id = &C::LINKS[0][0];
+    for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
+        assert_eq!(t.cfg_read(0), id.id());
+        t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);
+        assert_eq!(t.cfg_read(BAR0_REG), !(id.bar0_size as u32 - 1));
+        assert_eq!(t.mem_read(BAR0, 0xf), !0, "memory disabled");
+        enable_bar0(&mut t);
+        assert_eq!(t.cfg_read(BAR0_REG), BAR0 as u32);
+        assert_eq!(t.cfg_read(spec::COMMAND) & CMD_MEM, CMD_MEM);
+        t.reset();
+        assert_eq!(t.cfg_read(BAR0_REG), 0, "reset");
+        assert_eq!(t.cfg_read(0), id.id());
+    }
+}
+
+/// Each of the chip's links presents its function, and resets alone.
+pub fn pcie_links<C: Chip>() {
+    let mut links = PcieLink::unix_links::<C>();
+    for (t, pfs) in links.iter_mut().zip(C::LINKS) {
+        assert_eq!(t.cfg_read(0), pfs[0].id());
+        enable_bar0(t);
+    }
+    for reset in 0..links.len() {
+        links[reset].reset();
+        for (link, t) in links.iter_mut().enumerate() {
+            let bar0 = if link == reset { 0 } else { BAR0 as u32 };
+            assert_eq!(
+                t.cfg_read(BAR0_REG),
+                bar0,
+                "link {link} after link {reset}'s reset"
+            );
+        }
+        enable_bar0(&mut links[reset]);
+    }
+}
+
+/// The tests every chip passes, as a module `conformance`: on a root
+/// complex, and over PCI Express links to its server.
 #[macro_export]
-macro_rules! endpoint_conformance {
+macro_rules! conformance {
     ($chip:ty) => {
-        mod endpoint_conformance {
+        mod conformance {
             #[allow(unused_imports)]
             use super::*;
 
-            $crate::endpoint_conformance!(@tests $chip;
+            $crate::conformance!(@tests $chip;
                 enumeration,
                 each_pf_presents_itself,
                 bar_sizing,
@@ -291,6 +334,8 @@ macro_rules! endpoint_conformance {
                 mmio_requires_memory_space_enable,
                 mmio_outside_bar_is_unsupported,
                 partial_read_completion_fields,
+                pcie_link,
+                pcie_links,
             );
         }
     };

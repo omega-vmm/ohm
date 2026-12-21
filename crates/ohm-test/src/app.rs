@@ -1,62 +1,13 @@
-//! The root complex with a chip, set up as tests start from, and `App`, the
-//! device that tests of the bridges drive.
+//! `App`, the device that tests of the bridges drive.
 
-use crate::axi::{AxiError, Burst, Op};
-use crate::bridge::{Access, Bar, Bus, Device};
-use crate::chip::{Chip, EthIn, EthOut};
-use crate::config::{CAPS, MAX_FNS};
-use crate::rc::{Port, RootComplex};
-use crate::{Identity, Links};
-use pci_host::{HOST, HOST_SIZE, IOVA};
+use ohm_sim::axi::{AxiError, Burst, Op};
+use ohm_sim::bridge::{Access, Bar, Bus, Device};
+use ohm_sim::chip::{EthIn, EthOut};
+use ohm_sim::config::{CAPS, MAX_FNS};
+use ohm_sim::{Identity, Links};
 use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
 use std::path::Path;
-
-/// An endpoint with BAR0 on, whose root complex records.
-pub fn endpoint<C: Chip>() -> RootComplex<C> {
-    let mut rc = RootComplex::new(C::new(None, &[]));
-    rc.record();
-    pci_host::enable_bar0(&mut rc);
-    rc
-}
-
-/// An endpoint with BAR0 and bus mastering on, which reaches the host's RAM
-/// at its own addresses.
-pub fn master<C: Chip>() -> RootComplex<C> {
-    let mut rc = endpoint();
-    pci_host::enable_master(&mut rc);
-    rc.upstream().memory.map_ram(HOST, HOST_SIZE);
-    rc
-}
-
-/// Chip `C` out of reset, as `Function` has it: on each link, it reaches
-/// the RAM of the link's host at `IOVA`.
-pub fn function<C: Chip>() -> RootComplex<C> {
-    let mut rc = RootComplex::new(C::new(None, &[]));
-    for link in 0..C::LINKS.len() {
-        rc.select(link);
-        rc.upstream().memory.map_ram(IOVA, HOST_SIZE);
-    }
-    rc.select(0);
-    rc
-}
-
-/// `ports`, the VFs of each link's first PF enabled; `Port::function` gives each.
-pub fn vfs<C: Chip>() -> Vec<Port<C>> {
-    let mut ports = ports::<C>();
-    for (port, pfs) in ports.iter_mut().zip(C::LINKS) {
-        if pfs[0].total_vfs != 0 {
-            let n = pfs[0].total_vfs.try_into().expect("up to 7 VFs");
-            pci_host::enable_vfs(port, n);
-        }
-    }
-    ports
-}
-
-/// `function`, a port on each link.
-pub fn ports<C: Chip>() -> Vec<Port<C>> {
-    Port::all(function())
-}
 
 /// The device the bridges' tests drive: BAR0 and BAR2 as memories, and the
 /// bursts and interrupts it is given. It is functions 0, 2 and 3.

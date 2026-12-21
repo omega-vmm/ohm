@@ -122,7 +122,7 @@ path = \"main.rs\"
         out.push_str(&dep(name, &[])?);
     }
     out.push_str("\n[dev-dependencies]\n");
-    out.push_str(&dep("ohm-server", &["testing"])?);
+    out.push_str(&dep("ohm-test", &[])?);
     for name in DEV_DEPENDENCIES {
         out.push_str(&dep(name, &[])?);
     }

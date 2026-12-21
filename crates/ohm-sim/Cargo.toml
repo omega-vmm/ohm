@@ -1,6 +1,6 @@
 [package]
 name = "ohm-sim"
-description = "A simulated root complex and PCI Express endpoint, and the AXI shell a chip's core sits behind"
+description = "A simulated chip: a PCI Express endpoint, and the AXI shell its core sits behind"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -10,6 +10,9 @@ log.workspace = true
 pci-host.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
+
+[dev-dependencies]
+ohm-test.workspace = true
 
 [lints]
 workspace = true

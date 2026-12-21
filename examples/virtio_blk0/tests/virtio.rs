@@ -1,5 +1,5 @@
-use ohm_sim::rc::RootComplex;
-use ohm_sim::testing::function;
+use ohm_test::rc::RootComplex;
+use ohm_test::function;
 use pci_host::{Function, NOWHERE};
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;

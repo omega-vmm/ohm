@@ -5,5 +5,3 @@ pub mod link;
 pub mod server;
 
 pub use server::main;
-#[cfg(feature = "testing")]
-pub mod testing;

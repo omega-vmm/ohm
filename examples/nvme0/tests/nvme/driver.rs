@@ -5,8 +5,7 @@
 pub(crate) use nvme_spec::{admin::*, io::*, status::*, virt::*};
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
-use ohm_sim::rc::RootComplex;
-use ohm_sim::testing;
+use ohm_test::rc::RootComplex;
 use pci_host::{
     BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_msix, enable_vfs,
     set_msix_entry,
@@ -92,7 +91,7 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) fn new() -> Self {
-        let mut rc = testing::master();
+        let mut rc = ohm_test::master();
         enable_msix(&mut rc);
         Self {
             rc,

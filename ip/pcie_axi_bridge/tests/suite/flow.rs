@@ -3,8 +3,8 @@
 
 use super::Ep;
 use ohm_sim::config::PCIE_CAP;
-use ohm_sim::rc::RootComplex;
-use ohm_sim::testing::Dma;
+use ohm_test::Dma;
+use ohm_test::rc::RootComplex;
 use pci_host::{BAR0, Function, HOST};
 use pci_spec as spec;
 use pcie_link::ROOT;
@@ -15,7 +15,7 @@ const MRD: u32 = 0b000;
 const MWR: u32 = 0b010;
 
 fn endpoint() -> RootComplex<Ep> {
-    ohm_sim::testing::endpoint()
+    ohm_test::endpoint()
 }
 
 /// An endpoint with BAR0 on and BAR2 at `BAR2`.
@@ -27,7 +27,7 @@ fn bar2() -> RootComplex<Ep> {
 }
 
 fn master() -> RootComplex<Ep> {
-    ohm_sim::testing::master()
+    ohm_test::master()
 }
 
 /// Sets each PF's Device Control's Max Payload Size and Max Read Request Size.

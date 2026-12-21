@@ -1,5 +1,5 @@
-use ohm_sim::rc::RootComplex;
-use ohm_sim::testing::function;
+use ohm_test::rc::RootComplex;
+use ohm_test::function;
 use pci_host::pattern;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};

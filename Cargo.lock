@@ -697,6 +697,19 @@ name = "ohm-sim"
 version = "0.0.0"
 dependencies = [
  "log",
+ "ohm-test",
+ "pci-host",
+ "pci-spec",
+ "pcie-link",
+]
+
+[[package]]
+name = "ohm-test"
+version = "0.0.0"
+dependencies = [
+ "log",
+ "ohm-server",
+ "ohm-sim",
  "pci-host",
  "pci-spec",
  "pcie-link",
@@ -762,6 +775,7 @@ name = "pcie-axi-bridge"
 version = "0.0.0"
 dependencies = [
  "ohm-sim",
+ "ohm-test",
  "ohm-verilator",
  "pci-host",
  "pci-spec",

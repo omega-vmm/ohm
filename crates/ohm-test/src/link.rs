@@ -1,10 +1,7 @@
-//! A chip's server on a thread of its own, for tests: `PcieLink`, also a
-//! `Function`, and the tests every chip's server passes.
-
+use crate::rc::EP_BDF;
 use ohm_sim::chip::Chip;
-use ohm_sim::rc::EP_BDF;
-use pci_host::{BAR0, Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW, enable_bar0};
-use pci_spec::{BAR0 as BAR0_REG, Bdf, CMD_MEM, COMMAND};
+use pci_host::{Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW};
+use pci_spec::Bdf;
 use pcie_link::tlp::{CplStatus, Request};
 use pcie_link::{Addr, DownstreamPort, Host};
 use std::path::PathBuf;
@@ -118,7 +115,7 @@ impl PcieLink {
         let listeners: Vec<_> = addrs.iter().map(|a| a.listen().unwrap()).collect();
         let addrs: Vec<_> = listeners.iter().map(|l| l.addr().unwrap()).collect();
         let thread = std::thread::spawn(move || {
-            crate::link::serve(listeners, C::new(None, &[]), None).unwrap();
+            ohm_server::link::serve(listeners, C::new(None, &[]), None).unwrap();
         });
         let server = Arc::new(Served(Some(thread)));
         addrs
@@ -217,65 +214,4 @@ impl Drop for PcieLink {
             drop(std::fs::remove_file(sock));
         }
     }
-}
-
-/// Across a PCI Express link, on a Unix socket and on TCP, the chip
-/// completes configuration requests as the bus it is on, decodes BAR0 once
-/// memory is enabled, and comes out of reset as it went in.
-pub fn pcie_link<C: Chip>() {
-    let id = &C::LINKS[0][0];
-    for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
-        assert_eq!(t.cfg_read(0), id.id());
-        t.cfg_write(BAR0_REG, 0xf, 0xffff_ffff);
-        assert_eq!(t.cfg_read(BAR0_REG), !(id.bar0_size as u32 - 1));
-        assert_eq!(t.mem_read(BAR0, 0xf), !0, "memory disabled");
-        enable_bar0(&mut t);
-        assert_eq!(t.cfg_read(BAR0_REG), BAR0 as u32);
-        assert_eq!(t.cfg_read(COMMAND) & CMD_MEM, CMD_MEM);
-        t.reset();
-        assert_eq!(t.cfg_read(BAR0_REG), 0, "reset");
-        assert_eq!(t.cfg_read(0), id.id());
-    }
-}
-
-/// Each of the chip's links presents its function, and resets alone.
-pub fn pcie_links<C: Chip>() {
-    let mut links = PcieLink::unix_links::<C>();
-    for (t, pfs) in links.iter_mut().zip(C::LINKS) {
-        assert_eq!(t.cfg_read(0), pfs[0].id());
-        enable_bar0(t);
-    }
-    for reset in 0..links.len() {
-        links[reset].reset();
-        for (link, t) in links.iter_mut().enumerate() {
-            let bar0 = if link == reset { 0 } else { BAR0 as u32 };
-            assert_eq!(
-                t.cfg_read(BAR0_REG),
-                bar0,
-                "link {link} after link {reset}'s reset"
-            );
-        }
-        enable_bar0(&mut links[reset]);
-    }
-}
-
-/// The tests every chip's server passes.
-#[macro_export]
-macro_rules! conformance {
-    ($chip:ty) => {
-        mod server_conformance {
-            #[allow(unused_imports)]
-            use super::*;
-
-            #[test]
-            fn pcie_link() {
-                $crate::testing::pcie_link::<$chip>();
-            }
-
-            #[test]
-            fn pcie_links() {
-                $crate::testing::pcie_links::<$chip>();
-            }
-        }
-    };
 }
