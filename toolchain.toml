@@ -26,3 +26,12 @@ debs = [
     { path = "s/sortedcontainers/python3-sortedcontainers_2.4.0-2_all.deb", sha256 = "b7db13098aa10059e8fc252d0ebdd786604c3fde75036cec12565871af6959ad" },
     { path = "x/xdp-tools/libxdp1_1.4.2-1ubuntu4_amd64.deb", sha256 = "6eaf69551fd4d4a97ef454a5dc9c8a47a53ab072079a8bf6230832c9bcf11aaa" },
 ]
+
+# Kubernetes, as k3s, for a guest on Ubuntu's cloud image; the registry on
+# the host its pods' images come from, and their pause image, by digest.
+[k3s]
+version = "v1.37.4+k3s1"
+url = "https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s"
+sha256 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
+registry = "docker.io/library/registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
+pause = "docker.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4"

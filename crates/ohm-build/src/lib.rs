@@ -198,6 +198,13 @@ impl Chip {
         Ok(Some((dir, name)))
     }
 
+    /// Its `Dockerfile`, if it has one: the image of the pods of its
+    /// guest on Ubuntu.
+    pub fn dockerfile(&self) -> Option<PathBuf> {
+        let path = self.dir.join("Dockerfile");
+        path.is_file().then_some(path)
+    }
+
     /// The files of its `guest/`, which each guest has in its `PATH`.
     pub fn guest_files(&self) -> Result<Vec<PathBuf>, ChipError> {
         let dir = self.dir.join("guest");

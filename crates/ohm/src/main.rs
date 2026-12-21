@@ -9,6 +9,7 @@ mod deps;
 mod dev;
 mod driver;
 mod glue;
+mod image;
 mod kit;
 mod new;
 mod project;

@@ -27,13 +27,15 @@ that fails leaves the last one in.
 - **The whole fabric.** Chips connect to the VMM over links that carry
   TLPs, so switches, SR-IOV, ATS and peer-to-peer DMA work as they do in a
   server.
+- **Kubernetes in the guest.** A chip with a `Dockerfile` gets a k3s node,
+  and its software runs in pods of an image built on your machine.
 - **Registers written once.** `regs.rdl` becomes the register block, the
   tests' constants and the driver's C headers.
 - **Nothing else to install.** ohm fetches pinned Verilator, Yosys and
   PeakRDL into `~/.cache/ohm` the first time it needs them.
 
 ohm needs Linux on x86-64, Rust and a C++ compiler. `ohm dev` and `ohm e2e`
-also need `/dev/kvm`.
+also need `/dev/kvm`, and a chip's pods need Docker.
 
 ## A chip
 
@@ -108,6 +110,34 @@ module mychip (
 [`pcie_core.svh`](ip/axi/rtl/pcie_core.svh) lists every group. The shell
 runs in Rust, for speed; [`pcie_axi_bridge`](ip/pcie_axi_bridge) is the
 same shell in RTL, and passes the same tests.
+
+## Your software runs in pods
+
+An accelerator's software ships as a container image, so ohm tests it as
+one. A chip on Ubuntu with a `Dockerfile` boots a guest that is a
+one-node Kubernetes cluster, [k3s](https://k3s.io), with the chip's driver
+bound. ohm builds the image with Docker on your machine and pushes it to
+its own registry there, and the guest pulls it as `ohm.local/NAME`. Pods
+then use the device as they would in a server:
+
+```toml
+[chip]
+os = "ubuntu"
+e2e = ["mychip-pod"]
+```
+
+```sh
+#!/bin/sh
+# guest/mychip-pod: the check, in a pod of the chip's image.
+exec kubectl run check --image ohm.local/mychip --restart Never \
+  --attach --rm --overrides '{"spec": {"containers": [{"name": "check",
+    "image": "ohm.local/mychip", "command": ["mychip-check"],
+    "securityContext": {"privileged": true}}]}}'
+```
+
+The guest reaches the registry over vsock, so it needs no network and you
+need no root. Its images are kept on a disk in `target/` from run to run,
+so a rebuild pulls only the layers that changed.
 
 ## Commands
 

@@ -16,7 +16,7 @@ mod guest;
 #[cfg(feature = "install")]
 mod install;
 
-pub use guest::overlay;
+pub use guest::{REGISTRY, REGISTRY_PORT, cloud_config, overlay};
 #[cfg(feature = "install")]
 pub use install::Report;
 
@@ -68,7 +68,7 @@ pub enum Component {
     Rdl,
     /// omega-vmm and its guest image, built from source.
     Vm,
-    /// Ubuntu's cloud image, and the packages a guest on it adds.
+    /// Ubuntu's cloud image, and the packages and k3s a guest on it adds.
     Ubuntu,
 }
 
@@ -143,6 +143,16 @@ pub struct Ubuntu {
     pub debs: Vec<Deb>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct K3s {
+    #[serde(flatten)]
+    pub pin: Pin,
+    /// The image of the registry on the host, by digest.
+    pub registry: String,
+    /// The image of a pod's pause container, by digest.
+    pub pause: String,
+}
+
 /// `toolchain.toml`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -150,6 +160,7 @@ pub struct Spec {
     pub oss_cad_suite: Pin,
     pub uv: Pin,
     pub ubuntu: Ubuntu,
+    pub k3s: K3s,
 }
 
 /// A kit's tools, in a cache.
@@ -205,6 +216,7 @@ impl Toolchain {
             Component::Vm => self.omega_vmm().unwrap_or_default(),
             Component::Ubuntu => {
                 return ohm_cache::is_done(&self.debs())
+                    && ohm_cache::is_done(&self.k3s_dir())
                     && self.cloudimg().is_ok_and(|d| ohm_cache::is_done(&d));
             }
         };
@@ -246,6 +258,16 @@ impl Toolchain {
             .map(|d| d.sha256.as_bytes())
             .collect();
         self.tools().join(format!("debs-{}", short(&sha256(sums))))
+    }
+
+    /// k3s, for a guest on Ubuntu's cloud image.
+    pub fn k3s(&self) -> PathBuf {
+        self.k3s_dir().join("k3s")
+    }
+
+    fn k3s_dir(&self) -> PathBuf {
+        let pin = &self.spec.k3s.pin;
+        (self.tools()).join(format!("k3s-{}-{}", pin.version, short(&pin.sha256)))
     }
 
     /// Ubuntu's cloud image, which omega-vmm's checkout fetches.

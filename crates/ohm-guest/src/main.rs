@@ -1,13 +1,15 @@
 //! `ohm-guest TEST`: the guest's checks of devices of this repository's
 //! own: a chip of no standard class, through its driver, and the VMM's PCI
 //! Express hierarchy, `fabric` and `p2p`, with chips in it. And `ohm-guest
-//! dev`, `ohm dev`'s agent in the guest.
+//! dev`, `ohm dev`'s agent in the guest, and `ohm-guest registry`, the
+//! host's registry in a guest on Ubuntu.
 
 mod accel;
 mod dev;
 mod dpu;
 mod fabric;
 mod p2p;
+mod registry;
 
 use clap::{Parser, Subcommand};
 use e2e_protocol::Line;
@@ -40,6 +42,8 @@ enum Test {
         #[arg(long)]
         ats: bool,
     },
+    /// The host's registry, at the guest's port 5000, for k3s.
+    Registry,
 }
 
 fn main() -> ExitCode {
@@ -49,6 +53,7 @@ fn main() -> ExitCode {
         Test::Dev => dev::run(),
         Test::Fabric => fabric::run(),
         Test::P2p { ats } => p2p::run(ats),
+        Test::Registry => registry::run(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

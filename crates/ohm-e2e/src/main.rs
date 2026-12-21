@@ -14,7 +14,8 @@ use e2e_runner::{Image, Run, free_port, run_ok};
 use ohm_toolchain::Toolchain;
 use std::fs;
 use std::io;
-use std::net::{TcpListener, UdpSocket};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
@@ -64,6 +65,13 @@ enum Test {
         /// an Ethernet port.
         #[arg(long)]
         echo: bool,
+        /// Kubernetes in link 0's guest on Ubuntu, with the images of the
+        /// registry at HOST:PORT, over vsock.
+        #[arg(long, value_name = "HOST:PORT", requires = "images")]
+        registry: Option<String>,
+        /// The disk k3s keeps its images on, from run to run.
+        #[arg(long, value_name = "DISK", requires = "registry")]
+        images: Option<PathBuf>,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         server: Vec<String>,
     },
@@ -94,9 +102,13 @@ fn main() -> ExitCode {
             links,
             ubuntu,
             echo,
+            registry,
+            images,
             server,
-        } => (if echo { serve_echo() } else { Ok(()) })
-            .and_then(|()| chip(&iommu, &check, &links, &ubuntu, &server)),
+        } => (if echo { serve_echo() } else { Ok(()) }).and_then(|()| {
+            let kubernetes = registry.as_deref().zip(images.as_deref());
+            chip(&iommu, &check, &links, &ubuntu, kubernetes, &server)
+        }),
         Test::Fabric => fabric(),
         Test::P2p => p2p(),
     };
@@ -189,6 +201,7 @@ fn chip(
     check: &str,
     links: &[(String, String)],
     ubuntu: &[String],
+    kubernetes: Option<(&str, &Path)>,
     server: &[String],
 ) -> Result<u8> {
     let program = Path::new(&server[0]);
@@ -214,8 +227,18 @@ fn chip(
             &link,
         ];
         if ubuntu.iter().any(|u| u == name) {
-            let mut vmm = run.ubuntu(name, &ubuntu_check(check), &guest_files()?)?;
+            let kubernetes = kubernetes.filter(|_| name == "host");
+            let script = format!("{check}\necho \"e2e: exit $?\"");
+            let config = ohm_toolchain::cloud_config(&script, kubernetes.is_some());
+            let mut vmm = run.ubuntu(name, &config, &guest_files(kubernetes.is_some())?)?;
             vmm.args(args);
+            if let Some((registry, images)) = kubernetes {
+                let vsock = run.socket("vsock")?;
+                join_registry(&vsock, registry)?;
+                vmm.arg("--vsock").arg(format!("cid=3,socket={vsock}"));
+                vmm.args(["--root-port", "id=rp3", "--disk"])
+                    .arg(format!("path={},bus=rp3", images.display()));
+            }
             run.start_as(console, vmm)
         } else {
             run.boot_as(console, check, &args)
@@ -248,41 +271,54 @@ fn chip(
     Ok(status)
 }
 
-/// cloud-init's configuration of a link's guest on Ubuntu: it installs the
-/// packages on its seed disk and loads the drivers, once udev has settled
-/// runs CHECK, a command of the seed disk's, with the console for its input
-/// and output, and powers off.
-fn ubuntu_check(check: &str) -> String {
-    format!(
-        r#"#cloud-config
-runcmd:
-  - |
-    exec > /dev/ttyS0 2>&1 < /dev/ttyS0
-    mkdir -p /run/e2e
-    mount -o ro /dev/disk/by-label/cidata /run/e2e
-    dpkg --install /run/e2e/*.deb > /dev/null
-    for ko in /run/e2e/*.ko; do insmod "$ko"; done
-    udevadm settle
-    PATH=/run/e2e:$PATH {check}
-    echo "e2e: exit $?"
-  - systemctl poweroff --force
-"#
-    )
-}
-
 /// The guests' checks, the modules of `--module`, the files of `--file`,
 /// and the packages the toolchain gives the cloud image.
-fn guest_files() -> Result<Vec<PathBuf>> {
+fn guest_files(kubernetes: bool) -> Result<Vec<PathBuf>> {
     let mut seed = vec![
         omega_vmm()?.join(format!("target/{MUSL}/release/e2e-guest")),
         ohm_guest(),
     ];
+    if kubernetes {
+        seed.push(toolchain()?.k3s());
+    }
     for deb in fs::read_dir(toolchain()?.debs())? {
         seed.push(deb?.path());
     }
     seed.extend(modules().iter().cloned());
     seed.extend(files().iter().cloned());
     Ok(seed)
+}
+
+/// Joins each connection the guest makes to its vsock's port
+/// `REGISTRY_PORT`, which omega-vmm makes to `<vsock>_<port>`, to the
+/// registry at `addr`, as `ohm-guest registry` asks.
+fn join_registry(vsock: &str, addr: &str) -> Result<()> {
+    let path = format!("{vsock}_{}", ohm_toolchain::REGISTRY_PORT);
+    let listener = UnixListener::bind(&path).with_context(|| path.clone())?;
+    let addr = addr.to_owned();
+    thread::spawn(move || {
+        for guest in listener.incoming().flatten() {
+            let Ok(registry) = TcpStream::connect(&addr) else {
+                continue;
+            };
+            thread::spawn(move || {
+                // Once either way ends, so does the other.
+                let close = || {
+                    drop(guest.shutdown(Shutdown::Both));
+                    drop(registry.shutdown(Shutdown::Both));
+                };
+                thread::scope(|s| {
+                    s.spawn(|| {
+                        drop(io::copy(&mut &guest, &mut &registry));
+                        close();
+                    });
+                    drop(io::copy(&mut &registry, &mut &guest));
+                    close();
+                });
+            });
+        }
+    });
+    Ok(())
 }
 
 /// The hierarchy `ohm-guest fabric` describes, hot-plugging at each step it

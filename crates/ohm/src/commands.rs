@@ -106,6 +106,10 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
     if manifest.os == Os::Ubuntu {
         runner.args(["--ubuntu", "host"]);
     }
+    if let Some(kubernetes) = &guest.kubernetes {
+        runner.args(["--registry", &kubernetes.registry, "--images"]);
+        runner.arg(&kubernetes.images);
+    }
     for (name, link) in &manifest.link {
         let Some(check) = &link.e2e else {
             bail!("link {name} has no e2e, the check of the guest on it");

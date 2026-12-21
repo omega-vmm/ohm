@@ -6,6 +6,7 @@ use ohm_cache::run;
 use sha2::Digest as _;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -94,6 +95,15 @@ impl Toolchain {
             let link = dir.join(name);
             drop(fs::remove_file(&link));
             std::os::unix::fs::symlink(&file, &link).map_err(io(&link))?;
+        }
+        let k3s = self.k3s_dir();
+        if !ohm_cache::is_done(&k3s) {
+            let file = self.download(&self.spec.k3s.pin, "k3s", report)?;
+            fs::create_dir_all(&k3s).map_err(io(&k3s))?;
+            let to = self.k3s();
+            fs::copy(&file, &to).map_err(io(&to))?;
+            fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(io(&to))?;
+            mark(&k3s)?;
         }
         report("Fetching", "Ubuntu's cloud image");
         run(Command::new("make")
