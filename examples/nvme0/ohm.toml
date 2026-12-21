@@ -3,6 +3,7 @@ name = "nvme0"
 version = "0.1.0"
 
 [dependencies]
+rr_arb = "0.1"
 spram = "0.2"
 
 [chip]

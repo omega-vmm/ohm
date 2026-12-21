@@ -1,6 +1,6 @@
 // A round-robin arbiter: grant is the first requester after the last one
 // granted.
-module dpu0_arb #(
+module rr_arb #(
     parameter int N
 ) (
     input  logic         clk,

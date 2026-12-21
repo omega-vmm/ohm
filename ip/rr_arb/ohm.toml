@@ -1,0 +1,4 @@
+[package]
+name = "rr_arb"
+version = "0.1.0"
+description = "Round-robin arbiter"

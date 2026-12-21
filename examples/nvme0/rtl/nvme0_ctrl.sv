@@ -148,7 +148,6 @@ module nvme0_ctrl
   logic [QW-1:0] sq_cq_q[NT];
   logic [4:0]    cq_iv_q[NT];
   logic [NC-1:0] rdy_q, cfs_q;
-  logic [GW:0]   rr_q;  // NT for queue 0 next
 
   // Each controller's queue pairs and vectors, and whether it is online.
   logic [NC-1:0] online_q, ctl_rst_q;
@@ -216,25 +215,32 @@ module nvme0_ctrl
   logic [63:2] ax_addr_q;
   logic [7:0]  ax_len_q;
 
-  logic [NT-1:0] has_cmd;
+  logic [NT-1:0] has_cmd, picked;
   logic          pick_valid;
   logic [GW-1:0] pick;
 
-  // The first queue from rr_q on with a command, else the first of all.
   always_comb begin
-    pick_valid = 1'b0;
-    pick       = '0;
     for (int i = 0; i < NT; i++) begin
       has_cmd[i] = sq_valid_q[i] && sq_head_q[i] != sq_tail[i] &&
                    cc_en[i/NQ] && rdy_q[i/NQ] && !cfs_q[i/NQ];
     end
-    for (int i = NT - 1; i >= 0; i--) begin
-      if (has_cmd[i]) begin
-        pick_valid = 1'b1;
-        pick       = GW'(i);
-      end
-    end
-    for (int i = NT - 1; i >= 0; i--) if (has_cmd[i] && i >= int'(rr_q)) pick = GW'(i);
+  end
+
+  // The queue to take a command from, when idle.
+  rr_arb #(
+      .N(NT)
+  ) u_pick (
+      .clk,
+      .rst_n,
+      .req  (has_cmd & {NT{state_q == C_IDLE}}),
+      .grant(picked)
+  );
+
+  assign pick_valid = picked != '0;
+
+  always_comb begin
+    pick = '0;
+    for (int i = 0; i < NT; i++) if (picked[i]) pick = GW'(i);
   end
 
   function automatic logic [15:0] wrap_inc(input logic [15:0] i, input logic [15:0] size);
@@ -549,7 +555,7 @@ module nvme0_ctrl
   assign vectors = nvi_q;
   // Waiting for room in a completion queue needs a doorbell write first.
   assign busy = (state_q != C_IDLE && !(state_q == C_CQE && cq_full)) ||
-                (cc_en & online_q) != rdy_q || pick_valid;
+                (cc_en & online_q) != rdy_q || has_cmd != '0;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -558,7 +564,6 @@ module nvme0_ctrl
       cq_valid_q <= '0;
       rdy_q      <= '0;
       cfs_q      <= '0;
-      rr_q       <= '0;
       ax_q       <= 1'b0;
       pend_q     <= '0;
       wpend_q    <= '0;
@@ -605,7 +610,6 @@ module nvme0_ctrl
         C_IDLE: begin
           if (pick_valid) begin
             cur_q   <= pick;
-            rr_q    <= (GW + 1)'(pick) + 1'b1;
             state_q <= C_FETCH;
           end
         end

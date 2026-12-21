@@ -131,12 +131,12 @@ ohm add mylib --path ../mylib
 ```
 
 A version alone, such as `spram = "0.2"`, names a package of the standard
-IP in [`ip/`](ip): AXI blocks, virtio's PCI transport and RAMs. A git
-dependency resolves to the newest tag its version allows, and `ohm.lock`
-keeps that commit until `ohm update`. A dependency can also be a Bender
-package (`Bender.yml`) or a FuseSoC core (`*.core`). Packages don't list
-their files: ohm compiles each SystemVerilog `package` before the files
-that use it.
+IP in [`ip/`](ip): AXI blocks, virtio's PCI transport, RAMs and an
+arbiter. A git dependency resolves to the newest tag its version allows,
+and `ohm.lock` keeps that commit until `ohm update`. A dependency can
+also be a Bender package (`Bender.yml`) or a FuseSoC core (`*.core`).
+Packages don't list their files: ohm compiles each SystemVerilog
+`package` before the files that use it.
 
 ## Examples
 
