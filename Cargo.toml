@@ -13,31 +13,31 @@ cc = "1.14.0"
 chip-build = { path = "sim/chip-build" }
 chip-server = { path = "servers/chip-server" }
 clap = { version = "4.6.10", features = ["derive"] }
-e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
-e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
-e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
+e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
+e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 env_logger = "0.11.13"
 libc = "0.2.191"
 log = "0.4.35"
-nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 ohm-package = { path = "package" }
-pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
-pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
+pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
-pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 pcie-sim = { path = "sim/pcie-sim" }
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 thiserror = "2.0.21"
 toml = "1.2.3"
 verilate = { path = "sim/verilate" }
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
-virtio-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
-virtio-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+virtio-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
+virtio-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "c4f7c8820336809b1e0c7e72b859a6505c7a346d" }
 yaml-rust2 = "0.13.2"
 
 [workspace.lints.rust]

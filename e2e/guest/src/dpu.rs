@@ -69,7 +69,7 @@ fn host() -> Result<()> {
     let pf = pci::virtio(VIRTIO_ID_NET)?;
     virtio_net::run()?;
     let timeout = Some(Duration::from_secs(1));
-    let udp = UdpSocket::bind("10.0.0.2:0")?;
+    let udp = UdpSocket::bind((echo::GUEST, 0))?;
     udp.connect(echo::ADDR)?;
     udp.set_read_timeout(timeout)?;
     expect(
