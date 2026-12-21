@@ -131,7 +131,7 @@ ohm add mylib --path ../mylib
 ```
 
 A version alone, such as `spram = "0.2"`, names a package of the standard
-IP in [`ip/`](ip): AXI blocks, virtio's PCI transport, RAMs and an
+IP in [`ip/`](ip): AXI blocks, virtio's PCI transport, RAMs, a FIFO and an
 arbiter. A git dependency resolves to the newest tag its version allows,
 and `ohm.lock` keeps that commit until `ohm update`. A dependency can
 also be a Bender package (`Bender.yml`) or a FuseSoC core (`*.core`).

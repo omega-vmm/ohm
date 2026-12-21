@@ -280,41 +280,46 @@ module virtio_vq
 
   // The operation's bursts, oldest first: moved_q bytes of the head one
   // done, beat_n more on this beat from lane beat_lane.
-  logic                   push, pop, r_beat, w_beat;
-  lane_t                  f_lane_q[OUT];
-  logic [12:0]            f_len_q[OUT];
-  logic [$clog2(OUT)-1:0] f_wr_q, f_rd_q;
-  n_t                     f_n_q;
-  logic [12:0]            moved_q, rest;
-  lane_t                  beat_lane;
-  count_t                 beat_n;
+  typedef struct packed {
+    lane_t       lane;
+    logic [12:0] len;
+  } burst_t;
+
+  logic        push, pop, r_beat, w_beat;
+  burst_t      burst;
+  n_t          bursts;
+  logic [12:0] moved_q, rest;
+  lane_t       beat_lane;
+  count_t      beat_n;
 
   assign push      = rq_take && state_q == S_REQ;
-  assign beat_lane = moved_q == '0 ? f_lane_q[f_rd_q] : '0;
-  assign rest      = f_len_q[f_rd_q] - moved_q;
+  assign beat_lane = moved_q == '0 ? burst.lane : '0;
+  assign rest      = burst.len - moved_q;
   assign beat_n    = rest < 13'(B - int'(beat_lane)) ? count_t'(rest)
                                                      : count_t'(B - int'(beat_lane));
   assign pop       = (r_beat && m_axi_rlast) || (w_beat && rest == 13'(beat_n));
 
+  // Never full: no more than OUT bursts are in flight.
+  fifo #(
+      .T    (burst_t),
+      .DEPTH(OUT)
+  ) u_bursts (
+      .clk,
+      .rst_n,
+      .push,
+      .wdata('{lane: seg_addr_q[LB-1:0], len: chunk}),
+      .pop,
+      .head (burst),
+      .count(bursts)
+  );
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      f_wr_q  <= '0;
-      f_rd_q  <= '0;
-      f_n_q   <= '0;
       moved_q <= '0;
-    end else begin
-      if (push) begin
-        f_lane_q[f_wr_q] <= seg_addr_q[LB-1:0];
-        f_len_q[f_wr_q]  <= chunk;
-        f_wr_q           <= f_wr_q + 1'b1;
-      end
-      if (pop) begin
-        f_rd_q  <= f_rd_q + 1'b1;
-        moved_q <= '0;
-      end else if (r_beat || w_beat) begin
-        moved_q <= moved_q + 13'(beat_n);
-      end
-      f_n_q <= f_n_q + n_t'(push) - n_t'(pop);
+    end else if (pop) begin
+      moved_q <= '0;
+    end else if (r_beat || w_beat) begin
+      moved_q <= moved_q + 13'(beat_n);
     end
   end
 
@@ -327,7 +332,7 @@ module virtio_vq
 
   assign r_beat = m_axi_rvalid && state_q != S_GET_DATA;
   assign r_bad  = err_q || m_axi_rresp[1];
-  assign r_end  = m_axi_rlast && f_n_q == n_t'(1) && state_q == S_DRAIN;
+  assign r_end  = m_axi_rlast && bursts == n_t'(1) && state_q == S_DRAIN;
   assign rot    = rotl(m_axi_rdata, acc_n_q - beat_lane);
   assign merged = acc_q & ~(ONES << {acc_n_q, 3'b0}) | rot & ONES << {acc_n_q, 3'b0};
   assign total  = count_t'(acc_n_q) + beat_n;
@@ -345,7 +350,7 @@ module virtio_vq
   logic [31:0]       ws_left_q;
   count_t            w_end, ws_n;
 
-  assign w_valid = write_q && f_n_q != '0 && w_have_q >= (LB+2)'(beat_n);
+  assign w_valid = write_q && bursts != '0 && w_have_q >= (LB+2)'(beat_n);
   assign w_beat  = w_valid && m_axi_wready;
   assign w_src   = w_buf_q[w_head_q] & ONES << {w_pos_q, 3'b0} |
                    w_buf_q[!w_head_q] & ~(ONES << {w_pos_q, 3'b0});
@@ -458,7 +463,7 @@ module virtio_vq
   assign chain_rlen  = rlen_q;
   assign chain_wlen  = wlen_q;
   assign op_ready    = state_q == S_READY;
-  assign op_done     = state_q == S_DRAIN && f_n_q == '0;
+  assign op_done     = state_q == S_DRAIN && bursts == '0;
   assign op_err      = op_done && err_q;
 
   assign idle = state_q == S_IDLE && out_q == '0;

@@ -1,0 +1,4 @@
+[package]
+name = "fifo"
+version = "0.1.0"
+description = "FIFO, its head shown before it is popped"
