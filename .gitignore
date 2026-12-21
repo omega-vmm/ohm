@@ -1,6 +1,4 @@
-/build/
-/target/
-/.venv/
+target/
 /examples/*/driver/gen/
 *.o
 *.ko
@@ -10,4 +8,3 @@
 Module.symvers
 modules.order
 compile_commands.json
-.ohm/

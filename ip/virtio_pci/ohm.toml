@@ -4,5 +4,5 @@ version = "0.1.0"
 description = "virtio over PCI: its capabilities, common configuration and virtqueues"
 
 [dependencies]
-axi = { path = "../axi" }
-spram = { path = "../spram" }
+axi = "0.1"
+spram = "0.1"

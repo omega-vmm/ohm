@@ -2,12 +2,13 @@
 //! `[chip]` table, `regs.rdl` and the RTL in `rtl/`, its top module named
 //! after the chip.
 //!
-//! A chip's build script calls `build`, which generates its register block
-//! and packages, Verilates it, and writes `chip.rs` for its `lib.rs` to
-//! include: its `regs`, its `IDENTITY`, those of each other link in a
-//! module named after it, the core's model, and `Top`, the chip on the AXI
-//! bridge in Rust. The IP library and the tools come from
-//! the checkout of this crate, `Kit::here`, so a chip may live anywhere.
+//! The build script of a chip's crate calls `build`, which generates its
+//! register block and packages, Verilates it, and writes `chip.rs` for its
+//! `lib.rs` to include: its `regs`, its `IDENTITY`, those of each other
+//! link in a module named after it, the core's model, and `Top`, the chip
+//! on the AXI bridge in Rust. The standard IP and the simulator come from
+//! the kit this crate is part of, and the tools from its toolchain, so a
+//! chip may live anywhere.
 //!
 //! A chip written in Rust has `src/lib.rs` and no `rtl/`: its device is the
 //! type its `lib.rs` names after the chip in `CamelCase`, which implements
@@ -22,7 +23,7 @@ mod sv;
 
 pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
-pub use verilate::{Sources, Tool};
+pub use verilate::{Sources, Tool, Toolchain};
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -52,38 +53,48 @@ impl From<ohm_package::PackageError> for ChipError {
     }
 }
 
+impl From<ohm_toolchain::ToolchainError> for ChipError {
+    fn from(e: ohm_toolchain::ToolchainError) -> Self {
+        Self(e.to_string())
+    }
+}
+
 impl From<verilate::BuildError> for ChipError {
     fn from(e: verilate::BuildError) -> Self {
         Self(e.to_string())
     }
 }
 
-/// The IP library, the RTL tools and the simulator a chip builds with.
+/// What a chip builds with: the standard IP of `ip/`, the simulator and
+/// its crates, and the toolchain the kit pins.
 #[derive(Clone, Debug)]
 pub struct Kit {
     pub root: PathBuf,
+    pub toolchain: Toolchain,
 }
 
 impl Kit {
-    /// The checkout this crate is in.
-    pub fn here() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        Self {
-            root: root.canonicalize().unwrap_or(root),
-        }
+    /// The kit at `root`.
+    pub fn open(root: &Path) -> Result<Self, ChipError> {
+        let root = root.canonicalize().map_err(|e| io(root, &e))?;
+        let toolchain = Toolchain::load(&root)?;
+        Ok(Self { root, toolchain })
     }
 
-    /// The omega-vmm checkout that builds the VMM chips boot under and its
-    /// guest image: `$OMEGA_VMM`, from the kit, or else `build/omega-vmm`,
-    /// which `make` checks out at the commit the kit's crates of it are.
-    pub fn omega_vmm(&self) -> PathBuf {
-        let dir = std::env::var_os("OMEGA_VMM").unwrap_or_else(|| "build/omega-vmm".into());
-        self.root.join(dir)
+    /// The kit this crate is part of, as a chip's build script uses it.
+    pub fn here() -> Result<Self, ChipError> {
+        Self::open(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
     }
 
-    /// A tool the kit pins.
+    /// A tool of its toolchain.
     pub fn tool(&self, tool: Tool) -> Result<PathBuf, ChipError> {
-        Ok(tool.find(&self.root)?)
+        Ok(self.toolchain.find(tool)?)
+    }
+
+    /// The standard IP package `name`, if the kit has it.
+    pub fn ip(&self, name: &str) -> Option<PathBuf> {
+        let dir = self.root.join("ip").join(name);
+        dir.join(ohm_package::MANIFEST).is_file().then_some(dir)
     }
 
     /// `tool` on `SystemRDL`, with `args`, then `-I` and each IP block's
@@ -206,11 +217,11 @@ impl Chip {
     }
 
     /// The chip's packages: its own, the kit's `axi`, whose ports it has,
-    /// and those it depends on, git's at the commits of its `ohm.lock`
-    /// where they still match.
+    /// and those it depends on: the kit's standard IP by version, git's at
+    /// the commits of its `ohm.lock` where they still match.
     pub fn packages(&self, kit: &Kit, fetch: Fetch) -> Result<Design, ChipError> {
         let lock = Lock::read(&self.lock_path())?;
-        let mut design = Design::new().fetch(fetch).locked(lock);
+        let mut design = (Design::new().fetch(fetch).locked(lock)).library(kit.root.join("ip"));
         design.package(&kit.root.join("ip/axi"))?;
         design.package(&self.dir)?;
         Ok(design)
@@ -265,13 +276,26 @@ impl Chip {
     }
 
     /// The addrmap of register file `<file>.rdl`.
-    pub(crate) fn addrmap(&self, file: &str) -> String {
+    pub fn addrmap(&self, file: &str) -> String {
         if file == "regs" {
             format!("{}_regs", self.name)
         } else {
             format!("{}_{file}_regs", self.name)
         }
     }
+}
+
+/// The design of the package in `dir`, its dependencies resolved as
+/// `fetch` allows: a chip's, with the kit's `axi`, or another package's.
+pub fn design(kit: &Kit, dir: &Path, fetch: Fetch) -> Result<Design, ChipError> {
+    let package = ohm_package::Package::open(dir)?;
+    if package.tables.contains_key("chip") {
+        return Chip::open(dir)?.packages(kit, fetch);
+    }
+    let lock = Lock::read(&dir.join(LOCK))?;
+    let mut design = (Design::new().fetch(fetch).locked(lock)).library(kit.root.join("ip"));
+    design.package(dir)?;
+    Ok(design)
 }
 
 /// Checks that `name` may name a chip: lower case letters, digits and _,
@@ -313,23 +337,21 @@ pub struct Generated {
 /// The groups of ports a core declares.
 const SVH: &str = "ip/axi/rtl/pcie_core.svh";
 
-/// Builds the chip whose build script this is; a build that fails exits.
+/// Builds the chip in `dir` from its crate's build script; a build that
+/// fails exits.
 #[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
-pub fn build() {
-    if let Err(e) = try_build() {
+pub fn build(dir: &str) {
+    if let Err(e) = try_build(Path::new(dir)) {
         eprintln!("\n\nerror: {e}\n\n");
         std::process::exit(1);
     }
 }
 
-fn try_build() -> Result<(), ChipError> {
+fn try_build(dir: &Path) -> Result<(), ChipError> {
     let env =
         |var| std::env::var(var).map_err(|_| ChipError::new(format!("{var}: not a build script")));
-    // ohm writes the chip's crate in its `.ohm/`.
-    let dir = PathBuf::from(env("CARGO_MANIFEST_DIR")?).join("..");
-    let dir = dir.canonicalize().map_err(|e| io(&dir, &e))?;
     let out = PathBuf::from(env("OUT_DIR")?);
-    let chip = Chip::open(&dir)?;
+    let chip = Chip::open(dir)?;
     let crate_name = env("CARGO_PKG_NAME")?;
     if crate_name != chip.name {
         return Err(ChipError::new(format!(
@@ -346,7 +368,7 @@ fn try_build() -> Result<(), ChipError> {
         println!("cargo::rerun-if-changed={}", dir.join(path).display());
     }
     println!("cargo::rerun-if-env-changed=OHM_CACHE");
-    let kit = Kit::here();
+    let kit = Kit::here()?;
     let generated = chip.generate(&kit, &out)?;
     if chip.rust() {
         let code = rust::device(&chip, &generated.regs, &generated.links);

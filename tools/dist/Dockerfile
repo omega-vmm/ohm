@@ -1,6 +1,6 @@
 FROM alpine:3.22
 
-RUN apk add --no-cache bash g++ make perl python3 uv rustup
+RUN apk add --no-cache bash g++ make perl rustup
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 COPY rust-toolchain.toml /tmp/

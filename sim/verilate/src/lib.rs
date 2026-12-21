@@ -2,7 +2,6 @@ mod cpp;
 mod error;
 mod port;
 mod rust;
-mod tool;
 mod verilator;
 
 use std::path::{Path, PathBuf};
@@ -10,8 +9,8 @@ use std::process::Command;
 
 pub use error::BuildError;
 pub use ohm_package::{Design, Sources};
+pub use ohm_toolchain::{Tool, Toolchain};
 pub use port::Port;
-pub use tool::Tool;
 use verilator::Verilator;
 
 #[macro_export]
@@ -28,7 +27,8 @@ macro_rules! include_model {
 pub fn build(tops: &[&str]) {
     let built = (|| {
         let dir = PathBuf::from(cargo_env("CARGO_MANIFEST_DIR")?);
-        let mut design = Design::new();
+        let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut design = Design::new().library(kit.join("ip"));
         design.tests(&dir)?;
         let sources = design.sources()?;
         let verilate = Verilate::new();

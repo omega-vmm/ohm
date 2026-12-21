@@ -1,0 +1,28 @@
+# The tools ohm builds chips with, each pinned by its SHA-256. `ohm toolchain
+# install` puts them in ohm's cache, ~/.cache/ohm.
+
+[oss-cad-suite]
+version = "2026-12-12"
+url = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-12/oss-cad-suite-linux-x64-20261212.tgz"
+sha256 = "a39b1e1d22e99f2e180e93f2d537931b4e5b4b61752653af1086033e562a8484"
+
+# Installs the Python and PeakRDL of toolchain/rdl. Static, so that it runs
+# on Alpine too, where `ohm dist` builds.
+[uv]
+version = "0.12.5"
+url = "https://github.com/astral-sh/uv/releases/download/0.12.5/uv-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "a4742988791c9aeae68c78150d6cba762062ad2a47e53738c2779d2b596bfcdb"
+
+# Open vSwitch for a guest on Ubuntu's cloud image, and the libraries it
+# needs that the image lacks.
+[ubuntu]
+pool = "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main"
+debs = [
+    { path = "o/openvswitch/openvswitch-switch_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "7a9a359d6a3bc207b210ef2cf6b9f11244f89eb2a910b4ba863ebef08e85dd0a" },
+    { path = "o/openvswitch/openvswitch-common_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "5f6a21e2b1b1695549a11506e1b686cd00236a65813515a3e0629028e791e941" },
+    { path = "o/openvswitch/python3-openvswitch_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "7b19b7fd243c13ddf97adc57caf59510da549778072ea1b90e65109df71ceb91" },
+    { path = "u/unbound/libunbound8_1.19.2-1ubuntu3.12_amd64.deb", sha256 = "e1d2295698567b1dfadc940d7fd69a8bab9be617bb886de2fc8297de514df3b0" },
+    { path = "libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2.3_amd64.deb", sha256 = "8f358cc7ed3386eafe4a6be830d4b1552e35951466791c41e182d14850d9ff77" },
+    { path = "s/sortedcontainers/python3-sortedcontainers_2.4.0-2_all.deb", sha256 = "b7db13098aa10059e8fc252d0ebdd786604c3fde75036cec12565871af6959ad" },
+    { path = "x/xdp-tools/libxdp1_1.4.2-1ubuntu4_amd64.deb", sha256 = "6eaf69551fd4d4a97ef454a5dc9c8a47a53ab072079a8bf6230832c9bcf11aaa" },
+]

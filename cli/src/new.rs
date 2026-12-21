@@ -1,12 +1,27 @@
 //! `ohm new`: a chip from a template, renamed. The templates are `blank`,
 //! in SystemVerilog, and `rust`, its device written in Rust, both of
-//! `template/`, and each chip of the kit's `examples/`, its tests and
-//! guest check with it.
+//! `template/`, and each chip of the kit's `examples/`, with its tests,
+//! guest check and driver.
 
+use crate::ui;
 use anyhow::{Context, Result, bail, ensure};
 use chip_build::{Chip, Kit};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+
+/// What a chip's build writes: `target/`, and its driver's build.
+const GITIGNORE: &str = "\
+/target/
+/driver/gen/
+*.o
+*.ko
+*.mod
+*.mod.c
+.*.cmd
+Module.symvers
+modules.order
+compile_commands.json
+";
 
 const MANIFEST: (&str, &str) = ("ohm.toml", include_str!("../template/ohm.toml"));
 const REGS: (&str, &str) = ("regs.rdl", include_str!("../template/regs.rdl"));
@@ -34,8 +49,20 @@ const TEMPLATES: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-/// A new chip at `path`, from `template`, or one asked for.
-pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()> {
+#[derive(clap::Args)]
+pub(crate) struct New {
+    /// Where: a new directory, whose name is the chip's
+    path: PathBuf,
+    /// blank (SystemVerilog), rust, or one of the kit's examples; asked
+    /// for in a terminal
+    #[arg(long)]
+    template: Option<String>,
+}
+
+/// A new chip, from its template or one asked for.
+pub(crate) fn run(kit: &Kit, dir: &Path, new: &New) -> Result<()> {
+    let path = &dir.join(&new.path);
+    let template = new.template.as_deref();
     ensure!(!path.exists(), "{} exists", path.display());
     let name =
         (path.file_name().and_then(|n| n.to_str())).context("a chip's path ends in its name")?;
@@ -66,16 +93,17 @@ pub(crate) fn chip(kit: &Kit, path: &Path, template: Option<&str>) -> Result<()>
             name,
         )?;
     }
-    write(&path.join(".gitignore"), "/.ohm/\n")?;
-    let at = path.display();
+    write(&path.join(".gitignore"), GITIGNORE)?;
+    let logic = if path.join("src/lib.rs").exists() {
+        "src/lib.rs"
+    } else {
+        "rtl/"
+    };
+    ui::status("Created", &format!("{name} from {template}"));
     println!(
-        "{at}: ohm.toml is what it presents on PCI Express, regs.rdl its registers, {} its \
-         logic and tests/ its tests.\n\n    cd {at} && ohm test",
-        if path.join("src/lib.rs").exists() {
-            "src/"
-        } else {
-            "rtl/"
-        }
+        "\n  ohm.toml   what it presents on PCI Express\n  regs.rdl   its registers\n  \
+         {logic:<10} its logic\n  tests/     its tests\n\nNext:\n\n  cd {}\n  ohm test\n  ohm dev",
+        new.path.display()
     );
     Ok(())
 }
@@ -119,20 +147,18 @@ fn ask(examples: &[String]) -> Result<String> {
 }
 
 /// Copies chip `from`, named `old`, to `to` as `new`: its name in each
-/// file and file name, in both cases, and its dependencies' paths, and its
-/// driver's of the kit's `kmod.mk`, from where it is now.
+/// file and file name, in both cases, and its dependencies' paths, from
+/// where it is now.
 fn copy(from: &Path, to: &Path, old: &str, new: &str) -> Result<()> {
     for file in walk(from)? {
         let rel = file.strip_prefix(from)?;
-        if rel.starts_with(".ohm") || rel == Path::new(chip_build::LOCK) || built(rel) {
+        if rel.starts_with("target") || rel == Path::new(chip_build::LOCK) || built(rel) {
             continue;
         }
         let dest = to.join(rel.to_string_lossy().replace(old, new));
         let mut text = rename(&std::fs::read_to_string(&file)?, old, new);
         if rel == Path::new("ohm.toml") {
             text = repath(&text, from, to)?;
-        } else if rel == Path::new("driver/Makefile") {
-            text = reinclude(&text, &from.join("driver"), &to.join("driver"))?;
         }
         write(&dest, &text)?;
     }
@@ -140,32 +166,14 @@ fn copy(from: &Path, to: &Path, old: &str, new: &str) -> Result<()> {
 }
 
 /// Whether `rel`, of a chip, is what its driver's build makes: all of
-/// `driver/` but its Kbuild, Makefile and C sources.
+/// `driver/` but its Kbuild and C sources.
 fn built(rel: &Path) -> bool {
     let Ok(file) = rel.strip_prefix("driver") else {
         return false;
     };
     let source = file.extension().is_some_and(|e| e == "c" || e == "h")
         && !file.to_string_lossy().ends_with(".mod.c");
-    file.starts_with("gen")
-        || !(source || file == Path::new("Kbuild") || file == Path::new("Makefile"))
-}
-
-/// `text`, a Makefile's `include`s from `from` made to work from `to`.
-fn reinclude(text: &str, from: &Path, to: &Path) -> Result<String> {
-    let to = std::path::absolute(to)?;
-    let mut out = String::new();
-    for line in text.lines() {
-        match line.strip_prefix("include ") {
-            Some(path) => {
-                out += "include ";
-                out += &crate::glue::relative(&from.join(path), &to).to_string_lossy();
-            }
-            None => out += line,
-        }
-        out.push('\n');
-    }
-    Ok(out)
+    file.starts_with("gen") || !(source || file == Path::new("Kbuild"))
 }
 
 /// `text`, its `path = "…"`s from `from` made to work from `to`.

@@ -9,6 +9,7 @@ anyhow.workspace = true
 clap.workspace = true
 e2e-protocol.workspace = true
 e2e-runner.workspace = true
+ohm-toolchain.workspace = true
 
 [lints]
 workspace = true

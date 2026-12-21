@@ -32,8 +32,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::console::{self, Key};
-use crate::{Ctx, Kit, Server, make, status};
-use chip_build::Fetch;
+use crate::driver::Driver;
+use crate::project::Project;
+use crate::status;
+use crate::vm::Guest;
+use chip_build::{Fetch, Kit};
 
 /// How often the sources are looked at.
 const POLL: Duration = Duration::from_millis(250);
@@ -41,16 +44,10 @@ const POLL: Duration = Duration::from_millis(250);
 /// The guest's vsock port of `chip-guest dev`.
 const AGENT: u32 = 5000;
 
-pub(crate) fn run(
-    kit: &Kit,
-    ctx: &Ctx,
-    options: &Server,
-    trace: bool,
-    args: &[String],
-) -> Result<()> {
-    make(kit, &["fetch-cad", "venv", "vmm", "guest"])?;
+pub(crate) fn run(kit: &Kit, ctx: &Project, tap: &str, trace: bool, args: &[String]) -> Result<()> {
+    let image = Guest::prepare(kit, ctx, false)?;
     let program = ctx.server(kit)?;
-    let mut server_args: Vec<OsString> = ctx.tap(options).into_iter().map(Into::into).collect();
+    let mut server_args: Vec<OsString> = ctx.tap(tap).into_iter().map(Into::into).collect();
     if trace {
         server_args.extend(["--trace".into(), ctx.out.join("trace.vcd").into()]);
     }
@@ -62,25 +59,19 @@ pub(crate) fn run(
     };
     let apis: Vec<PathBuf> = links.iter().map(|l| socket(l, "api")).collect();
     let vsocks: Vec<PathBuf> = links.iter().map(|l| socket(l, "vsock")).collect();
-    let driver = (ctx.chip.driver()?).map(|(dir, name)| Driver {
-        dir,
-        name,
-        omega_vmm: kit.omega_vmm(),
-    });
-
     let first = Served::start(ctx, &program, &links, 0, &server_args)?;
     let mut guests = Vec::new();
     let ends = first.sockets.iter().zip(&apis).zip(&vsocks);
     for (link, ((socket, api), vsock)) in links.iter().zip(ends).skip(1) {
         let console = ctx.out.join(format!("{link}-console.log"));
-        let mut vm = vmm(kit, ctx, socket, api, vsock);
+        let mut vm = vmm(&image, ctx, socket, api, vsock);
         vm.arg("--serial")
             .arg(format!("file={}", console.display()))
             .stdin(Stdio::null());
         guests.push(Process::spawn(&mut vm).context("omega-vmm")?);
         eprintln!("{link}'s guest: console in {}", console.display());
     }
-    let mut vm = vmm(kit, ctx, &first.sockets[0], &apis[0], &vsocks[0]);
+    let mut vm = vmm(&image, ctx, &first.sockets[0], &apis[0], &vsocks[0]);
     vm.stdin(Stdio::piped()).stdout(Stdio::piped());
     let raw = console::Raw::new().context("the terminal")?;
     let mut guest = Process::spawn(&mut vm).context("omega-vmm")?;
@@ -98,7 +89,8 @@ pub(crate) fn run(
         links,
         apis: apis.clone(),
         vsocks: vsocks.clone(),
-        driver,
+        omega_vmm: image.omega_vmm.clone(),
+        driver: image.driver,
         args: server_args,
         served: &served,
         stop: &stop,
@@ -131,18 +123,18 @@ pub(crate) fn run(
     Ok(())
 }
 
-/// omega-vmm with its guest image, the chips' over it, its API on `api`,
-/// its vsock on `vsock`, and the chip's link on `socket`, in root port rp0.
-fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path, vsock: &Path) -> Command {
-    let omega = kit.omega_vmm();
-    let build = omega.join("build");
-    let mut vm = Command::new(omega.join("target/release/omega-vmm"));
+/// omega-vmm with its guest image, the chip's overlay over it, its API on
+/// `api`, its vsock on `vsock`, and the chip's link on `socket`, in root
+/// port rp0.
+fn vmm(image: &Guest, ctx: &Project, socket: &Path, api: &Path, vsock: &Path) -> Command {
+    let build = image.omega_vmm.join("build");
+    let mut vm = Command::new(image.omega_vmm.join("target/release/omega-vmm"));
     vm.arg("--kernel")
         .arg(build.join("vmlinuz"))
         .arg("--initramfs")
         .arg(build.join("guest.cpio"))
         .arg("--initramfs")
-        .arg(kit.root.join("build/chips.cpio"))
+        .arg(&image.overlay)
         .arg("--api-socket")
         .arg(api)
         .arg("--vsock")
@@ -204,7 +196,7 @@ impl Served {
     /// link at a socket each of `links`, logging to `server.log` after
     /// those before it.
     fn start(
-        ctx: &Ctx,
+        ctx: &Project,
         program: &Path,
         links: &[String],
         generation: u32,
@@ -258,11 +250,14 @@ impl Served {
 /// chip and loads each of the driver.
 struct Watcher<'a> {
     kit: Kit,
-    ctx: &'a Ctx,
+    ctx: &'a Project,
     program: PathBuf,
     links: Vec<String>,
     apis: Vec<PathBuf>,
     vsocks: Vec<PathBuf>,
+    /// The omega-vmm the guests run under, whose `omega-remote` swaps the
+    /// chip.
+    omega_vmm: PathBuf,
     driver: Option<Driver>,
     args: Vec<OsString>,
     served: &'a Mutex<Option<Served>>,
@@ -316,11 +311,7 @@ impl Watcher<'_> {
             let start = Instant::now();
             let mut done = Vec::new();
             let driver = self.driver.as_ref();
-            if forced
-                || changed
-                    .iter()
-                    .any(|p| driver.is_none_or(|d| !p.starts_with(&d.dir)))
-            {
+            if forced || changed.iter().any(|p| driver.is_none_or(|d| !d.wants(p))) {
                 match self.build() {
                     Err(e) => say(&format!("✖ {e:#}\nthe last build of the chip stays in")),
                     Ok(()) if self.stop.load(Ordering::Relaxed) => break,
@@ -334,7 +325,7 @@ impl Watcher<'_> {
                 }
             }
             if let Some(driver) = driver {
-                match driver.build() {
+                match driver.build(&self.kit).and_then(|m| Ok(std::fs::read(m)?)) {
                     Err(e) => say(&format!(
                         "✖ {e:#}\nthe last build of {} stays loaded",
                         driver.name
@@ -404,7 +395,7 @@ impl Watcher<'_> {
             // still lets go.
             drop(ask(vsock, b"unplug\n"));
             let link = format!("addr=unix:{}", socket.display());
-            remote(&self.kit, api, &["plug", "rp0", "--pcie-link", &link])?;
+            remote(&self.omega_vmm, api, &["plug", "rp0", "--pcie-link", &link])?;
         }
         drop(self.served.lock().unwrap().replace(new));
         Ok(())
@@ -424,18 +415,14 @@ impl Watcher<'_> {
     /// when it last changed and its size.
     fn snapshot(&self) -> Result<Files> {
         let design = self.ctx.chip.packages(&self.kit, Fetch::offline())?;
-        let driver = self.driver.as_ref().map(|d| d.dir.as_path());
+        let driver = self.driver.as_ref();
+        let skip = driver.map(|d| d.dir.as_path());
         let mut files = BTreeMap::new();
         for package in design.packages() {
-            walk(&package.dir, driver, &mut files, &|_| true)?;
+            walk(&package.dir, skip, &mut files, &|_| true)?;
         }
-        if let Some(dir) = driver {
-            walk(dir, None, &mut files, &|name| {
-                let ext = Path::new(name).extension().and_then(|e| e.to_str());
-                let written = name.ends_with(".mod.c");
-                (matches!(ext, Some("c" | "h")) && !written)
-                    || matches!(name, "Kbuild" | "Makefile")
-            })?;
+        if let Some(driver) = driver {
+            walk(&driver.dir, None, &mut files, &|path| driver.wants(path))?;
         }
         Ok(files)
     }
@@ -450,7 +437,7 @@ fn walk(
     dir: &Path,
     skip: Option<&Path>,
     files: &mut Files,
-    wanted: &dyn Fn(&str) -> bool,
+    wanted: &dyn Fn(&Path) -> bool,
 ) -> Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -465,7 +452,7 @@ fn walk(
             if !matches!(&*name, "tests" | "target" | "gen") && skip != Some(path.as_path()) {
                 walk(&path, skip, files, wanted)?;
             }
-        } else if wanted(&name) {
+        } else if wanted(&path) {
             files.insert(path, (meta.modified()?, meta.len()));
         }
     }
@@ -480,34 +467,6 @@ fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
         .map(|(p, _)| p);
     let removed = old.keys().filter(|p| !new.contains_key(*p));
     changed.chain(removed).cloned().collect()
-}
-
-/// The chip's driver, `driver/`, and its module's name.
-struct Driver {
-    dir: PathBuf,
-    name: String,
-    /// The checkout of the guest kernel it builds against.
-    omega_vmm: PathBuf,
-}
-
-impl Driver {
-    fn module(&self) -> PathBuf {
-        self.dir.join(format!("{}.ko", self.name))
-    }
-
-    /// Builds the module, its output shown only if it fails.
-    fn build(&self) -> Result<Vec<u8>> {
-        let out = (Command::new("make").arg("-C").arg(&self.dir))
-            .env("OMEGA_VMM", &self.omega_vmm)
-            .stdin(Stdio::null())
-            .output()?;
-        ensure!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr).trim_end()
-        );
-        Ok(std::fs::read(self.module())?)
-    }
 }
 
 /// Asks `chip-guest dev`, in the guest whose vsock is at `vsock`, for
@@ -530,9 +489,9 @@ fn ask(vsock: &Path, request: &[u8]) -> Result<()> {
     }
 }
 
-/// Runs `omega-remote` on the VMM whose API is at `api`.
-fn remote(kit: &Kit, api: &Path, args: &[&str]) -> Result<()> {
-    let program = kit.root.join("../omega-vmm/target/release/omega-remote");
+/// Runs `omega-remote`, of `omega_vmm`, on the VMM whose API is at `api`.
+fn remote(omega_vmm: &Path, api: &Path, args: &[&str]) -> Result<()> {
+    let program = omega_vmm.join("target/release/omega-remote");
     status(
         Command::new(program)
             .arg("--api-socket")

@@ -3,8 +3,8 @@ name = "virtio_blk0"
 version = "0.1.0"
 
 [dependencies]
-spram = { path = "../../ip/spram" }
-virtio_pci = { path = "../../ip/virtio_pci" }
+spram = "0.1"
+virtio_pci = "0.1"
 
 [chip]
 e2e = "e2e-guest virtio-blk --serial 0001 --sectors 2048"

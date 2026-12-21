@@ -1,6 +1,6 @@
 //! `chip-e2e TEST`: boots guests for an end-to-end test of chips under
 //! omega-vmm, each running a check, and exits with its status. Logs go to
-//! build/TEST/.
+//! target/e2e/TEST/.
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -11,11 +11,13 @@ use e2e_protocol::step::{
     UNPLUG_SW0_1,
 };
 use e2e_runner::{Image, Run, free_port, run_ok};
+use ohm_toolchain::Toolchain;
 use std::fs;
 use std::io;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
 use std::thread;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -23,6 +25,9 @@ const MUSL: &str = "x86_64-unknown-linux-musl";
 
 #[derive(Parser, Debug)]
 struct Args {
+    /// A kernel module for the guests to load, as a chip's driver.
+    #[arg(long = "module", value_name = "KO", global = true)]
+    modules: Vec<PathBuf>,
     #[command(subcommand)]
     test: Test,
 }
@@ -32,7 +37,7 @@ enum Test {
     /// A chip on a PCI Express link from root port rp0, behind an IOMMU:
     /// SERVER, its program and arguments, which listens where each
     /// `--pcie-link` says, and CHECK, the guest's command that checks it.
-    /// `ohm preview` runs this.
+    /// `ohm e2e` runs this.
     ///
     /// A chip of more links has a guest on each, which boots first and asks
     /// for step `ready` before link 0's boots; once link 0's is done, each
@@ -68,8 +73,13 @@ enum Test {
     P2p,
 }
 
+/// The modules of `--module`.
+static MODULES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
 fn main() -> ExitCode {
-    let status = match Args::parse().test {
+    let args = Args::parse();
+    MODULES.get_or_init(|| args.modules);
+    let status = match args.test {
         Test::Chip {
             iommu,
             check,
@@ -95,23 +105,38 @@ fn top() -> &'static Path {
     Path::new(TOP)
 }
 
-/// As `chip_build::Kit::omega_vmm`.
-fn omega_vmm() -> PathBuf {
-    let dir = std::env::var_os("OMEGA_VMM").unwrap_or_else(|| "build/omega-vmm".into());
-    top().join(dir)
+fn toolchain() -> Result<Toolchain> {
+    Ok(Toolchain::load(top())?)
 }
 
-/// omega-vmm's guest image, with build/chips.cpio over it: the chips'
-/// drivers and `chip-guest`.
+/// The omega-vmm the kit's toolchain builds.
+fn omega_vmm() -> Result<PathBuf> {
+    Ok(toolchain()?.omega_vmm()?)
+}
+
+/// omega-vmm's guest image, with the chips' overlay over it: `chip-guest`
+/// and the modules of `--module`.
 fn run(name: &str) -> Result<Run> {
-    let build = omega_vmm().join("build");
+    let omega_vmm = omega_vmm()?;
+    let build = omega_vmm.join("build");
+    let out = top().join("target/e2e").join(name);
+    let overlay = out.join("chips.cpio");
+    ohm_toolchain::overlay(&overlay, &chip_guest(), modules())?;
     let image = Image {
-        vmm: omega_vmm().join("target/release/omega-vmm"),
+        vmm: omega_vmm.join("target/release/omega-vmm"),
         kernel: build.join("vmlinuz"),
-        initramfs: vec![build.join("guest.cpio"), top().join("build/chips.cpio")],
+        initramfs: vec![build.join("guest.cpio"), overlay],
         cloudimg: build.join("cloudimg"),
     };
-    Run::new(image, &top().join("build").join(name))
+    Run::new(image, &out)
+}
+
+fn modules() -> &'static [PathBuf] {
+    MODULES.get().map_or(&[], Vec::as_slice)
+}
+
+fn chip_guest() -> PathBuf {
+    top().join(format!("target/{MUSL}/release/chip-guest"))
 }
 
 fn link(arg: &str) -> Result<(String, String), &'static str> {
@@ -234,27 +259,17 @@ runcmd:
     )
 }
 
-/// The guests' checks and the out-of-tree drivers, as `make guest` builds
-/// them, and the packages `tools/fetch.sh debs` gives the cloud image.
+/// The guests' checks, the modules of `--module`, and the packages the
+/// toolchain gives the cloud image.
 fn guest_files() -> Result<Vec<PathBuf>> {
     let mut files = vec![
-        omega_vmm().join(format!("target/{MUSL}/release/e2e-guest")),
-        top().join(format!("target/{MUSL}/release/chip-guest")),
+        omega_vmm()?.join(format!("target/{MUSL}/release/e2e-guest")),
+        chip_guest(),
     ];
-    for deb in fs::read_dir(top().join("build/debs"))? {
+    for deb in fs::read_dir(toolchain()?.debs())? {
         files.push(deb?.path());
     }
-    for chip in fs::read_dir(top().join("examples"))? {
-        let Ok(driver) = fs::read_dir(chip?.path().join("driver")) else {
-            continue;
-        };
-        for file in driver {
-            let file = file?.path();
-            if file.extension().is_some_and(|e| e == "ko") {
-                files.push(file);
-            }
-        }
-    }
+    files.extend(modules().iter().cloned());
     Ok(files)
 }
 
@@ -333,7 +348,7 @@ fn fabric() -> Result<u8> {
         }
         for command in commands {
             run_ok(
-                Command::new(omega_vmm().join("target/release/omega-remote"))
+                Command::new(omega_vmm()?.join("target/release/omega-remote"))
                     .args(["--api-socket", api])
                     .args(command.split(' ')),
             )?;

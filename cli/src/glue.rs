@@ -1,8 +1,8 @@
-//! A chip's Rust crate, which ohm writes in the chip's `.ohm/`: a build
-//! script that builds the chip, a library of its model, or of its device
-//! in `src/` if it is written in Rust, and a binary that serves it, its
-//! `tests/` and the kit's crates they use. A chip in the kit follows the
-//! kit's lints.
+//! A chip's Rust crate, which ohm writes in the chip's `target/crate/`: a
+//! build script that builds the chip, a library of its model, or of its
+//! device in `src/` if it is written in Rust, and a binary that serves it,
+//! its `tests/` and the kit's crates they use. A chip in the kit follows
+//! the kit's lints.
 
 use anyhow::{Context, Result};
 use chip_build::{Chip, Kit};
@@ -21,18 +21,25 @@ const DEV_DEPENDENCIES: &[&str] = &[
     "virtio-host",
 ];
 
-/// Writes the crate of `chip`, and returns its manifest. Files that would
-/// not change are left alone.
-pub(crate) fn write(kit: &Kit, chip: &Chip) -> Result<PathBuf> {
-    let dir = chip.dir.join(".ohm");
+/// Writes the crate of `chip` in `dir`, and returns its manifest. Files
+/// that would not change are left alone, so that Cargo rebuilds nothing.
+pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path) -> Result<PathBuf> {
     let name = &chip.name;
     update(
         &dir.join("build.rs"),
-        "fn main() {\n    chip_build::build();\n}\n",
+        &format!(
+            "fn main() {{\n    chip_build::build({:?});\n}}\n",
+            chip.dir.display().to_string()
+        ),
     )?;
     let mut lib = "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n".to_owned();
     if chip.rust() {
-        lib += "\n#[path = \"../src/lib.rs\"]\nmod device;\n";
+        let device = chip.dir.join("src/lib.rs");
+        write!(
+            lib,
+            "\n#[path = {:?}]\nmod device;\n",
+            device.display().to_string()
+        )?;
     }
     update(&dir.join("lib.rs"), &lib)?;
     update(
@@ -42,11 +49,13 @@ pub(crate) fn write(kit: &Kit, chip: &Chip) -> Result<PathBuf> {
         ),
     )?;
     let manifest = dir.join("Cargo.toml");
-    update(&manifest, &cargo_toml(kit, chip, &dir)?)?;
-    let lock = dir.join("Cargo.lock");
-    if !lock.exists() {
-        // The versions the kit is tested with.
-        std::fs::copy(kit.root.join("Cargo.lock"), &lock)?;
+    update(&manifest, &cargo_toml(kit, chip, dir)?)?;
+    // The versions the kit is tested with, each time they change.
+    let kit_lock = std::fs::read_to_string(kit.root.join("Cargo.lock"))?;
+    let copied = dir.join("Cargo.lock.kit");
+    if std::fs::read_to_string(&copied).ok().as_ref() != Some(&kit_lock) {
+        std::fs::write(dir.join("Cargo.lock"), &kit_lock)?;
+        std::fs::write(&copied, &kit_lock)?;
     }
     Ok(manifest)
 }
@@ -84,7 +93,7 @@ fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path) -> Result<String> {
     let name = &chip.name;
     let version = &chip.version;
     let mut out = format!(
-        "# Written by ohm from ../ohm.toml.
+        "# Written by ohm from the chip's ohm.toml.
 [package]
 name = \"{name}\"
 version = \"{version}\"
@@ -105,7 +114,8 @@ path = \"main.rs\"
 "
     );
     for (test, path) in tests(&chip.dir)? {
-        write!(out, "\n[[test]]\nname = \"{test}\"\npath = \"../{path}\"\n")?;
+        let path = chip.dir.join(path).display().to_string();
+        write!(out, "\n[[test]]\nname = \"{test}\"\npath = {path:?}\n")?;
     }
     out.push_str("\n[dependencies]\n");
     for name in DEPENDENCIES {

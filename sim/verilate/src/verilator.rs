@@ -4,17 +4,25 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::port::Port;
-use crate::{BuildError, Tool, output, read, run};
+use crate::{BuildError, Tool, Toolchain, output, read, run};
+
+/// How the model is compiled: for speed, where Verilator's default is for
+/// size, as tests run millions of cycles.
+const OPTIMIZE: [&str; 2] = ["OPT_FAST=-O2", "OPT_GLOBAL=-O2"];
 
 pub(crate) struct Verilator {
     bin: PathBuf,
+    /// The Python its makefiles run, the toolchain's if it has one.
+    python: Option<PathBuf>,
 }
 
 impl Verilator {
     pub(crate) fn pinned(root: &Path) -> Result<Self, BuildError> {
-        Ok(Self {
-            bin: Tool::Verilator.find(root)?,
-        })
+        let toolchain = Toolchain::load(root)?;
+        let bin = toolchain.find(Tool::Verilator)?;
+        println!("cargo::rerun-if-changed={}", bin.display());
+        let python = toolchain.find(Tool::Python).ok();
+        Ok(Self { bin, python })
     }
 
     pub(crate) fn include_dir(&self) -> Result<PathBuf, BuildError> {
@@ -34,6 +42,14 @@ impl Verilator {
         let mut command = Command::new(&self.bin);
         if let Ok(flags) = std::env::var("CARGO_MAKEFLAGS") {
             command.env("MAKEFLAGS", flags);
+        }
+        if let Some(python) = &self.python {
+            command
+                .arg("-MAKEFLAGS")
+                .arg(format!("PYTHON3={}", python.display()));
+        }
+        for flag in OPTIMIZE {
+            command.args(["-MAKEFLAGS", flag]);
         }
         run(command
             .args(["--cc", "--build", "-j", "0", "-Wall", "--trace", "--prefix"])
@@ -93,7 +109,7 @@ pub(crate) fn ports(obj_dir: &Path, prefix: &str) -> Result<Vec<Port>, BuildErro
 /// What a build of `prefix` in `obj_dir` depends on: its arguments, and the
 /// size and modification time of each input it read.
 pub(crate) fn stamp(obj_dir: &Path, prefix: &str, args: &[String]) -> Result<String, BuildError> {
-    let mut stamp = args.join(" ");
+    let mut stamp = OPTIMIZE.join(" ") + " " + &args.join(" ");
     for path in inputs(obj_dir, prefix)? {
         let meta = std::fs::metadata(&path).map_err(|source| BuildError::Io {
             path: path.clone().into(),

@@ -51,6 +51,9 @@ pub enum Layout {
 #[serde(try_from = "RawDependency")]
 #[non_exhaustive]
 pub enum Dependency {
+    /// A package of the design's library, by version: `"0.1"`. The library
+    /// is the standard IP of the kit the design builds with.
+    Library(semver::VersionReq),
     /// A directory, relative to the dependent's: `{ path = "../axi" }`.
     Path(PathBuf),
     /// A git repository: `{ git = "https://…", version = "1.2" }`, the
@@ -78,8 +81,15 @@ pub enum GitRef {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawDependency {
+    Version(semver::VersionReq),
+    Table(RawTable),
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawDependency {
+struct RawTable {
     path: Option<PathBuf>,
     git: Option<String>,
     version: Option<semver::VersionReq>,
@@ -90,14 +100,24 @@ impl TryFrom<RawDependency> for Dependency {
     type Error = &'static str;
 
     fn try_from(raw: RawDependency) -> Result<Self, Self::Error> {
+        let raw = match raw {
+            RawDependency::Version(version) => return Ok(Self::Library(version)),
+            RawDependency::Table(table) => table,
+        };
         match raw {
-            RawDependency {
+            RawTable {
+                path: None,
+                git: None,
+                version: Some(version),
+                rev: None,
+            } => Ok(Self::Library(version)),
+            RawTable {
                 path: Some(path),
                 git: None,
                 version: None,
                 rev: None,
             } => Ok(Self::Path(path)),
-            RawDependency {
+            RawTable {
                 path: None,
                 git: Some(url),
                 version,
@@ -113,7 +133,9 @@ impl TryFrom<RawDependency> for Dependency {
                 }),
                 _ => Err("a git dependency has a version or a rev"),
             },
-            RawDependency { .. } => Err("a dependency is a path, or git with a version or a rev"),
+            RawTable { .. } => {
+                Err("a dependency is a version, a path, or git with a version or a rev")
+            }
         }
     }
 }

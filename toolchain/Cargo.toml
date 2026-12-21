@@ -1,0 +1,22 @@
+[package]
+name = "ohm-toolchain"
+description = "The tools ohm builds and runs chips with, pinned and installed into its cache"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+install = ["dep:flate2", "dep:tar", "dep:ureq"]
+
+[dependencies]
+flate2 = { workspace = true, optional = true }
+ohm-package.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tar = { workspace = true, optional = true }
+thiserror.workspace = true
+toml.workspace = true
+ureq = { workspace = true, optional = true }
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 name: Host setup
-description: Host packages; omega-vmm, with KVM access and its taps for the runner user; the download cache
+description: Host packages, the toolchain and omega-vmm, KVM access and taps for the runner user
 runs:
   using: composite
   steps:
@@ -8,13 +8,16 @@ runs:
       run: |
         sudo apt-get update -q
         sudo apt-get install -y -q $(cat apt-requirements.txt)
-    - name: omega-vmm, KVM access and taps
-      shell: bash
-      run: |
-        make fetch-omega-vmm
-        build/omega-vmm/tools/enable-kvm.sh
-        build/omega-vmm/tools/tap-pair.sh
     - uses: actions/cache@v4
       with:
-        path: ~/.cache/omega-vmm
-        key: downloads-${{ hashFiles('versions.env', 'build/omega-vmm/versions.env') }}
+        path: |
+          ~/.cache/ohm/downloads
+          ~/.cache/omega-vmm
+        key: downloads-${{ hashFiles('toolchain.toml', 'Cargo.lock') }}
+    - name: Toolchain, omega-vmm, KVM access and taps
+      shell: bash
+      run: |
+        cargo ohm toolchain install cad rdl vm
+        omega_vmm=$(cargo ohm toolchain which omega-vmm)
+        "$omega_vmm/tools/enable-kvm.sh"
+        "$omega_vmm/tools/tap-pair.sh"

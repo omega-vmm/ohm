@@ -106,6 +106,16 @@ impl Lock {
         self.packages.get(name)
     }
 
+    /// Forgets `name`, so that it resolves again.
+    pub fn remove(&mut self, name: &str) -> Option<Locked> {
+        self.packages.remove(name)
+    }
+
+    /// Each git dependency, by name.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Locked)> {
+        self.packages.iter().map(|(n, l)| (n.as_str(), l))
+    }
+
     pub(crate) fn insert(&mut self, name: String, locked: Locked) {
         self.packages.insert(name, locked);
     }

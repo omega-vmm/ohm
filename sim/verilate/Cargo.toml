@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 cc.workspace = true
 ohm-package.workspace = true
+ohm-toolchain.workspace = true
 
 [lints]
 workspace = true

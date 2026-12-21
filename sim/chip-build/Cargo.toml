@@ -11,6 +11,7 @@ pcie-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+ohm-toolchain.workspace = true
 verilate.workspace = true
 
 [lints]

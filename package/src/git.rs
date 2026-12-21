@@ -17,7 +17,7 @@ impl Fetch {
     /// Fetches what a design needs into `~/.cache/ohm`, or `$OHM_CACHE`.
     pub fn online() -> Self {
         Self {
-            cache: default_cache(),
+            cache: cache_dir(),
             online: true,
         }
     }
@@ -25,7 +25,7 @@ impl Fetch {
     /// Takes only what is in the cache already, as a build script must.
     pub fn offline() -> Self {
         Self {
-            cache: default_cache(),
+            cache: cache_dir(),
             online: false,
         }
     }
@@ -188,7 +188,9 @@ fn slug(url: &str) -> String {
     format!("{last}-{:08x}", hash >> 32)
 }
 
-fn default_cache() -> PathBuf {
+/// ohm's cache, shared by every design: `$OHM_CACHE`, or `ohm` in the
+/// user's cache directory.
+pub fn cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OHM_CACHE") {
         return dir.into();
     }

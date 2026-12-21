@@ -12,6 +12,9 @@ pub struct Design {
     /// The packages whose testbenches are in it.
     tests: BTreeSet<String>,
     files: Vec<PathBuf>,
+    /// Where dependencies by version alone are: a directory of packages,
+    /// each in a directory named after it.
+    library: Option<PathBuf>,
     fetch: Fetch,
     /// The commits to keep, where they still match.
     locked: Lock,
@@ -25,6 +28,7 @@ impl Default for Design {
             packages: Vec::new(),
             tests: BTreeSet::new(),
             files: Vec::new(),
+            library: None,
             fetch: Fetch::offline(),
             locked: Lock::default(),
             lock: Lock::default(),
@@ -56,6 +60,14 @@ impl Design {
     #[must_use]
     pub fn fetch(mut self, fetch: Fetch) -> Self {
         self.fetch = fetch;
+        self
+    }
+
+    /// Takes dependencies by version alone from `dir`, a directory of
+    /// packages each named after its directory.
+    #[must_use]
+    pub fn library<P: Into<PathBuf>>(mut self, dir: P) -> Self {
+        self.library = Some(dir.into());
         self
     }
 
@@ -116,6 +128,7 @@ impl Design {
         }
         for (name, dep) in &package.dependencies {
             let dir = match dep {
+                Dependency::Library(req) => self.library_package(&package, name, req)?,
                 Dependency::Path(path) => canonical(&package.dir.join(path))?,
                 Dependency::Git { url, at } => self.git(name, url, at)?,
                 // Checked once the design has every package.
@@ -138,6 +151,31 @@ impl Design {
         path.pop();
         self.packages.push(package);
         Ok(())
+    }
+
+    /// The directory of library package `name`, if its version is one
+    /// `req` matches.
+    fn library_package(
+        &self,
+        dependent: &Package,
+        name: &str,
+        req: &semver::VersionReq,
+    ) -> Result<PathBuf, PackageError> {
+        let not_found = |found: Option<semver::Version>| PackageError::NotInLibrary {
+            path: dependent.manifest(),
+            name: name.to_owned(),
+            req: req.clone(),
+            found,
+        };
+        let dir = (self.library.as_ref())
+            .map(|l| l.join(name))
+            .filter(|d| d.join(crate::MANIFEST).is_file())
+            .ok_or_else(|| not_found(None))?;
+        let package = Package::open(&dir)?;
+        if !req.matches(&package.version) {
+            return Err(not_found(Some(package.version)));
+        }
+        canonical(&dir)
     }
 
     /// The directory of git dependency `name`: its commit locked, if that
@@ -483,6 +521,41 @@ mod tests {
             matches!(&e, PackageError::Conflict { name, .. } if name == "c"),
             "{e}"
         );
+    }
+
+    #[test]
+    fn versions_alone_come_from_the_library() {
+        let t = Tree::new("library");
+        t.file(
+            "top/ohm.toml",
+            "[package]\nname = \"top\"\nversion = \"0.1.0\"\n[dependencies]\nram = \"0.2\"\n",
+        )
+        .package("ip/ram", "ram", &[("bus", "../bus")])
+        .package("ip/bus", "bus", &[]);
+        let ram = |version: &str| {
+            let manifest = format!("[package]\nname = \"ram\"\nversion = \"{version}\"\n");
+            t.file("ip/ram/ohm.toml", &manifest);
+        };
+
+        let e = Design::new().package(&t.0.join("top")).unwrap_err();
+        assert!(
+            matches!(&e, PackageError::NotInLibrary { found: None, .. }),
+            "{e}"
+        );
+
+        ram("0.1.0");
+        let mut design = Design::new().library(t.0.join("ip"));
+        let e = design.package(&t.0.join("top")).unwrap_err();
+        assert!(
+            matches!(&e, PackageError::NotInLibrary { found: Some(v), .. } if v.minor == 1),
+            "{e}"
+        );
+
+        ram("0.2.3");
+        let mut design = Design::new().library(t.0.join("ip"));
+        design.package(&t.0.join("top")).unwrap();
+        let names: Vec<_> = design.packages().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["ram", "top"]);
     }
 
     #[test]

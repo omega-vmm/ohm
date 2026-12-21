@@ -7,7 +7,7 @@ use std::process::ExitStatus;
 #[derive(Debug)]
 pub enum BuildError {
     NotCargo(&'static str),
-    Missing { tool: PathBuf, setup: String },
+    Toolchain(ohm_toolchain::ToolchainError),
     Spawn { command: String, source: io::Error },
     Failed { command: String, status: ExitStatus },
     Io { path: PathBuf, source: io::Error },
@@ -20,9 +20,7 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotCargo(var) => write!(f, "{var} is not set: run from a Cargo build script"),
-            Self::Missing { tool, setup } => {
-                write!(f, "no {}: run `{setup}`", tool.display())
-            }
+            Self::Toolchain(e) => e.fmt(f),
             Self::Spawn { command, source } if source.kind() == io::ErrorKind::NotFound => {
                 write!(f, "cannot run `{command}`: not found (is it installed?)")
             }
@@ -37,6 +35,12 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+impl From<ohm_toolchain::ToolchainError> for BuildError {
+    fn from(e: ohm_toolchain::ToolchainError) -> Self {
+        Self::Toolchain(e)
+    }
+}
 
 impl From<ohm_package::PackageError> for BuildError {
     fn from(e: ohm_package::PackageError) -> Self {

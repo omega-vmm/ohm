@@ -32,7 +32,7 @@ mod manifest;
 mod scan;
 
 pub use design::{Design, Sources};
-pub use git::Fetch;
+pub use git::{Fetch, cache_dir};
 pub use lock::{LOCK, Lock, Locked};
 pub use manifest::{Dependency, GitRef, Layout, Package};
 pub use semver::Version;
@@ -79,6 +79,19 @@ pub enum PackageError {
         path: PathBuf,
         /// The name.
         name: String,
+    },
+    /// A dependency by version alone is not in the design's library, or not
+    /// of a version it matches.
+    #[error("{}: no `{name}` {req} in the standard IP{}", path.display(), found.as_ref().map(|v| format!(" (it has {v})")).unwrap_or_default())]
+    NotInLibrary {
+        /// The dependent's manifest.
+        path: PathBuf,
+        /// The dependency.
+        name: String,
+        /// The versions it may be.
+        req: semver::VersionReq,
+        /// The version the library has, if it has the package.
+        found: Option<Version>,
     },
     /// A package's name is not lower case letters, digits and `_`.
     #[error("{}: `{name}`: a package's name is lower case letters, digits and _", path.display())]
