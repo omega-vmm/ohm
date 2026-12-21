@@ -135,6 +135,9 @@ fn vmm(image: &Guest, ctx: &Project, socket: &Path, api: &Path, vsock: &Path) ->
         .arg(build.join("guest.cpio"))
         .arg("--initramfs")
         .arg(&image.overlay)
+        // Linux's lazy IOTLB flush may wait forever on a virtio-iommu that
+        // power-off has reset.
+        .args(["--cmdline", "console=ttyS0 iommu.strict=1"])
         .arg("--api-socket")
         .arg(api)
         .arg("--vsock")
