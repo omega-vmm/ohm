@@ -1,7 +1,7 @@
 # ohm
 
 A place to build PCI Express devices, in SystemVerilog or Rust, which Linux
-drives with its own drivers, under [omega-vmm](../omega-vmm). A device is a
+drives with its own drivers, under [omega-vmm](https://github.com/omega-vmm/omega-vmm). A device is a
 chip on omega-vmm's fabric: a model of the PCIe hard IP, a shell, and the
 chip's own logic, its core.
 
@@ -126,13 +126,18 @@ sudo apt install $(cat apt-requirements.txt)    # and rustup, uv
 make all
 ```
 
+omega-vmm comes in at the commit `Cargo.lock` has of its crates, checked
+out in `build/omega-vmm`. To work on both, name a checkout of your own,
+`OMEGA_VMM=../omega-vmm`, and patch its crates in with
+`[patch."https://github.com/omega-vmm/omega-vmm"]`.
+
 ## Tests
 
 ```sh
 make test                  # RTL, both shells and conformance; no VM
 cargo ohm preview nvme0    # boot Linux, test a chip through its driver
 make e2e                   # SR-IOV, hot-plug, AER and P2P of chips behind switches
-make check                 # all of it, and omega-vmm's
+make check                 # all of it
 ```
 
 ## Layout

@@ -224,6 +224,7 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 [[package]]
 name = "e2e-guest"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "anyhow",
  "clap",
@@ -243,10 +244,12 @@ dependencies = [
 [[package]]
 name = "e2e-protocol"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 
 [[package]]
 name = "e2e-runner"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "anyhow",
  "clap",
@@ -468,6 +471,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nvme-spec"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 
 [[package]]
 name = "ohm-cli"
@@ -501,6 +505,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "pci-host"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "pci-spec",
 ]
@@ -508,6 +513,7 @@ dependencies = [
 [[package]]
 name = "pci-spec"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 
 [[package]]
 name = "pcie-axi-bridge"
@@ -523,6 +529,7 @@ dependencies = [
 [[package]]
 name = "pcie-link"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "log",
  "pci-spec",
@@ -718,6 +725,7 @@ dependencies = [
 [[package]]
 name = "tap"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "libc",
 ]
@@ -865,6 +873,7 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 [[package]]
 name = "virtio-spec"
 version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=28222190b1abd9de4b0732c6c15f6b890d89eb4c#28222190b1abd9de4b0732c6c15f6b890d89eb4c"
 dependencies = [
  "pci-spec",
  "virtio-bindings",

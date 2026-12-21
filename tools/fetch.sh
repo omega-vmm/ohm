@@ -55,9 +55,25 @@ fetch_debs() {
     done <<< "$CLOUDIMG_DEBS"
 }
 
+# omega-vmm, at the commit of the kit's crates of it in Cargo.lock, in
+# build/omega-vmm; unless OMEGA_VMM names a checkout of your own.
+fetch_omega_vmm() {
+    local dir=$top/build/omega-vmm rev
+    [[ ${OMEGA_VMM:-$dir} == "$dir" ]] || return 0
+    rev=$(sed -n 's|^source = "git+https://github.com/omega-vmm/omega-vmm?rev=[0-9a-f]*#\([0-9a-f]*\)"$|\1|p' \
+        "$top/Cargo.lock" | sort -u)
+    [[ $rev =~ ^[0-9a-f]{40}$ ]] || { echo "fetch: not one commit of omega-vmm in Cargo.lock" >&2; exit 1; }
+    [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null) != "$rev" ]] || return 0
+    echo "fetch omega-vmm $rev" >&2
+    [[ -d $dir/.git ]] || git clone -q --no-checkout https://github.com/omega-vmm/omega-vmm "$dir"
+    git -C "$dir" fetch -q origin "$rev"
+    git -C "$dir" -c advice.detachedHead=false checkout -q --detach "$rev"
+}
+
 for group in "$@"; do
     case $group in
         cad|debs) "fetch_$group" ;;
-        *) echo "fetch: unknown group $group (cad, debs)" >&2; exit 1 ;;
+        omega-vmm) fetch_omega_vmm ;;
+        *) echo "fetch: unknown group $group (cad, debs, omega-vmm)" >&2; exit 1 ;;
     esac
 done

@@ -13,7 +13,7 @@ use clap::{Args, Parser, ValueEnum};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-/// What `../omega-vmm/tools/tap-pair.sh` makes.
+/// What omega-vmm's `tools/tap-pair.sh` makes.
 const TAP: &str = "omega-tap0";
 
 #[derive(Parser)]
@@ -264,7 +264,8 @@ fn make(kit: &Kit, targets: &[&str]) -> Result<()> {
             .arg("-s")
             .arg("-C")
             .arg(&kit.root)
-            .args(targets),
+            .args(targets)
+            .env("OMEGA_VMM", kit.omega_vmm()),
     )
 }
 
@@ -276,6 +277,7 @@ fn e2e(kit: &Kit, ctx: &Ctx, server: &Server, bin: Option<PathBuf>) -> Result<()
         );
     };
     let mut runner = Command::new(kit.root.join("target/release/chip-e2e"));
+    runner.env("OMEGA_VMM", kit.omega_vmm());
     runner.args(["chip", "--iommu", ctx.iommu(), "--check", check]);
     for (name, link) in &ctx.chip.manifest.link {
         let Some(check) = &link.e2e else {
@@ -427,9 +429,8 @@ fn build(kit: &Kit, ctx: &Ctx) -> Result<()> {
 
 /// Builds the chip's server in Docker, on Alpine, so that it is static.
 fn dist(kit: &Kit, ctx: &Ctx) -> Result<()> {
-    let checkout = kit.root.parent().context("the kit is in a checkout")?;
-    let chip = (ctx.manifest.strip_prefix(checkout))
-        .context("--target dist builds a chip of this checkout")?;
+    let chip = (ctx.manifest.strip_prefix(&kit.root))
+        .context("--target dist builds a chip of the kit's own")?;
     let output = |command: &mut Command| -> Result<String> {
         let out = command.stderr(Stdio::inherit()).output()?;
         ensure!(out.status.success(), "{command:?} failed ({})", out.status);
@@ -459,22 +460,21 @@ fn dist(kit: &Kit, ctx: &Ctx) -> Result<()> {
     let dist = kit.root.join("build/dist");
     std::fs::create_dir_all(dist.join("venv"))?;
     let name = &ctx.chip.name;
-    // The whole checkout, for the crates of ../omega-vmm the chips use.
     status(
         Command::new("docker")
             .args(["run", "--rm", "--user", &user, "-v"])
-            .arg(format!("{}:/src", checkout.display()))
-            .args(["-w", "/src/ohm", "-v"])
-            .arg(format!("{}:/src/ohm/.venv", dist.join("venv").display()))
+            .arg(format!("{}:/src", kit.root.display()))
+            .args(["-w", "/src", "-v"])
+            .arg(format!("{}:/src/.venv", dist.join("venv").display()))
             .args([
                 "-e",
                 "HOME=/tmp",
                 "-e",
-                "CARGO_HOME=/src/ohm/build/dist/cargo",
+                "CARGO_HOME=/src/build/dist/cargo",
                 "-e",
-                "CARGO_TARGET_DIR=/src/ohm/build/dist/target",
+                "CARGO_TARGET_DIR=/src/build/dist/target",
                 "-e",
-                "UV_CACHE_DIR=/src/ohm/build/dist/uv-cache",
+                "UV_CACHE_DIR=/src/build/dist/uv-cache",
                 "-e",
                 "UV_PYTHON_DOWNLOADS=never",
                 "-e",

@@ -63,7 +63,7 @@ pub(crate) fn run(
     let apis: Vec<PathBuf> = links.iter().map(|l| socket(l, "api")).collect();
     let vsocks: Vec<PathBuf> = links.iter().map(|l| socket(l, "vsock")).collect();
     let driver = (ctx.chip.manifest.driver.as_ref())
-        .map(|d| Driver::new(&ctx.chip.dir.join(d)))
+        .map(|d| Driver::new(&ctx.chip.dir.join(d), kit))
         .transpose()?;
 
     let first = Served::start(ctx, &program, &links, 0, &server_args)?;
@@ -132,7 +132,7 @@ pub(crate) fn run(
 /// omega-vmm with its guest image, the chips' over it, its API on `api`,
 /// its vsock on `vsock`, and the chip's link on `socket`, in root port rp0.
 fn vmm(kit: &Kit, ctx: &Ctx, socket: &Path, api: &Path, vsock: &Path) -> Command {
-    let omega = kit.root.join("../omega-vmm");
+    let omega = kit.omega_vmm();
     let build = omega.join("build");
     let mut vm = Command::new(omega.join("target/release/omega-vmm"));
     vm.arg("--kernel")
@@ -484,15 +484,21 @@ fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
 struct Driver {
     dir: PathBuf,
     name: String,
+    /// The checkout of the guest kernel it builds against.
+    omega_vmm: PathBuf,
 }
 
 impl Driver {
-    fn new(dir: &Path) -> Result<Self> {
+    fn new(dir: &Path, kit: &Kit) -> Result<Self> {
         let dir = (dir.canonicalize()).with_context(|| format!("driver {}", dir.display()))?;
         let name = (dir.file_name().and_then(|n| n.to_str()))
             .context("a driver's directory is named as its module")?
             .to_owned();
-        Ok(Self { dir, name })
+        Ok(Self {
+            dir,
+            name,
+            omega_vmm: kit.omega_vmm(),
+        })
     }
 
     fn module(&self) -> PathBuf {
@@ -502,6 +508,7 @@ impl Driver {
     /// Builds the module, its output shown only if it fails.
     fn build(&self) -> Result<Vec<u8>> {
         let out = (Command::new("make").arg("-C").arg(&self.dir))
+            .env("OMEGA_VMM", &self.omega_vmm)
             .stdin(Stdio::null())
             .output()?;
         ensure!(

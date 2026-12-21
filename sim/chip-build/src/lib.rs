@@ -73,6 +73,14 @@ impl Kit {
         }
     }
 
+    /// The omega-vmm checkout that builds the VMM chips boot under and its
+    /// guest image: `$OMEGA_VMM`, from the kit, or else `build/omega-vmm`,
+    /// which `make` checks out at the commit the kit's crates of it are.
+    pub fn omega_vmm(&self) -> PathBuf {
+        let dir = std::env::var_os("OMEGA_VMM").unwrap_or_else(|| "build/omega-vmm".into());
+        self.root.join(dir)
+    }
+
     /// A tool the kit pins.
     pub fn tool(&self, tool: Tool) -> Result<PathBuf, ChipError> {
         Ok(tool.find(&self.root)?)

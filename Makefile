@@ -1,12 +1,16 @@
 CHIPS := $(patsubst examples/%/ohm.toml,%,$(wildcard examples/*/ohm.toml))
-VMM := $(MAKE) -C ../omega-vmm
+# The omega-vmm the chips boot under: by default the commit of Cargo.lock,
+# checked out in build/omega-vmm; or a checkout of your own.
+OMEGA_VMM ?= build/omega-vmm
+export OMEGA_VMM := $(abspath $(OMEGA_VMM))
+VMM := $(MAKE) -C $(OMEGA_VMM)
 
 export UV_LOCKED := 1
 export OBJCACHE ?= $(shell command -v ccache)
 
 .DEFAULT_GOAL := help
 
-help: ## List targets; `cargo ohm help` for a chip's, `make -C ../omega-vmm` for the VMM's
+help: ## List targets; `cargo ohm help` for a chip's
 	@echo "usage: make <target>   chips: $(CHIPS)"
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-17s %s\n", $$1, $$2}'
 
@@ -30,7 +34,7 @@ all: fetch-cad venv vmm guest ## Build omega-vmm, every chip's server, the e2e r
 	cargo build --release
 	$(foreach c,$(CHIPS),cargo ohm build $(c) &&) true
 
-vmm: ## Build omega-vmm and the e2e runners
+vmm: fetch-omega-vmm ## Build omega-vmm and the e2e runners
 	$(VMM) vmm
 	cargo build --release -p chip-e2e
 
@@ -40,17 +44,20 @@ fetch-cad:
 fetch-debs:
 	tools/fetch.sh debs
 
-fetch-ubuntu: fetch-debs
+fetch-omega-vmm:
+	tools/fetch.sh omega-vmm
+
+fetch-ubuntu: fetch-debs fetch-omega-vmm
 	$(VMM) fetch-ubuntu
 
 venv:
 	uv sync --quiet
 
-compile-commands: ## compile_commands.json for clangd in drivers/
+compile-commands: fetch-omega-vmm ## compile_commands.json for clangd in drivers/
 	$(VMM) fetch
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) compile_commands.json &&) true
 
-guest: venv ## omega-vmm's guest image, and over it build/chips.cpio: drivers/ and chip-guest
+guest: venv fetch-omega-vmm ## omega-vmm's guest image, and over it build/chips.cpio: drivers/ and chip-guest
 	$(VMM) guest
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) &&) true
 	tools/mkchips.sh build/chips.cpio
@@ -67,19 +74,18 @@ dist: fetch-cad venv ## Static release binaries build/dist/omega-<chip>-x86_64-l
 dist-e2e: dist vmm guest ## `cargo ohm preview` with each release binary
 	$(foreach c,$(CHIPS),cargo ohm preview $(c) --bin build/dist/omega-$(c)-x86_64-linux &&) true
 
-check: lint test ## Lint and test; synthesize and boot every chip; `e2e`; omega-vmm's `check`
+check: lint test ## Lint and test; synthesize and boot every chip; `e2e`
 	$(foreach c,$(CHIPS),cargo ohm build $(c) --target synth && cargo ohm preview $(c) &&) true
 	$(MAKE) e2e
-	$(VMM) check
 
 clean: ## Remove build outputs (keeps downloads)
 	cargo clean
 	$(foreach d,$(wildcard drivers/*),$(MAKE) -C $(d) clean &&) true
-	$(VMM) clean
+	[ ! -d $(OMEGA_VMM) ] || $(VMM) clean
 
 distclean: clean ## Also remove build/ and .venv; keeps the download cache
+	[ ! -d $(OMEGA_VMM) ] || $(VMM) distclean
 	rm -rf build .venv
-	$(VMM) distclean
 
-.PHONY: help lint test templates all vmm fetch-cad fetch-debs fetch-ubuntu venv compile-commands guest e2e \
+.PHONY: help lint test templates all vmm fetch-cad fetch-debs fetch-omega-vmm fetch-ubuntu venv compile-commands guest e2e \
 	dist dist-e2e check clean distclean

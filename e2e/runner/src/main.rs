@@ -95,8 +95,10 @@ fn top() -> &'static Path {
     Path::new(TOP)
 }
 
+/// As `chip_build::Kit::omega_vmm`.
 fn omega_vmm() -> PathBuf {
-    top().join("../omega-vmm")
+    let dir = std::env::var_os("OMEGA_VMM").unwrap_or_else(|| "build/omega-vmm".into());
+    top().join(dir)
 }
 
 /// omega-vmm's guest image, with build/chips.cpio over it: the chips'
@@ -121,7 +123,7 @@ fn link(arg: &str) -> Result<(String, String), &'static str> {
 fn serve_echo() -> Result<()> {
     let bound = || {
         format!(
-            "{}, on the bridge of ../omega-vmm/tools/tap-pair.sh",
+            "{}, on the bridge of omega-vmm's tools/tap-pair.sh",
             echo::ADDR
         )
     };

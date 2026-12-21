@@ -13,31 +13,31 @@ cc = "1.14.0"
 chip-build = { path = "sim/chip-build" }
 chip-server = { path = "servers/chip-server" }
 clap = { version = "4.6.10", features = ["derive"] }
-e2e-guest = { path = "../omega-vmm/e2e/guest" }
-e2e-protocol = { path = "../omega-vmm/e2e/protocol" }
-e2e-runner = { path = "../omega-vmm/e2e/runner" }
+e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 env_logger = "0.11.13"
 libc = "0.2.191"
 log = "0.4.35"
-nvme-spec = { path = "../omega-vmm/nvme/nvme-spec" }
+nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 ohm-package = { path = "package" }
-pci-host = { path = "../omega-vmm/pci/pci-host" }
-pci-spec = { path = "../omega-vmm/pci/pci-spec" }
+pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
-pcie-link = { path = "../omega-vmm/pci/pcie-link" }
+pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 pcie-sim = { path = "sim/pcie-sim" }
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tap = { path = "../omega-vmm/net/tap" }
+tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 thiserror = "2.0.21"
 toml = "1.2.3"
 verilate = { path = "sim/verilate" }
 vfio-bindings = "0.7.0"
 vfio_user = "0.1.8"
 virtio-bindings = "0.2.7"
-virtio-host = { path = "../omega-vmm/virtio/virtio-host" }
-virtio-spec = { path = "../omega-vmm/virtio/virtio-spec" }
+virtio-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
+virtio-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "28222190b1abd9de4b0732c6c15f6b890d89eb4c" }
 yaml-rust2 = "0.13.2"
 
 [workspace.lints.rust]
