@@ -21,7 +21,7 @@ mod rdl;
 mod rust;
 mod sv;
 
-pub use manifest::{Link, Manifest, Msix, Os, Pcie, Sriov};
+pub use manifest::{Check, Link, Manifest, Msix, Os, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 

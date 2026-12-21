@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::fmt;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -10,9 +11,9 @@ pub struct Manifest {
     /// The chip has an Ethernet port, `eth_*`.
     #[serde(default)]
     pub ethernet: bool,
-    /// The guest's check of the chip: a command line of `e2e-guest`, for a
-    /// chip of a standard class, or `ohm-guest`.
-    pub e2e: Option<String>,
+    /// The guest's check of the chip: `e2e-guest`, for a chip of a standard
+    /// class, or `ohm-guest`, and their arguments.
+    pub e2e: Option<Check>,
     /// Link 0's function.
     pub pcie: Pcie,
     /// The chip's other links, 1 and on in order of name, each a function
@@ -26,11 +27,34 @@ pub struct Manifest {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Link {
     /// The check of the guest on the link, which boots before link 0's.
-    pub e2e: Option<String>,
+    pub e2e: Option<Check>,
     /// The guest's OS.
     #[serde(default)]
     pub os: Os,
     pub pcie: Pcie,
+}
+
+/// A command the guest runs, and its arguments.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Check(pub Vec<String>);
+
+/// As the guest's shell reads it.
+impl fmt::Display for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, arg) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(" ")?;
+            }
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
+            if !arg.is_empty() && arg.chars().all(plain) {
+                f.write_str(arg)?;
+            } else {
+                write!(f, "'{}'", arg.replace('\'', r"'\''"))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The OS of a guest.
@@ -140,5 +164,21 @@ impl Pcie {
             return Err(format!("sriov.total-vfs = {total_vfs} is not 1 to 7"));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Check;
+
+    #[test]
+    fn checks_quote_what_the_shell_would_split() {
+        let check = |args: &[&str]| Check(args.iter().map(|&a| a.to_owned()).collect()).to_string();
+        assert_eq!(
+            check(&["e2e-guest", "nvme", "--vfs", "2"]),
+            "e2e-guest nvme --vfs 2"
+        );
+        assert_eq!(check(&["--model", "omega nvme0"]), "--model 'omega nvme0'");
+        assert_eq!(check(&["it's", ""]), r"'it'\''s' ''");
     }
 }

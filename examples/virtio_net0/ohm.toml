@@ -8,7 +8,7 @@ virtio_pci = "0.1"
 
 [chip]
 ethernet = true
-e2e = "e2e-guest virtio-net"
+e2e = ["e2e-guest", "virtio-net"]
 
 [chip.pcie]
 vendor-id = 0x1af4

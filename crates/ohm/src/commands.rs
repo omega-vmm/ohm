@@ -92,7 +92,13 @@ pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>)
     for module in guest.modules() {
         runner.arg("--module").arg(module);
     }
-    runner.args(["chip", "--iommu", project.iommu(), "--check", check]);
+    runner.args([
+        "chip",
+        "--iommu",
+        project.iommu(),
+        "--check",
+        &check.to_string(),
+    ]);
     for (name, link) in &manifest.link {
         let Some(check) = &link.e2e else {
             bail!("link {name} has no e2e, the check of the guest on it");
