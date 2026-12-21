@@ -14,6 +14,9 @@
 //! over vsock, to `chip-guest dev`, which loads it in place of the last.
 //! Before a swap, that agent also removes the old device while it can
 //! still answer, for drivers, as virtio's, that wait on a device gone.
+//!
+//! The terminal is the first guest's console, but for Ctrl-A and a key,
+//! which ask ohm to rebuild now, run the chip's tests or quit.
 
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -25,8 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::console::{self, Key};
 use crate::{Ctx, Kit, Server, make, status};
 use chip_build::Fetch;
 
@@ -73,10 +78,17 @@ pub(crate) fn run(
         guests.push(Process::spawn(&mut vm).context("omega-vmm")?);
         eprintln!("{link}'s guest: console in {}", console.display());
     }
-    let mut guest = Process::spawn(&mut vmm(kit, ctx, &first.sockets[0], &apis[0], &vsocks[0]))
-        .context("omega-vmm")?;
+    let mut vm = vmm(kit, ctx, &first.sockets[0], &apis[0], &vsocks[0]);
+    vm.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let raw = console::Raw::new().context("the terminal")?;
+    let mut guest = Process::spawn(&mut vm).context("omega-vmm")?;
+    let (key, keys) = mpsc::channel();
+    console::input(guest.0.stdin.take().context("the guest's stdin")?, key);
+    console::output(guest.0.stdout.take().context("the guest's stdout")?);
+    say(console::HELP);
     let served = Mutex::new(Some(first));
     let stop = AtomicBool::new(false);
+    let quit = AtomicBool::new(false);
     let watcher = Watcher {
         kit: kit.clone(),
         ctx,
@@ -88,9 +100,12 @@ pub(crate) fn run(
         args: server_args,
         served: &served,
         stop: &stop,
+        quit: &quit,
+        keys,
+        guest: guest.0.id(),
     };
     let vm = std::thread::scope(|scope| {
-        let watching = scope.spawn(|| watcher.run());
+        let watching = scope.spawn(move || watcher.run());
         let vm = guest.0.wait();
         stop.store(true, Ordering::Relaxed);
         if let Err(e) = watching.join().unwrap_or_else(|_| Ok(())) {
@@ -98,6 +113,7 @@ pub(crate) fn run(
         }
         vm
     });
+    drop(raw);
     drop(guests);
     drop(served);
     for socket in apis.iter().chain(&vsocks) {
@@ -106,7 +122,10 @@ pub(crate) fn run(
     if trace {
         eprintln!("waveform: {}", ctx.out.join("trace.vcd").display());
     }
-    ensure!(vm?.success(), "omega-vmm failed");
+    ensure!(
+        vm?.success() || quit.load(Ordering::Relaxed),
+        "omega-vmm failed"
+    );
     Ok(())
 }
 
@@ -246,6 +265,12 @@ struct Watcher<'a> {
     args: Vec<OsString>,
     served: &'a Mutex<Option<Served>>,
     stop: &'a AtomicBool,
+    /// The user quit: the guest was killed.
+    quit: &'a AtomicBool,
+    /// What the user asks of ohm on the console.
+    keys: Receiver<Key>,
+    /// The process of the guest on the console.
+    guest: u32,
 }
 
 impl Watcher<'_> {
@@ -254,25 +279,45 @@ impl Watcher<'_> {
         let mut loaded = (self.driver.as_ref()).and_then(|d| std::fs::read(d.module()).ok());
         let mut generation = 0;
         while !self.stop.load(Ordering::Relaxed) {
-            std::thread::sleep(POLL);
+            let key = self.keys.recv_timeout(POLL).ok();
+            match key {
+                Some(Key::Quit) => {
+                    say("quitting");
+                    self.quit.store(true, Ordering::Relaxed);
+                    // SAFETY: kill takes no pointers; the guest is a child
+                    // not yet waited for, so its pid is still its.
+                    unsafe { libc::kill(self.guest.cast_signed(), libc::SIGKILL) };
+                    break;
+                }
+                Some(Key::Test) => {
+                    self.test();
+                    continue;
+                }
+                Some(Key::Rebuild) | None => {}
+            }
+            let forced = key == Some(Key::Rebuild);
             let now = self.snapshot()?;
             let changed = changes(&seen, &now);
-            let Some(first) = changed.first() else {
-                continue;
-            };
-            // Let an editor finish writing.
-            std::thread::sleep(POLL);
+            match changed.first() {
+                None if !forced => continue,
+                None => say("↻ rebuilding"),
+                Some(first) => {
+                    // Let an editor finish writing.
+                    std::thread::sleep(POLL);
+                    let name = (first.strip_prefix(&self.ctx.chip.dir))
+                        .or_else(|_| first.strip_prefix(&self.kit.root))
+                        .unwrap_or(first);
+                    say(&format!("↻ {} changed: rebuilding", name.display()));
+                }
+            }
             seen = self.snapshot()?;
-            let name = (first.strip_prefix(&self.ctx.chip.dir))
-                .or_else(|_| first.strip_prefix(&self.kit.root))
-                .unwrap_or(first);
-            say(&format!("↻ {} changed: rebuilding", name.display()));
             let start = Instant::now();
             let mut done = Vec::new();
             let driver = self.driver.as_ref();
-            if changed
-                .iter()
-                .any(|p| driver.is_none_or(|d| !p.starts_with(&d.dir)))
+            if forced
+                || changed
+                    .iter()
+                    .any(|p| driver.is_none_or(|d| !p.starts_with(&d.dir)))
             {
                 match self.build() {
                     Err(e) => say(&format!("✖ {e:#}\nthe last build of the chip stays in")),
@@ -292,7 +337,7 @@ impl Watcher<'_> {
                         "✖ {e:#}\nthe last build of {} stays loaded",
                         driver.name
                     )),
-                    Ok(module) if loaded.as_ref() == Some(&module) => {}
+                    Ok(module) if !forced && loaded.as_ref() == Some(&module) => {}
                     Ok(_) if self.stop.load(Ordering::Relaxed) => break,
                     Ok(module) => match self.load(driver, &module) {
                         Ok(()) => {
@@ -309,6 +354,26 @@ impl Watcher<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Runs the chip's tests, and shows how they went: all they said, if
+    /// they failed.
+    fn test(&self) {
+        say("▶ testing");
+        let start = Instant::now();
+        let out = (self.ctx.cargo(&self.kit, &["test", "--quiet"]))
+            .stdin(Stdio::null())
+            .output();
+        let secs = start.elapsed().as_secs_f32();
+        match out {
+            Ok(out) if out.status.success() => say(&format!("✔ tests passed in {secs:.1} s")),
+            Ok(out) => say(&format!(
+                "{}{}✖ tests failed",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )),
+            Err(e) => say(&format!("✖ cargo test: {e}")),
+        }
     }
 
     /// Builds the server, its output shown only if it fails.
@@ -482,7 +547,7 @@ fn remote(kit: &Kit, api: &Path, args: &[&str]) -> Result<()> {
 
 /// Tells the user `message`, between the lines of a guest's console,
 /// whose terminal is raw.
-fn say(message: &str) {
+pub(crate) fn say(message: &str) {
     eprint!(
         "\r\n\x1b[1;35mohm\x1b[0m {}\r\n",
         message.replace('\n', "\r\n")

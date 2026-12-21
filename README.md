@@ -66,7 +66,9 @@ binds to the new, in a few seconds and with the guest still up. A chip
 whose `[chip]` names its Linux driver, `driver = "../../drivers/accel"`,
 a directory of a kernel module, has it watched too: each build of it is
 loaded in the guest in place of the last, in about a second. A build
-that fails leaves the last one in.
+that fails leaves the last one in. The terminal is the guest's console,
+but for Ctrl-A and a key, as in QEMU: `r` rebuilds and plugs in now, `t`
+runs the chip's tests, `q` quits.
 
 ```sh
 cargo install --path cli       # ohm; or `cargo ohm` in this checkout

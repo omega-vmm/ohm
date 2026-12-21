@@ -2,6 +2,7 @@
 //! chip is named, given by its directory, or the one the current directory
 //! is in.
 
+mod console;
 mod dev;
 mod glue;
 mod new;
