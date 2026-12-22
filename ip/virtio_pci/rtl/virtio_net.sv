@@ -1,47 +1,55 @@
 // virtio-net frames between NP queue pairs and an Ethernet port, receiveq
-// and transmitq of pair p being queues 2 * p and 2 * p + 1 (virtio 1.4,
-// 5.1.2): the queues of a function each, or a function's pairs. A transmit
-// chain's frame, after its virtio_net_hdr, goes out on eth_tx_* with its
-// pair on eth_tx_pair, as eth_tx_ready takes it; a frame from eth_rx_* goes
-// to the next receive chain of pair eth_rx_pair behind a virtio_net_hdr with
-// only num_buffers set. No transmit chain is taken while a frame goes out.
-// Each pair holds one received frame, and has eth_rx_room while it holds
-// none: one that comes while it does is dropped, as are frames shorter than
-// an Ethernet header, longer than 1514 bytes, or too long for their receive
-// chain. eth_rx_abort, the reset of what sends on eth_rx_*, drops the frame
-// coming in, whose end will not come; a frame that comes in during rst_n is
-// dropped to its end, which may come after. With TAG, a frame each way has a DW
-// ahead of it, a switch's tag, on eth_*_tag throughout, which these lengths
-// leave out.
+// and transmitq of pair p being queues 2 * p and 2 * p + 1 of the engine
+// (virtio_vq; virtio 1.4, 5.1.2): the queues of a function each, or a
+// function's pairs.
 //
-// The transmit buffer and each pair's receive buffer are a beat to a word,
-// a bank of spram for each DW lane. A frame starts DWs into its buffer,
-// after its header and tag, so each bank has its own address: that of the
-// word of the DW of the beat it holds, or of the next.
-module virtio_net #(
+// A transmit chain's frame, after its virtio_net_hdr, goes out on eth_tx_*
+// with its pair on eth_tx_pair, as eth_tx_ready takes it. Chains are taken
+// while the transmit buffer, of TX_BEATS beats and all the pairs', has room
+// for a frame of any length, which each then takes only its own length of; so
+// many are read at once, and go out whole, in the order they were taken.
+//
+// A frame from eth_rx_* goes to the next receive chain of pair eth_rx_pair
+// behind a virtio_net_hdr with only num_buffers set. Each pair has room for
+// RX_FRAMES received frames, and eth_rx_room while it has some: one that
+// comes while it has none is dropped, as are frames shorter than an Ethernet
+// header, longer than 1514 bytes, or too long for their receive chain.
+// eth_rx_abort, the reset of what sends on eth_rx_*, drops the frame coming
+// in, whose end will not come; a frame that comes in during rst_n is dropped
+// to its end, which may come after.
+//
+// With TAG, a frame each way has a DW ahead of it, a switch's tag, on
+// eth_*_tag throughout, which these lengths leave out.
+//
+// The buffers are a beat to a word. A frame starts DWs into its first word,
+// after its header and tag, so the DWs of a beat below that offset are in the
+// word after, and each buffer is two RAMs, either side of it.
+module virtio_net
+  import virtio_pkg::*;
+#(
     parameter int NP,
     parameter bit TAG,
-    parameter int DATA_W
+    parameter int DATA_W,
+    parameter int TX_BEATS,
+    parameter int RX_FRAMES
 ) (
     input  logic                         clk,
     input  logic                         rst_n,
     input  logic [NP-1:0]                dev_reset,
 
     output logic [2*NP-1:0]              want,
-    input  logic                         chain,
-    input  logic [15:0]                  chain_queue,
-    input  logic [31:0]                  chain_rlen,
-    input  logic [31:0]                  chain_wlen,
-    input  logic                         op_ready,
-    output logic                         op_valid,
-    output logic                         op_write,
-    output logic [31:0]                  op_off,
-    output logic [31:0]                  op_len,
-    output logic                         fin,
-    input  logic                         op_done,
-    input  logic                         op_err,
+    input  logic                         chain_valid,
+    input  chain_t                       chain,
+    output logic                         r_op_valid,
+    input  logic                         r_op_ready,
+    output op_t                          r_op,
     input  logic                         rs_valid,
     input  logic [DATA_W-1:0]            rs_data,
+    input  logic                         rs_end,
+    input  logic                         rs_err,
+    output logic                         w_op_valid,
+    input  logic                         w_op_ready,
+    output op_t                          w_op,
     output logic                         ws_valid,
     input  logic                         ws_ready,
     output logic [DATA_W-1:0]            ws_data,
@@ -73,164 +81,237 @@ module virtio_net #(
   localparam int ETH_HLEN = 14;
   localparam int MAX_LEN  = 1514;
   localparam int BEAT     = DATA_W / 8;
-  localparam int BW       = $clog2(BEAT) + 1;
-  localparam int DWS      = DATA_W / 32;
-  // The DW of its buffer a frame starts at: received, after its header and
-  // tag; sent, after its tag.
-  localparam int RX_OFF   = (HDR_LEN + TAG_LEN) / 4;
-  localparam int TX_OFF   = TAG_LEN / 4;
-  // A buffer's words, and the one after, which a frame's last beat
-  // addresses in the banks below its offset.
-  localparam int WORDS    = (4 * RX_OFF + MAX_LEN + BEAT - 1) / BEAT + 1;
-  localparam int RAM_W    = $clog2(WORDS);
+  localparam int LB       = $clog2(BEAT);
+  localparam int BW       = LB + 1;
   localparam int PW       = NP > 1 ? $clog2(NP) : 1;
+  // The bytes of its first word a frame starts after: received, its header
+  // and tag; sent, its tag.
+  localparam int RX_OFF   = HDR_LEN + TAG_LEN;
+  localparam int TX_OFF   = TAG_LEN;
+  // The words of the longest frame.
+  localparam int RX_WORDS = (RX_OFF + MAX_LEN + BEAT - 1) / BEAT;
+  localparam int TX_WORDS = (TX_OFF + MAX_LEN + BEAT - 1) / BEAT;
+  localparam int RKW      = $clog2(RX_WORDS + 1);
+  localparam int TAW      = $clog2(TX_BEATS);
+  localparam int TFRAMES  = TX_BEATS / 8;
+  localparam int FW       = RX_FRAMES > 1 ? $clog2(RX_FRAMES) : 1;
 
-  typedef enum logic [1:0] {N_IDLE, N_TX, N_RX, N_FIN} state_t;
-
-  state_t state_q;
-  logic   issued_q;
-
-  // The chain's pair and queue.
-  logic [PW-1:0] cp;
-  logic          tx_chain;
-
-  assign cp       = PW'(chain_queue >> 1);
-  assign tx_chain = chain_queue[0] == 1'(TXQ);
-
-  // The frame to send: its bytes, the beats sent, and the beat going out.
-  logic             tx_full_q, tx_v_q;
-  logic [PW-1:0]    tx_pair_q;
-  logic [10:0]      tx_len_q;
-  logic [31:0]      tx_tag_q;
-  logic [RAM_W-1:0] tx_ptr_q, tx_i_q, tx_sel_q, tx_beats;
-
-  // Each pair's received frame; the frame coming in, rx_n_q bytes so far,
-  // its beat rx_k_q next, is pair rx_pair_q's, or dropped.
-  logic [NP-1:0]    rx_full_q;
-  logic [10:0]      rx_len_q[NP];
-  logic [31:0]      rx_tag_q[NP];
-  logic             rx_mid_q, rx_drop_q, rx_long_q;
-  logic [PW-1:0]    rx_pair_q;
-  logic [11:0]      rx_n_q;
-  logic [RAM_W-1:0] rx_k_q;
-
-  for (genvar p = 0; p < NP; p++) begin : g_want
-    assign want[2*p+RXQ]  = rx_full_q[p];
-    assign want[2*p+TXQ]  = !tx_full_q;
-    assign eth_rx_room[p] = !rx_full_q[p] && !(rx_mid_q && rx_pair_q == PW'(p));
+  if (TX_BEATS < 2 * TX_WORDS || TX_BEATS != 1 << TAW) begin : g_check_tx
+    $error("TX_BEATS is a power of two of two frames' beats, not %0d", TX_BEATS);
+  end
+  if (RX_FRAMES != 1 << $clog2(RX_FRAMES)) begin : g_check_rx
+    $error("RX_FRAMES is a power of two, not %0d", RX_FRAMES);
   end
 
-  logic [10:0] rx_len;
-  logic [31:0] tx_len;
-  logic        tx_ok, rx_fits;
+  logic [PW-1:0] cp;
+  logic          is_tx, tx_chain, rx_chain;
 
-  assign rx_len  = rx_len_q[cp];
-  assign tx_len  = chain_rlen - 32'(HDR_LEN + TAG_LEN);
-  assign tx_ok   = chain_rlen >= 32'(HDR_LEN + TAG_LEN + ETH_HLEN) && tx_len <= 32'(MAX_LEN);
-  assign rx_fits = chain_wlen >= 32'(rx_len) + 32'(HDR_LEN + TAG_LEN);
+  assign cp       = chain.at.qid[1+:PW];
+  assign is_tx    = chain.at.qid[0] == 1'(TXQ);
+  assign tx_chain = chain_valid && is_tx;
+  assign rx_chain = chain_valid && !is_tx;
 
-  assign op_valid = !issued_q && state_q inside {N_TX, N_RX};
-  assign op_write = state_q == N_RX;
-  assign op_off   = state_q == N_RX ? '0 : 32'(HDR_LEN);
-  assign op_len   = 32'(TAG_LEN) + (state_q == N_RX ? 32'(rx_len) + 32'(HDR_LEN) : 32'(tx_len_q));
-  assign fin      = state_q == N_FIN;
+  // Transmit: each frame's place in the buffer, whose words after another's
+  // it takes with its chain, and lets go as it goes out; asked, then come.
+  typedef struct packed {
+    logic [TAW:0]  words;
+    logic [10:0]   len;
+    logic [PW-1:0] pair;
+    logic          ok;
+  } asked_t;
 
-  // The receive chain's stream, a beat ahead of the virtqueue, its header
-  // with num_buffers 1, and its tag.
-  logic [RAM_W-1:0]  src_q;
-  logic [RAM_W:0]    src_left_q;
-  logic              out_v_q, first_q, fetch;
-  logic [DATA_W-1:0] rxb_rdata[NP], rx_word;
+  typedef struct packed {
+    asked_t      is;
+    logic [31:0] tag;
+  } come_t;
 
-  assign fetch    = state_q == N_RX && issued_q && src_left_q != '0 && (!out_v_q || ws_ready);
-  assign rx_word  = rxb_rdata[cp];
-  assign ws_valid = out_v_q;
+  localparam int NW = $clog2(TFRAMES + 1);
 
-  always_comb begin
-    ws_data = rx_word;
-    if (first_q) begin
-      ws_data[HDR_LEN*8-1:0] = {32'h0001_0000, 64'd0};
-      if (TAG) ws_data[HDR_LEN*8+:32] = rx_tag_q[cp];
+  logic          tx_room, tx_ok;
+  logic [31:0]   tx_len;
+  asked_t        tx_new, asked;
+  come_t         come;
+  logic [NW-1:0] n_come;
+  logic [NW:0]   tx_n_q;
+  logic [TAW:0]  tx_free_q, tx_take, tx_give_q;
+  logic          tx_come, tx_pop;
+
+  assign tx_len  = chain.rlen - 32'(HDR_LEN + TAG_LEN);
+  assign tx_ok   = chain.rlen >= 32'(HDR_LEN + TAG_LEN + ETH_HLEN) && tx_len <= 32'(MAX_LEN);
+  assign tx_room = tx_free_q >= (TAW+1)'(TX_WORDS) && tx_n_q != (NW+1)'(TFRAMES) && !r_op_valid;
+  assign tx_new = '{
+      words: tx_ok ? (TAW+1)'((tx_len[10:0] + 11'(TAG_LEN + BEAT - 1)) >> LB) : '0,
+      len:   tx_len[10:0],
+      pair:  cp,
+      ok:    tx_ok
+  };
+  assign tx_take = tx_chain ? tx_new.words : '0;
+
+  fifo #(
+      .T    (asked_t),
+      .DEPTH(TFRAMES)
+  ) u_asked (
+      .clk, .rst_n,
+      .push (tx_chain),
+      .wdata(tx_new),
+      .pop  (rs_end),
+      .head (asked),
+      /* verilator lint_off PINCONNECTEMPTY */
+      .count()
+      /* verilator lint_on PINCONNECTEMPTY */
+  );
+
+  logic [TAW-1:0] in_base_q, in_n_q, out_base_q;
+  logic [31:0]    in_tag_q;
+
+  assign tx_come = rs_end;
+
+  fifo #(
+      .T    (come_t),
+      .DEPTH(TFRAMES)
+  ) u_come (
+      .clk, .rst_n,
+      .push (tx_come),
+      .wdata({asked.words, asked.len, asked.pair, asked.ok && !rs_err,
+              in_n_q == '0 ? rs_data[31:0] : in_tag_q}),
+      .pop  (tx_pop),
+      .head (come),
+      .count(n_come)
+  );
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      r_op_valid <= 1'b0;
+      in_base_q  <= '0;
+      in_n_q     <= '0;
+      tx_n_q     <= '0;
+      tx_free_q  <= (TAW+1)'(TX_BEATS);
+      tx_give_q  <= '0;
+    end else begin
+      if (r_op_ready) r_op_valid <= 1'b0;
+      if (tx_chain) begin
+        r_op_valid <= 1'b1;
+        r_op       <= '{
+            at:   chain.at,
+            off:  32'(HDR_LEN),
+            len:  tx_ok ? 32'(TAG_LEN) + tx_len : '0,
+            fin:  1'b1,
+            used: '0
+        };
+      end
+      if (rs_valid) begin
+        in_n_q <= in_n_q + 1'b1;
+        if (in_n_q == '0) in_tag_q <= rs_data[31:0];
+      end
+      if (rs_end) begin
+        in_n_q    <= '0;
+        in_base_q <= in_base_q + asked.words[TAW-1:0];
+      end
+      tx_n_q    <= tx_n_q + (NW+1)'(tx_chain) - (NW+1)'(tx_pop);
+      tx_give_q <= tx_pop ? come.is.words : '0;
+      tx_free_q <= tx_free_q - tx_take + tx_give_q;
     end
   end
 
   // A beat goes out once the one before it is taken: the buffer holds what
   // it read.
-  logic              tx_send, txb_we;
+  logic              tx_send, tx_last, tx_v_q;
+  logic [TAW:0]      out_n_q, tx_beats;
+  logic [TAW-1:0]    out_addr;
   logic [DATA_W-1:0] txb_rdata;
 
-  assign tx_beats     = RAM_W'((tx_len_q + 11'(BEAT - 1)) >> $clog2(BEAT));
-  assign tx_send      = tx_full_q && tx_i_q != tx_beats && (!tx_v_q || eth_tx_ready);
+  assign tx_beats = (TAW+1)'((come.is.len + 11'(BEAT - 1)) >> LB);
+  assign tx_send  = n_come != '0 && come.is.ok && (!tx_v_q || eth_tx_ready);
+  assign tx_last  = out_n_q == tx_beats - 1'b1;
+  assign tx_pop   = n_come != '0 && (!come.is.ok || (tx_send && tx_last));
+  assign out_addr = out_base_q + out_n_q[TAW-1:0];
+
   assign eth_tx_valid = tx_v_q;
-  assign eth_tx_last  = tx_sel_q == tx_beats - 1'b1;
-  assign eth_tx_bytes = eth_tx_last && tx_len_q[BW-2:0] != '0 ? BW'(tx_len_q[BW-2:0]) : BW'(BEAT);
-  assign eth_tx_pair  = 3'(tx_pair_q);
-  assign eth_tx_tag   = tx_tag_q;
-  assign txb_we       = state_q == N_TX && rs_valid;
 
-  for (genvar j = 0; j < DWS; j++) begin : g_txb
-    // Bank j holds DW I of each beat, in its word or, below the offset, the
-    // next.
-    localparam int I = (j - TX_OFF + DWS) % DWS;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      tx_v_q     <= 1'b0;
+      out_base_q <= '0;
+      out_n_q    <= '0;
+    end else begin
+      if (tx_send) begin
+        tx_v_q       <= 1'b1;
+        eth_tx_last  <= tx_last;
+        eth_tx_bytes <= tx_last && come.is.len[LB-1:0] != '0 ? BW'(come.is.len[LB-1:0]) : BW'(BEAT);
+        eth_tx_pair  <= 3'(come.is.pair);
+        eth_tx_tag   <= come.tag;
+        out_n_q      <= out_n_q + 1'b1;
+      end else if (eth_tx_ready) begin
+        tx_v_q <= 1'b0;
+      end
+      if (tx_pop) begin
+        out_n_q    <= '0;
+        out_base_q <= out_base_q + come.is.words[TAW-1:0];
+      end
+    end
+  end
 
-    logic [RAM_W-1:0] addr;
+  virtio_split_ram #(
+      .WORDS (TX_BEATS),
+      .DATA_W(DATA_W),
+      .OFF   (TX_OFF)
+  ) u_txb (
+      .clk,
+      .we     (rs_valid),
+      .waddr_l(in_base_q + in_n_q),
+      .waddr_h(in_base_q + in_n_q),
+      .wdata  (rs_data),
+      .re     (tx_send),
+      .raddr_l(out_addr + TAW'(TX_OFF != 0)),
+      .raddr_h(out_addr),
+      .rdata  (txb_rdata)
+  );
 
-    assign addr = tx_full_q ? tx_i_q + RAM_W'(j < TX_OFF) : tx_ptr_q;
-    assign eth_tx_data[32*I+:32] = txb_rdata[32*j+:32];
+  if (TX_OFF == 0) begin : g_tx_whole
+    assign eth_tx_data = txb_rdata;
+  end else begin : g_tx_turned
+    assign eth_tx_data = {txb_rdata[0+:8*TX_OFF], txb_rdata[DATA_W-1:8*TX_OFF]};
+  end
 
-    spram #(
-        .WORDS(WORDS),
-        .W    (32)
-    ) u_txb (
-        .clk,
-        .we   (txb_we),
-        .re   (tx_send),
-        .addr,
-        .wdata(rs_data[32*j+:32]),
-        .rdata(txb_rdata[32*j+:32])
-    );
+  // Receive: each pair's frames, in places in turn; rx_n_q[p] taken up, a
+  // frame for a chain at the first of them, rx_new_q[p] still without one.
+  // The frame coming in, in_len_q bytes so far, its beat rx_k_q next, is pair
+  // rx_pair_q's, or dropped.
+  logic [FW:0]    rx_n_q[NP], rx_new_q[NP];
+  logic [FW-1:0]  rx_put_q[NP], rx_get_q[NP];
+  logic [10:0]    rx_len_q[NP*RX_FRAMES];
+  logic [31:0]    rx_tag_q[NP*RX_FRAMES];
+  logic           rx_mid_q, rx_drop_q, rx_long_q, src_v_q;
+  logic [PW-1:0]  rx_pair_q;
+  logic [11:0]    rx_bytes_q;
+  logic [RKW-1:0] rx_k_q;
+
+  localparam int IW = NP * RX_FRAMES > 1 ? $clog2(NP * RX_FRAMES) : 1;
+
+  function automatic logic [IW-1:0] place(input logic [PW-1:0] p, input logic [FW-1:0] i);
+    return IW'(int'(p) * RX_FRAMES + int'(i));
+  endfunction
+
+  for (genvar p = 0; p < NP; p++) begin : g_want
+    assign want[2*p+RXQ]  = rx_new_q[p] != '0 && !w_op_valid && !src_v_q;
+    assign want[2*p+TXQ]  = tx_room;
+    assign eth_rx_room[p] = rx_n_q[p] + (FW+1)'(rx_mid_q && rx_pair_q == PW'(p)) <
+                            (FW+1)'(RX_FRAMES);
   end
 
   // A frame's pair is decided by its first beat.
-  logic          rx_beat, rx_keep, rx_in;
+  logic          rx_beat, rx_keep, rx_in, rx_done;
   logic [PW-1:0] rx_pair;
-  logic [11:0]   rx_n;
+  logic [11:0]   rx_bytes;
 
   assign eth_rx_ready = 1'b1;
   assign rx_beat      = eth_rx_valid && !eth_rx_abort;
   assign rx_pair      = rx_mid_q ? rx_pair_q : PW'(eth_rx_pair);
-  assign rx_keep      = rx_mid_q ? !rx_drop_q : !rx_full_q[rx_pair] && int'(eth_rx_pair) < NP;
-  assign rx_n         = rx_n_q + 12'(eth_rx_bytes);
-  assign rx_in        = rx_beat && rx_keep && !rx_long_q && rx_n <= 12'(MAX_LEN);
-  assign busy         = tx_full_q || rx_beat;
-
-  for (genvar p = 0; p < NP; p++) begin : g_rxb
-    logic ours;
-
-    assign ours = state_q == N_RX && cp == PW'(p);
-
-    for (genvar j = 0; j < DWS; j++) begin : g_lane
-      localparam int I = (j - RX_OFF + DWS) % DWS;
-
-      logic             we;
-      logic [RAM_W-1:0] addr;
-
-      assign we   = rx_in && rx_pair == PW'(p) && eth_rx_bytes > BW'(4 * I);
-      assign addr = ours ? src_q : rx_k_q + RAM_W'(j < RX_OFF);
-
-      spram #(
-          .WORDS(WORDS),
-          .W    (32)
-      ) u_rxb (
-          .clk,
-          .we,
-          .re   (fetch && ours),
-          .addr,
-          .wdata(eth_rx_data[32*I+:32]),
-          .rdata(rxb_rdata[p][32*j+:32])
-      );
-    end
-  end
+  assign rx_keep      = rx_mid_q ? !rx_drop_q
+                                 : int'(eth_rx_pair) < NP && rx_n_q[rx_pair] < (FW+1)'(RX_FRAMES);
+  assign rx_bytes     = rx_bytes_q + 12'(eth_rx_bytes);
+  assign rx_in        = rx_beat && rx_keep && !rx_long_q && rx_bytes <= 12'(MAX_LEN);
+  assign rx_done      = rx_in && eth_rx_last && rx_bytes >= 12'(ETH_HLEN);
 
   // Where in a frame the sender is, which this end's reset leaves.
   always_ff @(posedge clk) begin
@@ -240,111 +321,150 @@ module virtio_net #(
     else if (rx_beat) rx_drop_q <= !rx_keep;
   end
 
+  // The chain a frame goes to, and the stream of its header, tag and beats:
+  // src_q, the next's, is taken once this one's last beat is read. A frame
+  // dropped, its chain too short, has no stream, but its turn: a pair's
+  // places come free in the order they were taken.
+  typedef struct packed {
+    logic [IW-1:0]  place;
+    logic [PW-1:0]  pair;
+    logic [RKW-1:0] words;
+    logic           drop;
+  } src_t;
+
+  src_t              src_new, src_q, now_q;
+  logic              now_v_q, now_free, fits, fetch, now_done, first_q;
+  logic [IW-1:0]     get;
+  logic [31:0]       rx_len;
+  logic [RKW-1:0]    now_n_q;
+  logic [31:0]       tag_q;
+  logic [DATA_W-1:0] rxb_rdata;
+
+  assign get        = place(cp, rx_get_q[cp]);
+  assign rx_len     = 32'(rx_len_q[get]) + 32'(RX_OFF);
+  assign fits       = chain.wlen >= rx_len;
+  assign src_new    = '{place: get, pair: cp, words: RKW'((rx_len + 32'(BEAT - 1)) >> LB),
+                      drop: !fits};
+  assign fetch      = now_v_q && !now_q.drop && (!ws_valid || ws_ready);
+  assign now_done   = now_v_q && (now_q.drop || (fetch && now_n_q == now_q.words - 1'b1));
+  assign now_free   = !now_v_q || now_done;
+
+  always_comb begin
+    ws_data = rxb_rdata;
+    if (first_q) begin
+      ws_data[HDR_LEN*8-1:0] = {32'h0001_0000, 64'd0};
+      if (TAG) ws_data[HDR_LEN*8+:32] = tag_q;
+    end
+  end
+
+  localparam int RAW = IW + RKW;
+
+  logic [RAW-1:0] rx_waddr, rx_raddr;
+
+  assign rx_waddr = {place(rx_pair, rx_put_q[rx_pair]), rx_k_q};
+  assign rx_raddr = {now_q.place, now_n_q};
+
+  virtio_split_ram #(
+      .WORDS (1 << RAW),
+      .DATA_W(DATA_W),
+      .OFF   (RX_OFF)
+  ) u_rxb (
+      .clk,
+      .we     (rx_in),
+      .waddr_l(rx_waddr + 1'b1),
+      .waddr_h(rx_waddr),
+      .wdata  ({eth_rx_data[DATA_W-8*RX_OFF-1:0], eth_rx_data[DATA_W-1-:8*RX_OFF]}),
+      .re     (fetch),
+      .raddr_l(rx_raddr),
+      .raddr_h(rx_raddr),
+      .rdata  (rxb_rdata)
+  );
+
+  assign busy = tx_n_q != '0 || tx_give_q != '0 || eth_tx_valid || r_op_valid || w_op_valid || rx_beat ||
+                src_v_q || now_v_q || ws_valid;
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      state_q   <= N_IDLE;
-      issued_q  <= 1'b0;
-      out_v_q   <= 1'b0;
-      tx_full_q <= 1'b0;
-      tx_v_q    <= 1'b0;
-      rx_full_q <= '0;
-      rx_long_q <= 1'b0;
-      rx_n_q    <= '0;
-      rx_k_q    <= '0;
-    end else begin
-      if (op_valid && op_ready) begin
-        issued_q   <= 1'b1;
-        tx_ptr_q   <= '0;
-        src_q      <= '0;
-        src_left_q <= (RAM_W+1)'((op_len + 32'(BEAT - 1)) >> $clog2(BEAT));
+      w_op_valid <= 1'b0;
+      src_v_q    <= 1'b0;
+      now_v_q    <= 1'b0;
+      now_n_q    <= '0;
+      ws_valid   <= 1'b0;
+      rx_long_q  <= 1'b0;
+      rx_bytes_q <= '0;
+      rx_k_q     <= '0;
+      for (int p = 0; p < NP; p++) begin
+        rx_n_q[p]   <= '0;
+        rx_new_q[p] <= '0;
+        rx_put_q[p] <= '0;
+        rx_get_q[p] <= '0;
       end
-      if (op_done) issued_q <= 1'b0;
-      if (txb_we) begin
-        tx_ptr_q <= tx_ptr_q + 1'b1;
-        if (tx_ptr_q == '0) tx_tag_q <= rs_data[31:0];
+    end else begin
+      if (rx_beat) begin
+        rx_pair_q  <= rx_pair;
+        rx_bytes_q <= rx_bytes;
+        if (rx_in) rx_k_q <= rx_k_q + 1'b1;
+        if (rx_bytes > 12'(MAX_LEN)) rx_long_q <= 1'b1;
+      end
+      if (eth_rx_abort || (rx_beat && eth_rx_last)) begin
+        rx_long_q  <= 1'b0;
+        rx_bytes_q <= '0;
+        rx_k_q     <= '0;
+      end
+      if (rx_done) begin
+        rx_len_q[place(rx_pair, rx_put_q[rx_pair])] <= rx_bytes[10:0];
+        rx_tag_q[place(rx_pair, rx_put_q[rx_pair])] <= eth_rx_tag;
+      end
+
+      if (w_op_ready) w_op_valid <= 1'b0;
+      if (rx_chain) begin
+        w_op_valid <= 1'b1;
+        w_op       <= '{
+            at:   chain.at,
+            off:  '0,
+            len:  fits ? rx_len : '0,
+            fin:  1'b1,
+            used: fits ? rx_len : '0
+        };
+      end
+      if (rx_chain) begin
+        src_v_q <= 1'b1;
+        src_q   <= src_new;
+      end else if (now_free) begin
+        src_v_q <= 1'b0;
+      end
+
+      if (now_free) begin
+        now_v_q <= src_v_q;
+        now_q   <= src_q;
+        now_n_q <= '0;
+      end else if (fetch) begin
+        now_n_q <= now_n_q + 1'b1;
       end
       if (fetch) begin
-        first_q    <= src_q == '0;
-        src_q      <= src_q + 1'b1;
-        src_left_q <= src_left_q - 1'b1;
-        out_v_q    <= 1'b1;
+        ws_valid <= 1'b1;
+        first_q  <= now_n_q == '0;
+        tag_q    <= rx_tag_q[now_q.place];
       end else if (ws_ready) begin
-        out_v_q <= 1'b0;
+        ws_valid <= 1'b0;
       end
 
-      if (tx_send) begin
-        tx_v_q   <= 1'b1;
-        tx_sel_q <= tx_i_q;
-        tx_i_q   <= tx_i_q + 1'b1;
-      end else if (eth_tx_ready) begin
-        tx_v_q <= 1'b0;
-      end
-      if (eth_tx_valid && eth_tx_ready && eth_tx_last) tx_full_q <= 1'b0;
-
-      if (eth_rx_abort) begin
-        rx_long_q <= 1'b0;
-        rx_n_q    <= '0;
-        rx_k_q    <= '0;
-      end
-      if (rx_beat) begin
-        rx_pair_q <= rx_pair;
-        if (rx_in) rx_k_q <= rx_k_q + 1'b1;
-        if (rx_n > 12'(MAX_LEN)) rx_long_q <= 1'b1;
-        rx_n_q <= rx_n;
-        if (eth_rx_last) begin
-          if (rx_keep) begin
-            rx_full_q[rx_pair] <= !rx_long_q && rx_n >= 12'(ETH_HLEN) && rx_n <= 12'(MAX_LEN);
-            rx_len_q[rx_pair]  <= rx_n[10:0];
-            rx_tag_q[rx_pair]  <= eth_rx_tag;
-          end
-          rx_long_q <= 1'b0;
-          rx_n_q    <= '0;
-          rx_k_q    <= '0;
+      for (int p = 0; p < NP; p++) begin
+        logic in, got, gone;
+        in   = rx_done && rx_pair == PW'(p);
+        got  = rx_chain && cp == PW'(p);
+        gone = now_done && now_q.pair == PW'(p);
+        if (in) rx_put_q[p] <= rx_put_q[p] + FW'(RX_FRAMES > 1);
+        if (got) rx_get_q[p] <= rx_get_q[p] + FW'(RX_FRAMES > 1);
+        rx_new_q[p] <= rx_new_q[p] + (FW+1)'(in) - (FW+1)'(got);
+        rx_n_q[p]   <= rx_n_q[p] + (FW+1)'(in) - (FW+1)'(gone);
+        // Nothing of the pair is under way: what it holds goes.
+        if (dev_reset[p]) begin
+          rx_new_q[p] <= (FW+1)'(in);
+          rx_n_q[p]   <= (FW+1)'(in);
+          rx_get_q[p] <= rx_put_q[p];
         end
       end
-
-      case (state_q)
-        N_IDLE: begin
-          out_v_q <= 1'b0;
-          if (chain) begin
-            if (tx_chain) begin
-              tx_pair_q <= cp;
-              tx_len_q  <= tx_len[10:0];
-              state_q   <= tx_ok ? N_TX : N_FIN;
-            end else if (!rx_fits) begin
-              rx_full_q[cp] <= 1'b0;
-              state_q       <= N_FIN;
-            end else begin
-              state_q <= N_RX;
-            end
-          end
-        end
-
-        N_TX: begin
-          if (op_done) begin
-            if (!op_err) begin
-              tx_full_q <= 1'b1;
-              tx_i_q    <= '0;
-            end
-            state_q <= N_FIN;
-          end
-        end
-
-        N_RX: begin
-          if (op_done) begin
-            rx_full_q[cp] <= 1'b0;
-            state_q       <= N_FIN;
-          end
-        end
-
-        N_FIN: if (op_ready) state_q <= N_IDLE;
-      endcase
-
-      if (!chain && state_q != N_IDLE) begin
-        state_q  <= N_IDLE;
-        issued_q <= 1'b0;
-      end
-      for (int p = 0; p < NP; p++) if (dev_reset[p]) rx_full_q[p] <= 1'b0;
     end
   end
 

@@ -8,7 +8,8 @@
 // capabilities (CAPS) and each function's virtio_pci_cfg_cap are on
 // cfg_ext_* (see virtio_caps). A function is reset while fn_active is low;
 // the PF of VFs offers VIRTIO_F_SR_IOV beyond FEATURES. The chip's datapath
-// takes chains as in virtio_vq and holds busy with fn_busy.
+// takes chains and makes its operations as in virtio_vq, of CHAINS chains a
+// queue and READS bursts, and holds busy with fn_busy.
 module virtio_pci
   import virtio_pkg::*;
 #(
@@ -22,6 +23,8 @@ module virtio_pci
     parameter int          VECTORS,
     parameter int          NQ,
     parameter int          QSIZE,
+    parameter int          CHAINS,
+    parameter int          READS,
     parameter logic [63:0] FEATURES,
     parameter int          DATA_W
 ) (
@@ -70,24 +73,27 @@ module virtio_pci
     output logic [NF-1:0]         dev_reset,
 
     input  logic                  fn_busy,
+    output logic [NF-1:0]         up,
     input  logic [NF*NQ-1:0]      want,
-    output logic                  chain,
-    output logic [15:0]           chain_queue,
-    output logic [31:0]           chain_rlen,
-    output logic [31:0]           chain_wlen,
-    output logic                  op_ready,
-    input  logic                  op_valid,
-    input  logic                  op_write,
-    input  logic [31:0]           op_off,
-    input  logic [31:0]           op_len,
-    input  logic                  fin,
-    output logic                  op_done,
-    output logic                  op_err,
+    output logic                  chain_valid,
+    output chain_t                chain,
+    input  logic                  r_op_valid,
+    output logic                  r_op_ready,
+    input  op_t                   r_op,
     output logic                  rs_valid,
     output logic [DATA_W-1:0]     rs_data,
+    output logic                  rs_end,
+    output logic                  rs_err,
+    output logic [15:0]           rs_queue,
+    input  logic                  w_op_valid,
+    output logic                  w_op_ready,
+    input  op_t                   w_op,
     input  logic                  ws_valid,
     output logic                  ws_ready,
-    input  logic [DATA_W-1:0]     ws_data
+    input  logic [DATA_W-1:0]     ws_data,
+    output logic                  ws_end,
+    output logic                  ws_err,
+    output logic [15:0]           ws_queue
 );
 
   typedef logic [BAR0_W+2:0] addr_t;
@@ -179,7 +185,8 @@ module virtio_pci
 
   localparam int N = NF * NQ;
 
-  logic                vq_idle, vq_busy;
+  logic                vq_busy;
+  logic [NF-1:0]       vq_idle;
   logic [NF-1:0]       live, needs_reset, resetting;
   logic [NF-1:0][15:0] config_vector;
   logic [N-1:0]        q_enable;
@@ -189,7 +196,6 @@ module virtio_pci
   logic [63:2]         q_device[N];
 
   assign m_axi_awid = '0;
-  assign m_axi_arid = '0;
   assign busy       = vq_busy || resetting != '0 || fn_busy || caps_busy;
   assign isr_config = needs_reset;
 
@@ -215,7 +221,7 @@ module virtio_pci
         .rd_ack       (common_rd_ack[f]),
         .rd_data      (common_rd_data[f]),
         .wr_ack       (common_wr_ack[f]),
-        .vq_idle      (vq_idle),
+        .vq_idle      (vq_idle[f]),
         .needs_reset  (needs_reset[f]),
         .resetting    (resetting[f]),
         .dev_reset    (dev_reset[f]),
@@ -242,52 +248,16 @@ module virtio_pci
       .NF    (NF),
       .NQ    (NQ),
       .QSIZE (QSIZE),
+      .CHAINS(CHAINS),
+      .READS (READS),
       .DATA_W(DATA_W)
   ) u_vq (
-      .clk          (clk),
-      .rst_n        (rst_n),
-      .live         (live),
-      .q_enable     (q_enable),
-      .q_size       (q_size),
-      .q_vector     (q_vector),
-      .q_desc       (q_desc),
-      .q_driver     (q_driver),
-      .q_device     (q_device),
-      .config_vector(config_vector),
-      .notify       (notify),
-      .notify_queue (notify_queue),
-      .needs_reset  (needs_reset),
-      .isr_queue    (isr_queue),
-      .m_axi_awuser, .m_axi_aruser,
-      .m_axi_awvalid, .m_axi_awready, .m_axi_awaddr, .m_axi_awlen, .m_axi_awsize,
-      .m_axi_awburst, .m_axi_wvalid, .m_axi_wready, .m_axi_wdata, .m_axi_wstrb,
-      .m_axi_wlast, .m_axi_bvalid, .m_axi_bready, .m_axi_arvalid, .m_axi_arready,
-      .m_axi_araddr, .m_axi_arlen, .m_axi_arsize, .m_axi_arburst, .m_axi_rvalid,
-      .m_axi_rready, .m_axi_rdata, .m_axi_rresp, .m_axi_rlast,
-      .irq_valid, .irq_fn, .irq_vector,
-      .want         (want),
-      .chain        (chain),
-      .chain_queue  (chain_queue),
-      .chain_rlen   (chain_rlen),
-      .chain_wlen   (chain_wlen),
-      .op_ready     (op_ready),
-      .op_valid     (op_valid),
-      .op_write     (op_write),
-      .op_off       (op_off),
-      .op_len       (op_len),
-      .fin          (fin),
-      .op_done      (op_done),
-      .op_err       (op_err),
-      .rs_valid     (rs_valid),
-      .rs_data      (rs_data),
-      .ws_valid     (ws_valid),
-      .ws_ready     (ws_ready),
-      .ws_data      (ws_data),
-      .idle         (vq_idle),
-      .busy         (vq_busy)
+      .*,
+      .idle(vq_idle),
+      .busy(vq_busy)
   );
 
   logic unused;
-  assign unused = ^{m_axi_bid, m_axi_bresp, m_axi_rid};
+  assign unused = ^{m_axi_bid, m_axi_bresp};
 
 endmodule

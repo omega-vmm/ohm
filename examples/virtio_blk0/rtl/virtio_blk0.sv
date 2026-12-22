@@ -36,6 +36,14 @@ module virtio_blk0
   logic [31:0]       chain_rlen, chain_wlen, op_off, op_len;
   logic [DATA_W-1:0] rs_data, ws_data;
 
+  // The engine's side of virtio_serial, which gives a request at a time.
+  logic               up, vq_want, vq_chain_valid, r_op_valid, r_op_ready, w_op_valid, w_op_ready;
+  logic               vq_rs_valid, rs_end, rs_err, vq_ws_valid, vq_ws_ready, ws_end, ws_err;
+  logic [15:0]        rs_queue, ws_queue;
+  virtio_pkg::chain_t vq_chain;
+  virtio_pkg::op_t    r_op, w_op;
+  logic [DATA_W-1:0]  vq_ws_data;
+
   virtio_pci #(
       .NF       (NF),
       .BAR0_W   (BAR0_W),
@@ -47,12 +55,29 @@ module virtio_blk0
       .VECTORS  (virtio_blk0_pcie_pkg::MSIX_VECTORS),
       .NQ       (1),
       .QSIZE    (QSIZE),
+      .CHAINS   (4),
+      .READS    (4),
       .FEATURES (FEATURES),
       .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
       .fn_active  (fn_active[0]),
-      .fn_busy    (1'b0),
+      .fn_busy    (chain),
+      .want       (vq_want),
+      .chain_valid(vq_chain_valid),
+      .chain      (vq_chain),
+      .rs_valid   (vq_rs_valid),
+      .ws_valid   (vq_ws_valid),
+      .ws_ready   (vq_ws_ready),
+      .ws_data    (vq_ws_data)
+  );
+
+  virtio_serial #(
+      .NF    (NF),
+      .NQ    (1),
+      .DATA_W(DATA_W)
+  ) u_serial (
+      .*,
       .want       (1'b1),
       /* verilator lint_off PINCONNECTEMPTY */
       .chain_queue()

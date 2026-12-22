@@ -2,7 +2,7 @@
 //
 // FEATURES_OK sticks only if the driver took nothing more than FEATURES and
 // took F_REQUIRED. An MSI-X vector the device does not have reads
-// back as NO_VECTOR. Writing 0 to device_status resets the device once the
+// back as NO_VECTOR. Writing 0 to device_status resets the device once its
 // virtqueues are idle; until then device_status reads as before.
 module virtio_common
   import virtio_pkg::*;

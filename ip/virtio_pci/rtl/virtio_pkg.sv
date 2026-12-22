@@ -20,4 +20,57 @@ package virtio_pkg;
   localparam int DESC_F_WRITE    = 1;
   localparam int DESC_F_INDIRECT = 2;
 
+  // A chain in flight, for the operations on it: its queue, its place among
+  // the queue's chains, its first descriptor, and its first writable one,
+  // if it has one.
+  typedef struct packed {
+    logic [15:0] qid;
+    logic [15:0] slot;
+    logic [15:0] head;
+    logic [15:0] wfirst;
+    logic        has_w;
+  } ref_t;
+
+  // A chain, with the total lengths of its readable and writable parts.
+  typedef struct packed {
+    ref_t        at;
+    logic [31:0] rlen;
+    logic [31:0] wlen;
+  } chain_t;
+
+  // An operation: len bytes from off within a chain's readable part or its
+  // writable one. With fin it is the chain's last, which is then used, with
+  // length used, or 0 if the operation fails.
+  typedef struct packed {
+    ref_t        at;
+    logic [31:0] off;
+    logic [31:0] len;
+    logic        fin;
+    logic [31:0] used;
+  } op_t;
+
+  // A descriptor as the engine keeps it.
+  typedef struct packed {
+    logic        write;
+    logic        more;
+    logic [15:0] next;
+    logic [31:0] len;
+    logic [63:0] addr;
+  } desc_t;
+
+  // A burst of an operation: len bytes from addr. The operation's last has
+  // last. One with nil is no burst, but the end of an operation that has no
+  // more, rest bytes short if err.
+  typedef struct packed {
+    logic [63:0] addr;
+    logic [12:0] len;
+    logic        last;
+    logic        nil;
+    logic        err;
+    logic [31:0] rest;
+    ref_t        at;
+    logic        fin;
+    logic [31:0] used;
+  } burst_t;
+
 endpackage
