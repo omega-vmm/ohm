@@ -12,7 +12,6 @@ e2e-guest.workspace = true
 e2e-protocol.workspace = true
 libc.workspace = true
 pci-host.workspace = true
-virtio-bindings.workspace = true
 
 [lints]
 workspace = true

@@ -190,8 +190,8 @@ each is told `done`, and must pass too:
 
 ```toml
 [check.e2e]
-run = "ohm-guest dpu host"
-links = { ecpf = "ohm-guest dpu ecpf" }
+run = "mychip-e2e host"
+links = { mgmt = "mychip-e2e mgmt" }
 ```
 
 `ohm up` runs each check again when something it comes after goes live,
@@ -273,9 +273,11 @@ core. `ohm.lock` pins each git dependency until `ohm update`.
 | [`virtio_net0`](examples/virtio_net0) | virtio-net on a host tap |
 | [`virtio_blk0`](examples/virtio_blk0) | virtio-blk on on-chip RAM |
 | [`accel0`](examples/accel0) | SR-IOV accelerator with an out-of-tree driver |
-| [`dpu0`](examples/dpu0) | A DPU whose driver offloads Open vSwitch's flows through tc flower |
 
 `ohm new mydev --template nvme0` starts from any of them.
+
+[dpu0](https://github.com/omega-vmm/dpu0), a DPU whose driver offloads Open
+vSwitch's flows, is a chip in a repository of its own.
 
 ## License
 

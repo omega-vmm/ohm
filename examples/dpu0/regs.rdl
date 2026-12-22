@@ -1,8 +1,0 @@
-`include "virtio_pci.rdl"
-// The registers of each of the host's virtio-net functions.
-addrmap dpu0_regs {
-    external virtio_common_cfg COMMON @ 0x00;
-    virtio_notify NOTIFY @ 0x40;
-    virtio_isr ISR @ 0x44;
-    virtio_net_config DEVICE @ 0x48;
-};
