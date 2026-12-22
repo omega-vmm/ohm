@@ -17,12 +17,16 @@
 //!   bytes, big-endian, and its bytes, then a frame of none and its exit
 //!   status in 4 bytes, 128 and the signal's number if a signal killed it.
 //!
+//! - `forward ADDR:PORT`: connects to ADDR's TCP port PORT, then joins the
+//!   rest of the connection to it, each way.
+//!
 //! All but `exec` get a line back: `ok`, or why they could not.
 
 use anyhow::{Context, Result, anyhow, ensure};
 use e2e_guest::vsock;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -70,6 +74,14 @@ fn serve(stream: &File) {
             .context("MODE")
             .and_then(|mode| Ok((mode, len.parse().context("LEN")?)))
             .and_then(|(mode, len)| put(&mut reader, path, mode, len)),
+        ["forward", addr] => match TcpStream::connect(addr) {
+            Ok(tcp) => {
+                drop(writeln!(&*stream, "ok"));
+                crate::registry::join(&tcp, stream);
+                return;
+            }
+            Err(e) => Err(anyhow!("{addr}: {e}")),
+        },
         ["unplug"] => unplug(None),
         ["unplug", ids] => match ids.split_once(':') {
             Some((vendor, device)) => unplug(Some((vendor, device))),

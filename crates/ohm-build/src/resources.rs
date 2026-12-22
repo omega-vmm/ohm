@@ -11,6 +11,13 @@
 //! inputs = ["pytorch/", "driver/tensor0.h", "guest/", "mnist/"]
 //! # Changes to only these are copied into the running containers.
 //! live = { sync = { "guest/" = "/opt/tensor0/" }, run = "kill -HUP 1" }
+//!
+//! [check.serve]                   # in the lab, once the chart is live
+//! after = ["chart"]
+//! run = "helm test tensor0 --logs"
+//!
+//! [lab]
+//! forward = ["8080=svc/tensor0-mnist:80"]
 //! ```
 
 use serde::Deserialize;
@@ -119,6 +126,40 @@ impl Chart {
     }
 }
 
+/// `[check.NAME]`: a check, a command that passes if it exits 0.
+///
+/// It runs in the lab once each resource it comes after is live, or on the
+/// host, against the lab's forwards. It prints a line `ok ...` for each
+/// thing that passed and `FAIL ...` for each that did not.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    /// The resources it comes after, as `image.tensor0` or `chart`: under
+    /// `ohm up`, it runs again when one of them, or a resource that goes
+    /// live before one of them, goes live again. Every resource unless set.
+    pub after: Option<Vec<String>>,
+    /// A shell command: in the lab, as root, with `guest/` and `kubectl` on
+    /// its `PATH`; or on the host, in the chip's directory.
+    pub run: String,
+    /// It runs on the host, after every check in the lab.
+    #[serde(default)]
+    pub host: bool,
+    /// How long it has, in seconds: 300 unless set.
+    pub timeout: Option<u64>,
+}
+
+/// `[lab]`: the chip's lab.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lab {
+    /// Ports of the host's, on 127.0.0.1, each joined to something in the
+    /// lab while it runs: `8080=svc/NAME:80`, a Service's port, in the
+    /// default namespace or as `svc/NAME.NAMESPACE:80`; `8080=pod/NAME:80`;
+    /// or `8080=80`, the lab's own.
+    #[serde(default)]
+    pub forward: Vec<String>,
+}
+
 /// A chip's resources but its hardware's, which every chip has.
 #[derive(Clone, Debug, Default)]
 pub struct Resources {
@@ -127,6 +168,8 @@ pub struct Resources {
     pub driver: Option<Driver>,
     pub images: BTreeMap<String, Image>,
     pub chart: Option<Chart>,
+    pub checks: BTreeMap<String, Check>,
+    pub lab: Lab,
 }
 
 impl Resources {
@@ -161,11 +204,15 @@ impl Resources {
                 trigger: Trigger::Auto,
             })
         });
+        let checks = table(tables, "check")?.unwrap_or_default();
+        let lab = table(tables, "lab")?.unwrap_or_default();
         Ok(Self {
             hw,
             driver,
             images,
             chart,
+            checks,
+            lab,
         })
     }
 }

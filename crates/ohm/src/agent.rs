@@ -31,15 +31,20 @@ impl Agent {
         let mut stream = UnixStream::connect(&self.vsock)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
         writeln!(stream, "CONNECT {PORT}")?;
-        let mut line = Vec::new();
-        let mut byte = [0];
-        while byte[0] != b'\n' {
-            ensure!(stream.read(&mut byte)? == 1, "the agent is not listening");
-            line.push(byte[0]);
-        }
-        ensure!(line.starts_with(b"OK "), "the agent is not listening");
+        let line = read_line(&mut stream)?;
+        ensure!(line.starts_with("OK "), "the agent is not listening");
         stream.set_read_timeout(None)?;
         Ok(stream)
+    }
+
+    /// A connection to TCP address `addr`, as the guest reaches it.
+    pub(crate) fn forward(&self, addr: &str) -> Result<UnixStream> {
+        let mut stream = self.connect()?;
+        writeln!(stream, "forward {addr}")?;
+        match read_line(&mut stream)?.trim_end() {
+            "ok" => Ok(stream),
+            why => bail!("{why}"),
+        }
     }
 
     /// Whether the agent answers.
@@ -136,4 +141,16 @@ impl Agent {
         );
         Ok(output)
     }
+}
+
+/// The next line of `stream`, read a byte at a time, so that nothing after
+/// it is read.
+fn read_line(stream: &mut UnixStream) -> Result<String> {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while byte[0] != b'\n' {
+        ensure!(stream.read(&mut byte)? == 1, "the agent is not listening");
+        line.push(byte[0]);
+    }
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }

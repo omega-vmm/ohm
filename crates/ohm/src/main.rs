@@ -5,11 +5,13 @@
 
 mod agent;
 mod base;
+mod check;
 mod commands;
 mod console;
 mod deps;
 mod dev;
 mod driver;
+mod forward;
 mod glue;
 mod image;
 mod kit;
@@ -53,11 +55,22 @@ enum Cmd {
     New(new::New),
     /// Lint the chip's RTL and Rust, without building it
     Check,
-    /// Run the chip's tests on a simulated root complex
+    /// Run the chip's tests on a simulated root complex, then its checks
+    /// in its lab, which runs on
     Test {
+        /// Only the tests on a simulated root complex
+        #[arg(long)]
+        sim: bool,
         /// Arguments for the test harness, such as a test's name
         #[arg(last = true)]
         args: Vec<String>,
+    },
+    /// Run the chip's tests and checks in a lab of their own, booted for
+    /// them and powered off after; exits 1 if one fails
+    Ci {
+        /// The tap the chip's Ethernet port, if it has one, connects to
+        #[arg(long, default_value = TAP)]
+        tap: String,
     },
     /// Build the chip's server, and its driver if it has one
     Build,
@@ -107,15 +120,22 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Show why a resource failed, a pod's logs, or with none named the
-    /// lab's console
+    /// Show why a resource failed, a check's output, a pod's logs, or with
+    /// none named the lab's console
     Logs {
-        /// The resource, as image.tensor0, or the pod, as kubectl logs
-        /// names it: deploy/tensor0-mnist
+        /// The resource or check, as image.tensor0 or check.serve, or the
+        /// pod, as kubectl logs names it: deploy/tensor0-mnist
         pod: Option<String>,
         /// Keep showing them as they are written
         #[arg(short, long)]
         follow: bool,
+    },
+    /// Join ports of the host's to the running lab's, until interrupted
+    Forward {
+        /// Each as PORT=svc/NAME:PORT, PORT=pod/NAME:PORT or PORT=PORT, the
+        /// lab's own
+        #[arg(required = true)]
+        forwards: Vec<String>,
     },
     /// Manage the lab
     #[command(subcommand)]
@@ -152,6 +172,9 @@ enum LabCmd {
     /// The lab's supervisor, which `ohm up` starts
     #[command(hide = true)]
     Serve {
+        /// The lab's directory
+        #[arg(long)]
+        lab: PathBuf,
         /// The registry's address on the host
         #[arg(long)]
         registry: String,
@@ -186,23 +209,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Cmd::Up { tap, args } => {
             let project = project()?;
-            let mut server: Vec<OsString> = project.tap(&tap).into_iter().map(Into::into).collect();
-            server.extend(args.into_iter().map(Into::into));
-            done(up::run(&kit, &project, &server))
+            done(up::run(&kit, &project, &server_args(&project, &tap, args)))
         }
+        Cmd::Test { sim, args } => {
+            let project = project()?;
+            if sim || project.chip.resources.checks.is_empty() {
+                return done(commands::test(&kit, &project, &args));
+            }
+            let lab = lab::Lab::of(&project.chip);
+            let server = server_args(&project, TAP, Vec::new());
+            Ok(passed(up::once(&kit, &project, lab, &server, &args)?))
+        }
+        Cmd::Ci { tap } => {
+            let project = project()?;
+            let server = server_args(&project, &tap, Vec::new());
+            Ok(passed(up::ci(&kit, &project, &server)?))
+        }
+        Cmd::Forward { forwards } => done(forward::run(&chip()?, &forwards)),
         Cmd::Down => done(lab::down(&chip()?)),
         Cmd::Exec { command } => lab::exec(&chip()?, &command.join(" ")),
         Cmd::Kubectl { args } => lab::kubectl(&chip()?, &args),
         Cmd::Logs { pod, follow } => lab::logs(&chip()?, pod.as_deref(), follow),
         Cmd::Lab(LabCmd::Reset) => done(lab::reset(&chip()?)),
         Cmd::Lab(LabCmd::Serve {
+            lab: dir,
             registry,
             server,
             args,
-        }) => done(lab::serve(&kit, &project()?, &server, &registry, &args)),
+        }) => done(lab::serve(
+            &kit,
+            &project()?,
+            &lab::Lab::at(dir),
+            &server,
+            &registry,
+            &args,
+        )),
         Cmd::New(new) => done(new::run(&kit, &dir, &new)),
         Cmd::Check => done(commands::check(&kit, &project()?)),
-        Cmd::Test { args } => done(commands::test(&kit, &project()?, &args)),
         Cmd::Build => done(commands::build(&kit, &project()?)),
         Cmd::Dev { tap, trace, args } => done(dev::run(&kit, &project()?, &tap, trace, &args)),
         Cmd::E2e { tap, bin } => done(commands::e2e(&kit, &project()?, &tap, bin)),
@@ -214,6 +257,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Tree => done(deps::tree(&kit, &dir)),
         Cmd::Update { name } => done(deps::update(&kit, &dir, name.as_deref())),
         Cmd::Toolchain(command) => done(commands::toolchain(&kit, command)),
+    }
+}
+
+/// The server's arguments: its tap, if the chip has an Ethernet port, and
+/// `args`.
+fn server_args(project: &Project, tap: &str, args: Vec<String>) -> Vec<OsString> {
+    let tap = project.tap(tap).into_iter().map(OsString::from);
+    tap.chain(args.into_iter().map(Into::into)).collect()
+}
+
+const fn passed(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

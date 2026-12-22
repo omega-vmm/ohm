@@ -25,7 +25,10 @@ mod sv;
 pub use manifest::{Check, Link, Manifest, Msix, Os, Param, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
-pub use resources::{Chart, Driver as DriverTable, Hw, Image, Live, Resources, Trigger};
+pub use resources::{
+    Chart, Check as CheckTable, Driver as DriverTable, Hw, Image, Lab as LabTable, Live, Resources,
+    Trigger,
+};
 
 use ohm_cache::{CommandError, run};
 use std::ffi::OsStr;

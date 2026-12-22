@@ -203,8 +203,8 @@ pub(crate) fn renew(agent: &Agent, repository: &str, pushed: &str) -> Result<usi
 }
 
 /// Copies `files`, each a path in a container and the file on the host,
-/// into each running container of `repository`, then runs `run` in each,
-/// if given. Returns how many containers.
+/// into each running container of `repository` in a pod a controller runs,
+/// then runs `run` in each, if given. Returns how many containers.
 pub(crate) fn sync(
     agent: &Agent,
     repository: &str,
@@ -219,7 +219,9 @@ pub(crate) fn sync(
     }
     let archive = archive.into_inner()?;
     let mut containers = 0;
-    for pod in pods(agent)?.iter().filter(|p| !p.ended) {
+    // A pod no controller runs, as a chart's test, runs to its end on what
+    // it started with.
+    for pod in pods(agent)?.iter().filter(|p| p.controlled && !p.ended) {
         for container in pod.running(repository) {
             let exec = format!(
                 "kubectl exec --namespace {} {} --container {container}",

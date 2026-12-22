@@ -22,6 +22,16 @@ pub(crate) fn error(message: &str) {
     }
 }
 
+/// Prints a row of a summary: `mark`, in ANSI color `color`, then `name`
+/// and `note` in columns.
+pub(crate) fn row(mark: &str, color: u8, name: &str, note: &str) {
+    if self::color() {
+        eprintln!("  \x1b[{color}m{mark:<7}\x1b[0m {name:<16} {note}");
+    } else {
+        eprintln!("  {mark:<7} {name:<16} {note}");
+    }
+}
+
 /// How long since `start`, for a person: `340ms`, `1.2s`, `2m05s`.
 pub(crate) fn since(start: Instant) -> String {
     duration(start.elapsed())

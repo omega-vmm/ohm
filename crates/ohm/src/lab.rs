@@ -39,15 +39,20 @@ const POWEROFF: Duration = Duration::from_mins(1);
 const LISTEN: Duration = Duration::from_secs(10);
 
 /// The chip's lab, in `target/lab/`.
+#[derive(Clone)]
 pub(crate) struct Lab {
     pub(crate) dir: PathBuf,
 }
 
 impl Lab {
+    /// The chip's lab, for `ohm up`.
     pub(crate) fn of(chip: &Chip) -> Self {
-        Self {
-            dir: chip.out().join("lab"),
-        }
+        Self::at(chip.out().join("lab"))
+    }
+
+    /// The lab in `dir`.
+    pub(crate) const fn at(dir: PathBuf) -> Self {
+        Self { dir }
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -56,6 +61,32 @@ impl Lab {
 
     pub(crate) fn agent(&self) -> Agent {
         Agent::new(&self.path("vsock"))
+    }
+
+    /// Powers the lab off, if it is running, and kills it if it does not
+    /// stop.
+    pub(crate) fn down(&self) -> Result<()> {
+        let Some(pid) = self.supervisor() else {
+            return Ok(());
+        };
+        // The agent goes with the guest, before it can answer.
+        drop(
+            self.agent()
+                .exec("systemctl poweroff", None, &mut io::sink()),
+        );
+        let deadline = Instant::now() + POWEROFF;
+        while self.supervisor().is_some() {
+            if Instant::now() > deadline {
+                // SAFETY: kill takes no pointers; the supervisor leads its
+                // session's process group, which holds omega-vmm and the
+                // server.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                drop(fs::remove_file(self.path("pid")));
+                bail!("the lab did not power off: it was killed");
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
     }
 
     /// The supervisor's process, if it is running.
@@ -75,7 +106,7 @@ impl Lab {
     }
 
     /// The running lab's agent.
-    fn running(&self) -> Result<Agent> {
+    pub(crate) fn running(&self) -> Result<Agent> {
         ensure!(self.is_running(), "no lab is running: `ohm up` starts one");
         Ok(self.agent())
     }
@@ -121,7 +152,9 @@ impl Lab {
         supervisor
             .arg("-C")
             .arg(&project.chip.dir)
-            .args(["lab", "serve", "--registry", registry, "--server"])
+            .args(["lab", "serve", "--lab"])
+            .arg(&self.dir)
+            .args(["--registry", registry, "--server"])
             .arg(program)
             .arg("--")
             .args(args)
@@ -241,11 +274,11 @@ impl Slot {
 pub(crate) fn serve(
     kit: &Kit,
     project: &Project,
+    lab: &Lab,
     program: &Path,
     registry: &str,
     args: &[OsString],
 ) -> Result<()> {
-    let lab = Lab::of(&project.chip);
     let base = base::ensure(kit)?;
     let omega_vmm = kit.toolchain.omega_vmm()?;
     let vsock = lab.path("vsock");
@@ -394,28 +427,12 @@ fn join_registry(vsock: &Path, addr: &str) -> Result<()> {
 /// `ohm down`: powers the lab off, and kills it if it does not.
 pub(crate) fn down(chip: &Chip) -> Result<()> {
     let lab = Lab::of(chip);
-    let Some(pid) = lab.supervisor() else {
+    if lab.supervisor().is_none() {
         ui::status("Stopped", "no lab was running");
         return Ok(());
-    };
-    ui::status("Stopping", &format!("{}'s lab", chip.name));
-    // The agent goes with the guest, before it can answer.
-    drop(
-        lab.agent()
-            .exec("systemctl poweroff", None, &mut io::sink()),
-    );
-    let deadline = Instant::now() + POWEROFF;
-    while lab.supervisor().is_some() {
-        if Instant::now() > deadline {
-            // SAFETY: kill takes no pointers; the supervisor leads its
-            // session's process group, which holds omega-vmm and the server.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            drop(fs::remove_file(lab.path("pid")));
-            bail!("the lab did not power off: it was killed");
-        }
-        thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
+    ui::status("Stopping", &format!("{}'s lab", chip.name));
+    lab.down()
 }
 
 /// `ohm lab reset`: stops the lab, and throws away its disks.
@@ -452,10 +469,16 @@ pub(crate) fn kubectl(chip: &Chip, args: &[String]) -> Result<ExitCode> {
 /// are written, if `follow`.
 pub(crate) fn logs(chip: &Chip, pod: Option<&str>, follow: bool) -> Result<ExitCode> {
     let lab = Lab::of(chip);
-    if let Some(log) = pod
-        .map(|p| lab.path(&format!("log/{p}.log")))
-        .filter(|l| l.is_file())
-    {
+    // A resource's errors, or a check's output.
+    let named = pod.and_then(|p| {
+        [
+            lab.path(&format!("log/{p}.log")),
+            chip.out().join("test").join(p).join("output.log"),
+        ]
+        .into_iter()
+        .find(|l| l.is_file())
+    });
+    if let Some(log) = named {
         io::copy(&mut fs::File::open(log)?, &mut io::stdout())?;
         return Ok(ExitCode::SUCCESS);
     }

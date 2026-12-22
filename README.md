@@ -173,12 +173,41 @@ live = { sync = { "python/" = "/opt/mychip/" }, run = "kill -HUP 1" }
 trigger = "manual"               # only when asked: a slow build
 ```
 
+A check is a command that passes if it exits 0. `sim`, the chip's Rust
+tests, is one; each `[check.NAME]` is another, run in the lab, or on the
+host with `host = true`. `ohm up` runs each again when something it comes
+after goes live, beside what it is doing, so an edit still goes live in a
+second while they run. The host's checks reach the lab through `[lab]
+forward`, ports of the host's that `ohm up` and `ohm forward` join to a
+Service, a pod or a port of the lab's; the lab needs no network for them.
+
+```toml
+[check.serve]                    # in the lab, once the chart is live
+after = ["chart"]
+run = "helm test mychip --logs"
+
+[check.http]                     # on the host, through the forward
+host = true
+run = "curl --fail http://127.0.0.1:8080/healthz"
+
+[lab]
+forward = ["8080=svc/mychip:80"]
+```
+
+`ohm test` runs `sim`, then, if the chip has checks, makes each resource
+live in its lab and runs them, and leaves the lab running. `ohm ci` does the
+same in a fresh lab of its own, powers it off after, and exits 1 if anything
+failed. A check that fails keeps the lab's state as it failed in
+`target/test/NAME/`: its output, the console, the pods and their logs, the
+cluster's warnings and the kernel's.
+
 ```sh
 ohm up                            # in one terminal
 ohm exec mychip-e2e               # a command in the lab, as root
 ohm kubectl get pods
-ohm logs deploy/mychip            # a pod's logs; a failed resource's errors;
-                                  # with none named, the console
+ohm forward 9000=pod/mychip-0:9000
+ohm logs check.serve              # a check's output; a failed resource's
+                                  # errors; a pod's logs; or the console
 ohm down
 ```
 
@@ -188,11 +217,13 @@ ohm down
 | --- | --- |
 | `ohm new <path>` | Create a chip: `blank`, `rust`, or any example |
 | `ohm check` | Lint the RTL with Verilator and the Rust with Clippy |
-| `ohm test` | Run the chip's tests, and the conformance tests every chip passes |
+| `ohm test` | Run the chip's tests, and the conformance tests every chip passes; then its checks in its lab |
+| `ohm ci` | Run the chip's tests and checks in a fresh lab; exit 1 if one fails |
 | `ohm dev` | Boot a guest and swap in each build. Ctrl-A `r` rebuilds, `t` tests, `q` quits |
 | `ohm e2e` | Boot a guest and run the chip's check through its driver |
 | `ohm up`, `down` | Boot the chip's lab, keep each resource live in it as you edit, or power it off |
 | `ohm exec`, `kubectl`, `logs` | Run a command or kubectl in the lab, or show its logs |
+| `ohm forward` | Join ports of the host's to the lab's Services, pods or ports |
 | `ohm lab reset` | Power the lab off and throw its disks away |
 | `ohm build` | Build the chip's server, and its driver |
 | `ohm synth` | Synthesize with Yosys; fail on latches; report cells and logic depth |
