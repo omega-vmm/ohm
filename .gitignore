@@ -3,6 +3,7 @@ target/
 *.o
 *.ko
 *.mod
+!/device-plugin/go.mod
 *.mod.c
 .*.cmd
 Module.symvers
