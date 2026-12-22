@@ -207,7 +207,9 @@ pub(crate) fn dist(kit: &Kit, project: &Project) -> Result<()> {
     std::fs::create_dir_all(cache.join("downloads"))?;
     std::fs::create_dir_all(&downloads)?;
     let name = project.name();
-    let binary = dist.join(format!("omega-{name}-x86_64-linux"));
+    let config = (project.chip.config.as_ref()).map_or_else(String::new, |c| format!("-{c}"));
+    let binary = dist.join(format!("omega-{name}{config}-x86_64-linux"));
+    let target = project.chip.within(dist.join("target"));
     let mount = |dir: &std::path::Path| format!("{0}:{0}", dir.display());
     let env = |var: &str, value: &std::path::Path| format!("{var}={}", value.display());
     ui::status("Building", &format!("{name} {version}, static"));
@@ -225,7 +227,7 @@ pub(crate) fn dist(kit: &Kit, project: &Project) -> Result<()> {
             .arg(&kit.root)
             .args(["-e", "HOME=/tmp"])
             .args(["-e", &env("CARGO_HOME", &dist.join("cargo"))])
-            .args(["-e", &env("CARGO_TARGET_DIR", &dist.join("target"))])
+            .args(["-e", &env("CARGO_TARGET_DIR", &target)])
             .args(["-e", &env("OHM_CACHE", &cache)])
             .args(["-e", &format!("OMEGA_VERSION={version}")])
             .args([

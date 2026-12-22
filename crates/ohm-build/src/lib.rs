@@ -22,7 +22,7 @@ mod resources;
 mod rust;
 mod sv;
 
-pub use manifest::{Link, Manifest, Msix, Param, Pcie, Sriov};
+pub use manifest::{Config, Link, Manifest, Msix, Param, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 pub use resources::{
@@ -155,6 +155,9 @@ pub struct Chip {
     pub name: String,
     pub version: ohm_package::Version,
     pub dir: PathBuf,
+    /// The configuration of `[chip.config]` it is in, whose values its
+    /// parameters have, if not its own.
+    pub config: Option<String>,
     /// Its `[chip]`.
     pub manifest: Manifest,
     /// Its resources, from the tables beside `[chip]`.
@@ -164,19 +167,28 @@ pub struct Chip {
 impl Chip {
     /// The chip in `dir`.
     pub fn open(dir: &Path) -> Result<Self, ChipError> {
+        Self::open_in(dir, None)
+    }
+
+    /// The chip in `dir`, in configuration `config`, if one is named.
+    pub fn open_in(dir: &Path, config: Option<&str>) -> Result<Self, ChipError> {
         let package = ohm_package::Package::open(dir)?;
         let path = package.manifest();
         let table = (package.tables.get("chip").cloned())
             .ok_or_else(|| ChipError::invalid(&path, "no [chip]"))?;
-        let manifest: Manifest =
+        let mut manifest: Manifest =
             (table.try_into()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
-        (manifest.check_params()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
+        (manifest.check_configs())
+            .and_then(|()| config.map_or(Ok(()), |c| manifest.configure(c)))
+            .and_then(|()| manifest.check_params())
+            .map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
         let resources = Resources::of(&package.tables, &package.name, &package.dir)
             .map_err(|e| ChipError::invalid(&path, e))?;
         Ok(Self {
             name: package.name,
             version: package.version,
             dir: package.dir,
+            config: config.map(str::to_owned),
             manifest,
             resources,
         })
@@ -301,9 +313,19 @@ impl Chip {
         Ok(design)
     }
 
-    /// Its `target/`: what is generated from it, its crate, and its logs.
+    /// Its `target/`: what is generated from it, its crate, and its logs;
+    /// or a configuration's own, `target/config/<name>/`.
     pub fn out(&self) -> PathBuf {
-        self.dir.join("target")
+        self.within(self.dir.join("target"))
+    }
+
+    /// `dir`, or its configuration's directory there, so that builds of the
+    /// chip in one do not take the place of those in another.
+    pub fn within(&self, dir: PathBuf) -> PathBuf {
+        match &self.config {
+            Some(config) => dir.join("config").join(config),
+            None => dir,
+        }
     }
 
     /// Its lock file, `ohm.lock`.
@@ -424,18 +446,23 @@ const SVH: &str = "ip/axi/rtl/pcie_core.svh";
 
 /// Builds the chip in `dir` from its crate's build script; a build that
 /// fails exits.
-#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
 pub fn build(dir: &str) {
-    if let Err(e) = try_build(Path::new(dir)) {
+    build_in(dir, None);
+}
+
+/// `build`, of the chip in configuration `config`, if one is named.
+#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
+pub fn build_in(dir: &str, config: Option<&str>) {
+    if let Err(e) = try_build(Path::new(dir), config) {
         eprintln!("\n\nerror: {e}\n\n");
         std::process::exit(1);
     }
 }
 
-fn try_build(dir: &Path) -> Result<(), ChipError> {
+fn try_build(dir: &Path, config: Option<&str>) -> Result<(), ChipError> {
     let env = |var| std::env::var(var).map_err(|_| ChipError::NotBuildScript(var));
     let out = PathBuf::from(env("OUT_DIR")?);
-    let chip = Chip::open(dir)?;
+    let chip = Chip::open_in(dir, config)?;
     let crate_name = env("CARGO_PKG_NAME")?;
     if crate_name != chip.name {
         return Err(ChipError::invalid(

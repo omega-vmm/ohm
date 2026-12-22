@@ -50,6 +50,9 @@ mychip/
 
 `ohm.toml` gives its IDs and BARs, and can add MSI-X, SR-IOV and ATS.
 Constants in `[chip.params]` reach the RTL, the tests and the guest's check.
+`[chip.config.NAME]` gives some of them other values, and `ohm --config NAME`
+builds, tests or synthesizes the chip with those: small to simulate, say, and
+its full size to make.
 
 ```toml
 [package]
