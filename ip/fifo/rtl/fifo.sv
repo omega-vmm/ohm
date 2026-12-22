@@ -36,4 +36,13 @@ module fifo #(
     end
   end
 
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      assert (!push || count != CNT_W'(DEPTH)) else $error("push to a full FIFO");
+      assert (!pop || count != '0) else $error("pop of an empty FIFO");
+    end
+  end
+`endif
+
 endmodule
