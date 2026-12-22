@@ -28,8 +28,9 @@ pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path) -> Result<PathBuf> {
     update(
         &dir.join("build.rs"),
         &format!(
-            "fn main() {{\n    ohm_build::build({:?});\n}}\n",
-            chip.dir.display().to_string()
+            "fn main() {{\n    ohm_build::build_in({:?}, {:?});\n}}\n",
+            chip.dir.display().to_string(),
+            chip.config
         ),
     )?;
     let mut lib = "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n".to_owned();

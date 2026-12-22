@@ -221,6 +221,7 @@ impl Lab {
         supervisor
             .arg("-C")
             .arg(&project.chip.dir)
+            .args((project.chip.config.iter()).flat_map(|c| ["--config", c]))
             .args(["lab", "serve", "--lab"])
             .arg(&self.dir)
             .args(["--registry", registry, "--server"])

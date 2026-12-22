@@ -15,6 +15,10 @@ pub struct Manifest {
     /// check an argument `{NAME}`.
     #[serde(default)]
     pub params: BTreeMap<String, Param>,
+    /// The chip's other configurations, by name, such as one of the size it
+    /// is to be made at.
+    #[serde(default)]
+    pub config: BTreeMap<String, Config>,
     /// Link 0's function.
     pub pcie: Pcie,
     /// The chip's other links, 1 and on in order of name, each a function
@@ -30,6 +34,13 @@ pub struct Link {
     pub pcie: Pcie,
 }
 
+/// A configuration of the chip: the parameters it has other values of.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Config {
+    pub params: BTreeMap<String, Param>,
+}
+
 /// A constant of `[chip.params]`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
@@ -41,6 +52,45 @@ pub enum Param {
 }
 
 impl Manifest {
+    /// Checks each configuration: its name, a directory's, and that it has
+    /// parameters of `[chip.params]`, each of the same type.
+    pub(crate) fn check_configs(&self) -> Result<(), String> {
+        for (name, config) in &self.config {
+            let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
+            if name.is_empty() || !name.chars().all(valid) {
+                return Err(format!(
+                    "config.{name}: a name is lower case letters, digits, - and _"
+                ));
+            }
+            for (param, value) in &config.params {
+                let same = |p: &Param| std::mem::discriminant(p) == std::mem::discriminant(value);
+                match self.params.get(param) {
+                    Some(p) if same(p) => {}
+                    Some(_) => {
+                        return Err(format!(
+                            "config.{name}: {param} is of another type in params"
+                        ));
+                    }
+                    None => return Err(format!("config.{name}: no {param} in params")),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the parameters the values of configuration `name`.
+    pub(crate) fn configure(&mut self, name: &str) -> Result<(), String> {
+        let config = self.config.get(name).ok_or_else(|| {
+            let names: Vec<_> = self.config.keys().map(String::as_str).collect();
+            match names[..] {
+                [] => format!("no config {name}, nor any other"),
+                _ => format!("no config {name}; there is {}", names.join(", ")),
+            }
+        })?;
+        self.params.extend(config.params.clone());
+        Ok(())
+    }
+
     /// Checks that each parameter's name is a constant's in both
     /// languages, and each string ASCII.
     pub(crate) fn check_params(&self) -> Result<(), String> {
@@ -162,7 +212,7 @@ impl Pcie {
 
 #[cfg(test)]
 mod tests {
-    use super::Manifest;
+    use super::{Manifest, Param};
 
     fn manifest(params: &str) -> Manifest {
         let toml = format!(
@@ -182,5 +232,23 @@ mod tests {
         assert!(manifest("_Q = 1").check_params().is_err());
         assert!(manifest(r#"S = """#).check_params().is_err());
         assert!(manifest(r#"S = "é""#).check_params().is_err());
+    }
+    #[test]
+    fn a_configuration_has_other_values_of_the_parameters() {
+        let of =
+            |config: &str| manifest(&format!("A = 1, B = 2, S = \"s\" }}\nconfig = {{ {config}"));
+        let mut m = of("full = { params = { B = 9 } }");
+        assert!(m.check_configs().is_ok());
+        assert!(m.configure("big").unwrap_err().contains("there is full"));
+        m.configure("full").unwrap();
+        assert_eq!(m.params["A"], Param::Int(1));
+        assert_eq!(m.params["B"], Param::Int(9));
+        for bad in [
+            "full = { params = { C = 1 } }",
+            "full = { params = { S = 1 } }",
+            "\"../x\" = { params = {} }",
+        ] {
+            assert!(of(bad).check_configs().is_err(), "{bad}");
+        }
     }
 }

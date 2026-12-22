@@ -44,6 +44,9 @@ struct Cli {
     /// Run as if ohm was started in DIR
     #[arg(short = 'C', value_name = "DIR", global = true)]
     dir: Option<PathBuf>,
+    /// The chip in configuration NAME, of its [chip.config]
+    #[arg(long, value_name = "NAME", global = true)]
+    config: Option<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -187,8 +190,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Some(dir) => dir,
         None => std::env::current_dir()?,
     };
-    let project = || Project::open(&kit, &dir);
-    let chip = || project::chip(&dir);
+    let config = cli.config.as_deref();
+    let project = || Project::open(&kit, &dir, config);
+    let chip = || project::chip(&dir, config);
     let done = |result: Result<()>| result.map(|()| ExitCode::SUCCESS);
     match cli.command {
         Cmd::Up { tap, args } => {

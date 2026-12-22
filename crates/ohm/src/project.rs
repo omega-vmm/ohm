@@ -23,8 +23,8 @@ pub(crate) struct Project {
 
 impl Project {
     /// The chip in `dir` or above it, resolved, with its glue written.
-    pub(crate) fn open(kit: &Kit, dir: &Path) -> Result<Self> {
-        let chip = chip(dir)?;
+    pub(crate) fn open(kit: &Kit, dir: &Path, config: Option<&str>) -> Result<Self> {
+        let chip = chip(dir, config)?;
         resolve(kit, &chip.dir)?;
         let out = chip.out();
         let manifest = glue::write(kit, &chip, &out.join("crate"))?;
@@ -49,7 +49,7 @@ impl Project {
             .args(args)
             .arg("--manifest-path")
             .arg(&self.manifest)
-            .env("CARGO_TARGET_DIR", &self.target)
+            .env("CARGO_TARGET_DIR", self.chip.within(self.target.clone()))
             .current_dir(&kit.root);
         cargo
     }
@@ -67,7 +67,8 @@ impl Project {
         let start = Instant::now();
         ui::status("Building", self.name());
         crate::status(&mut self.cargo(kit, &["build", "--release", "--quiet"]))?;
-        let server = self.target.join("release").join(self.name());
+        let target = self.chip.within(self.target.clone());
+        let server = target.join("release").join(self.name());
         ui::status(
             "Built",
             &format!("{} in {}", server.display(), ui::since(start)),
@@ -96,8 +97,9 @@ impl Project {
     }
 }
 
-/// The chip in `dir` or above it, as it is: neither resolved nor built.
-pub(crate) fn chip(dir: &Path) -> Result<Chip> {
+/// The chip in `dir` or above it, in configuration `config` if one is named,
+/// as it is: neither resolved nor built.
+pub(crate) fn chip(dir: &Path, config: Option<&str>) -> Result<Chip> {
     // A manifest that does not parse is taken for the chip's, so that what
     // is wrong with it is shown.
     let is_chip = |d: &Path| {
@@ -112,7 +114,7 @@ pub(crate) fn chip(dir: &Path) -> Result<Chip> {
             dir.display()
         )
     })?;
-    Ok(Chip::open(&dir)?)
+    Ok(Chip::open_in(&dir, config)?)
 }
 
 /// The package directory at or above `dir` that `is` takes.
