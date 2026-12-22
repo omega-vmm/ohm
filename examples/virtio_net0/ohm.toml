@@ -8,7 +8,6 @@ virtio_pci = "0.1"
 
 [chip]
 ethernet = true
-e2e = ["e2e-guest", "virtio-net"]
 params = { QSIZE = 128 }
 
 [chip.pcie]

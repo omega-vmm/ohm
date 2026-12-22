@@ -102,7 +102,7 @@ pub(crate) fn run(kit: &Kit, dir: &Path, new: &New) -> Result<()> {
     ui::status("Created", &format!("{name} from {template}"));
     println!(
         "\n  ohm.toml   what it presents on PCI Express\n  regs.rdl   its registers\n  \
-         {logic:<10} its logic\n  tests/     its tests\n\nNext:\n\n  cd {}\n  ohm test\n  ohm dev",
+         {logic:<10} its logic\n  tests/     its tests\n\nNext:\n\n  cd {}\n  ohm test\n  ohm up",
         new.path.display()
     );
     Ok(())

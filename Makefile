@@ -35,18 +35,18 @@ e2e: toolchain ## SR-IOV, hot-plug, AER and P2P of chips behind switches
 	target/release/ohm-e2e --module examples/accel0/driver/accel.ko fabric
 	target/release/ohm-e2e p2p
 
-check: lint test ## All of it: lint, test, synthesize and boot every chip, and e2e
-	$(foreach c,$(CHIPS),$(OHM) -C $(c) synth && $(OHM) -C $(c) e2e &&) true
+check: lint test ## All of it: lint, test, synthesize every chip, check it in a lab, and e2e
+	$(foreach c,$(CHIPS),$(OHM) -C $(c) synth && $(OHM) -C $(c) ci &&) true
 	$(MAKE) e2e
 
 dist: ## Static release binaries of every chip, in target/dist (needs Docker)
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) dist &&) true
 
-dist-e2e: dist ## `ohm e2e` with each release binary
-	$(foreach c,$(CHIPS),$(OHM) -C $(c) e2e --bin target/dist/omega-$(notdir $(c))-x86_64-linux &&) true
+dist-ci: dist ## `ohm ci` with each release binary
+	$(foreach c,$(CHIPS),$(OHM) -C $(c) ci --bin target/dist/omega-$(notdir $(c))-x86_64-linux &&) true
 
 clean: ## Remove what was built; keeps ohm's cache
 	cargo clean
 	rm -rf $(addsuffix /target,$(CHIPS))
 
-.PHONY: help toolchain lint test templates e2e check dist dist-e2e clean
+.PHONY: help toolchain lint test templates e2e check dist dist-ci clean

@@ -50,7 +50,7 @@ it.
 ## Commits
 
 ```
-ohm dev: reload the driver when its module changes
+ohm up: reload the driver when its module changes
 
 Editing a comment rebuilt the same module and reloaded it for nothing.
 

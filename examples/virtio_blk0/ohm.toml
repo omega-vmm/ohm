@@ -7,7 +7,6 @@ spram = "0.2"
 virtio_pci = "0.1"
 
 [chip]
-e2e = ["e2e-guest", "virtio-blk", "--serial", "{SERIAL}", "--sectors", "{SECTORS}"]
 params = { QSIZE = 128, SECTORS = 2048, SERIAL = "0001" }
 
 [chip.pcie]

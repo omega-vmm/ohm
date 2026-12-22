@@ -94,12 +94,6 @@ impl Project {
             "virtio"
         }
     }
-
-    /// The names of the chip's links, link 0's first.
-    pub(crate) fn links(&self) -> Vec<&str> {
-        let others = self.chip.manifest.link.keys().map(String::as_str);
-        std::iter::once("host").chain(others).collect()
-    }
 }
 
 /// The chip in `dir` or above it, as it is: neither resolved nor built.
@@ -159,8 +153,8 @@ pub(crate) fn cargo_bin() -> PathBuf {
     std::env::var_os("CARGO").map_or_else(|| "cargo".into(), PathBuf::from)
 }
 
-/// Builds `packages` of the kit's own workspace, for release, as `ohm dev`
-/// and `ohm e2e` run them: `ohm-guest` for the guest, and the e2e runner.
+/// Builds `packages` of the kit's own workspace, for release, as a lab runs
+/// them: `ohm-guest`, for its guests.
 pub(crate) fn build_kit(kit: &Kit, packages: &[&str], target: Option<&str>) -> Result<()> {
     let mut cargo = Command::new(cargo_bin());
     cargo

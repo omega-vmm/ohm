@@ -9,10 +9,10 @@ cargo install --git https://github.com/omega-vmm/ohm ohm
 
 ohm new mychip && cd mychip
 ohm test     # on a simulated root complex
-ohm dev      # in a Linux guest, with every save swapped in
+ohm up       # in a Linux guest, with every save swapped in
 ```
 
-`ohm dev` boots a guest under [omega-vmm](https://github.com/omega-vmm/omega-vmm)
+`ohm up` boots a guest under [omega-vmm](https://github.com/omega-vmm/omega-vmm)
 with the chip in a PCIe slot. Linux enumerates it, binds its driver and
 drives it. Each time you save, ohm rebuilds the chip and swaps it into the
 running guest, as if you had pulled the card and put in a new one. A build
@@ -27,16 +27,16 @@ that fails leaves the last one in.
 - **The whole fabric.** Chips connect to the VMM over links that carry
   TLPs, so switches, SR-IOV, ATS and peer-to-peer DMA work as they do in a
   server.
-- **Kubernetes in the guest.** A chip with a `Dockerfile` gets a k3s node,
-  and its software runs in pods of an image built on your machine,
-  installed by the chip's Helm chart.
+- **Kubernetes in the guest.** The guest is a k3s node, and a chip's
+  software runs in pods of images built on your machine, installed by the
+  chip's Helm chart.
 - **Registers written once.** `regs.rdl` becomes the register block, the
   tests' constants and the driver's C headers.
 - **Nothing else to install.** ohm fetches pinned Verilator, Yosys and
   PeakRDL into `~/.cache/ohm` the first time it needs them.
 
-ohm needs Linux on x86-64, Rust and a C++ compiler. `ohm dev` and `ohm e2e`
-also need `/dev/kvm`, and a chip's pods need Docker.
+ohm needs Linux on x86-64, Rust and a C++ compiler. A lab also needs
+`/dev/kvm`, and Docker for its registry.
 
 ## A chip
 
@@ -86,9 +86,7 @@ fn sums() {
 `ohm new mychip --template rust` writes the logic in `src/lib.rs` instead.
 A chip with no standard class driver keeps its own in `driver/`, as a
 `Kbuild` and C sources. The files of `guest/` are in the guest's `PATH`,
-so `e2e` in `[chip]` can name one as the guest's check of the chip, and
-`os = "ubuntu"` boots that guest on Ubuntu's cloud image. Nothing ohm
-generates is committed: it goes in `target/`, and the driver's headers in
+so a check can run one. Nothing ohm generates is committed: it goes in `target/`, and the driver's headers in
 `driver/gen/`.
 
 ## Your logic sees AXI
@@ -115,19 +113,18 @@ same shell in RTL, and passes the same tests.
 ## Your software runs in pods
 
 An accelerator's software ships as container images and a Helm chart, so
-ohm tests it that way. A chip on Ubuntu with a `Dockerfile` boots a guest
-that is a one-node Kubernetes cluster, [k3s](https://k3s.io), with the
-chip's driver bound. ohm builds the image with Docker on your machine and
-pushes it to its own registry there, and the guest pulls it as
-`ohm.local/NAME`. If the chip has a Helm chart in `chart/`, ohm installs
-it as release `NAME` before the check runs:
+ohm tests it that way. The chip's guest is a one-node Kubernetes cluster,
+[k3s](https://k3s.io), with the chip's driver bound. ohm builds each image
+with Docker on your machine and pushes it to its own registry there, and
+the guest pulls it as `ohm.local/NAME`. If the chip has a Helm chart in
+`chart/`, ohm installs it as release `NAME`:
 
 ```
 mychip/
 ├── Dockerfile      # the image: the chip's userspace, and its device plugin
 ├── chart/          # its DaemonSets, Deployments and Services, and helm tests
 ├── guest/mychip-e2e
-└── ohm.toml        # [chip] os = "ubuntu", e2e = ["mychip-e2e"]
+└── ohm.toml        # [check.e2e] run = "mychip-e2e", after = ["chart"]
 ```
 
 ```sh
@@ -143,11 +140,12 @@ so a rebuild pulls only the layers that changed.
 
 ### The lab
 
-`ohm up` boots the same guest and keeps it: a lab, which runs until
-`ohm down`. A chip with links has a guest on each, as a DPU has its own OS
-beside its host's; `host`, link 0's, has Kubernetes. The lab boots from a disk ohm bakes once from Ubuntu's cloud
-image, with k3s and Helm in it, and reaches k3s in about 10 seconds; its
-disks stay in `target/lab/` until `ohm lab reset`.
+`ohm up` keeps the guest running: a lab, which runs until `ohm down`. A
+chip with links has a guest on each, as a DPU has its own OS beside its
+host's; `host`, link 0's, has Kubernetes. The lab boots from a disk ohm
+bakes once from Ubuntu's cloud image, with k3s, Helm and Open vSwitch in
+it, and reaches k3s in about 10 seconds; its disks stay in `target/lab/`
+until `ohm lab reset`.
 
 Each part of the chip is a resource that `ohm up` builds and makes live in
 the lab, then watches and updates as you edit it: `hw`, the server, swapped
@@ -194,9 +192,11 @@ each is told `done`, and must pass too:
 [check.e2e]
 run = "ohm-guest dpu host"
 links = { ecpf = "ohm-guest dpu ecpf" }
-``` `ohm up` runs each again when something it comes
-after goes live, beside what it is doing, so an edit still goes live in a
-second while they run. The host's checks reach the lab through `[lab]
+```
+
+`ohm up` runs each check again when something it comes after goes live,
+beside what it is doing, so an edit still goes live in a second while they
+run. The host's checks reach the lab through `[lab]
 forward`, ports of the host's that `ohm up` and `ohm forward` join to a
 Service, a pod or a port of the lab's; the lab needs no network for them.
 
@@ -239,8 +239,6 @@ ohm down
 | `ohm check` | Lint the RTL with Verilator and the Rust with Clippy |
 | `ohm test` | Run the chip's tests, and the conformance tests every chip passes; then its checks in its lab |
 | `ohm ci` | Run the chip's tests and checks in a fresh lab; exit 1 if one fails |
-| `ohm dev` | Boot a guest and swap in each build. Ctrl-A `r` rebuilds, `t` tests, `q` quits |
-| `ohm e2e` | Boot a guest and run the chip's check through its driver |
 | `ohm up`, `down` | Boot the chip's lab, keep each resource live in it as you edit, or power it off |
 | `ohm exec`, `kubectl`, `logs` | Run a command or kubectl in the lab, or show its logs |
 | `ohm forward` | Join ports of the host's to the lab's Services, pods or ports |

@@ -1,16 +1,13 @@
-//! The commands on a chip: check, test, build, e2e, synth, docs and dist;
+//! The commands on a chip: check, test, build, synth, docs and dist;
 //! and `toolchain`.
 
-use crate::image::Kubernetes;
 use crate::project::{self, Project};
-use crate::vm::Guest;
 use crate::{status, ui};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Subcommand;
-use ohm_build::{Kit, Os, Sources, Tool};
+use ohm_build::{Kit, Sources, Tool};
 use ohm_cache::run;
 use ohm_toolchain::Component;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -74,89 +71,6 @@ pub(crate) fn build(kit: &Kit, project: &Project) -> Result<()> {
             &format!("{} in {}", module.display(), ui::since(start)),
         );
     }
-    Ok(())
-}
-
-/// Boots a guest and runs its check of the chip; and on each other link,
-/// first, a guest that runs the link's.
-pub(crate) fn e2e(kit: &Kit, project: &Project, tap: &str, bin: Option<PathBuf>) -> Result<()> {
-    let manifest = &project.chip.manifest;
-    let Some(check) = &manifest.e2e else {
-        bail!(
-            "{} has no e2e: add the guest's check of the chip to [chip]",
-            project.chip.manifest_path().display()
-        );
-    };
-    let ubuntu = manifest.os == Os::Ubuntu || manifest.link.values().any(|l| l.os == Os::Ubuntu);
-    let guest = Guest::prepare(kit, project, ubuntu)?;
-    let kubernetes = match project.chip.dockerfile() {
-        Some(dockerfile) => {
-            ensure!(
-                manifest.os == Os::Ubuntu,
-                "{} is for pods, which need os = \"ubuntu\" in [chip]",
-                dockerfile.display()
-            );
-            let images = project.out.join("images.ext4");
-            let chip = &project.chip;
-            Some(Kubernetes::prepare(
-                kit,
-                chip,
-                Some(&dockerfile),
-                &project.out,
-                &images,
-            )?)
-        }
-        None => None,
-    };
-    project::build_kit(kit, &["ohm-e2e"], None)?;
-    let mut runner = Command::new(project.target.join("release/ohm-e2e"));
-    for module in guest.modules() {
-        runner.arg("--module").arg(module);
-    }
-    for file in &guest.files {
-        runner.arg("--file").arg(file);
-    }
-    runner.args([
-        "chip",
-        "--iommu",
-        project.iommu(),
-        "--check",
-        &check.with(&manifest.params).to_string(),
-    ]);
-    if manifest.os == Os::Ubuntu {
-        runner.args(["--ubuntu", "host"]);
-    }
-    if let Some(kubernetes) = &kubernetes {
-        runner.args(["--registry", &kubernetes.registry, "--images"]);
-        runner.arg(&kubernetes.images);
-        if let Some(chart) = &kubernetes.chart {
-            runner.arg("--chart").arg(chart);
-        }
-    }
-    for (name, link) in &manifest.link {
-        let Some(check) = &link.e2e else {
-            bail!("link {name} has no e2e, the check of the guest on it");
-        };
-        let check = check.with(&manifest.params);
-        runner.arg("--link").arg(format!("{name}={check}"));
-        if link.os == Os::Ubuntu {
-            runner.args(["--ubuntu", name]);
-        }
-    }
-    if manifest.ethernet {
-        runner.arg("--echo");
-    }
-    let program = match bin {
-        Some(bin) => bin,
-        None => project.server(kit)?,
-    };
-    let start = Instant::now();
-    ui::status("Booting", &format!("a guest with {}", project.name()));
-    status(runner.arg("--").arg(program).args(project.tap(tap)))?;
-    ui::status(
-        "Finished",
-        &format!("{}'s e2e check in {}", project.name(), ui::since(start)),
-    );
     Ok(())
 }
 

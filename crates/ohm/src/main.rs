@@ -7,9 +7,7 @@ mod agent;
 mod base;
 mod check;
 mod commands;
-mod console;
 mod deps;
-mod dev;
 mod device_plugin;
 mod driver;
 mod forward;
@@ -20,9 +18,9 @@ mod kube;
 mod lab;
 mod new;
 mod project;
+mod terminal;
 mod ui;
 mod up;
-mod vm;
 mod watch;
 
 use anyhow::{Context, Result, ensure};
@@ -72,31 +70,13 @@ enum Cmd {
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, default_value = TAP)]
         tap: String,
-    },
-    /// Build the chip's server, and its driver if it has one
-    Build,
-    /// Boot a guest with the chip, and swap in a new build on each save
-    Dev {
-        /// The tap the chip's Ethernet port, if it has one, connects to
-        #[arg(long, default_value = TAP)]
-        tap: String,
-        /// Record a VCD waveform of the chip in target/trace.vcd
-        #[arg(long)]
-        trace: bool,
-        /// Arguments for the chip's server, such as plusargs: +serial=0002
-        #[arg(last = true)]
-        args: Vec<String>,
-    },
-    /// Boot a guest and run the chip's end-to-end check, its [chip] e2e
-    E2e {
-        /// The tap the chip's Ethernet port, if it has one, connects to
-        #[arg(long, default_value = TAP)]
-        tap: String,
-        /// Test this server program, such as a release binary, instead of
+        /// Check this server program, such as a release binary, instead of
         /// building one
         #[arg(long, value_name = "PROGRAM")]
         bin: Option<PathBuf>,
     },
+    /// Build the chip's server, and its driver if it has one
+    Build,
     /// Boot the chip's lab, or find it running, make each of the chip's
     /// resources live in it, and update each as it changes
     Up {
@@ -222,12 +202,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lab = lab::Lab::of(&project.chip);
             let server = server_args(&project, TAP, Vec::new());
-            Ok(passed(up::once(&kit, &project, lab, &server, &args)?))
+            Ok(passed(up::once(&kit, &project, lab, &server, None, &args)?))
         }
-        Cmd::Ci { tap } => {
+        Cmd::Ci { tap, bin } => {
             let project = project()?;
             let server = server_args(&project, &tap, Vec::new());
-            Ok(passed(up::ci(&kit, &project, &server)?))
+            Ok(passed(up::ci(&kit, &project, &server, bin)?))
         }
         Cmd::Forward { forwards } => done(forward::run(&chip()?, &forwards)),
         Cmd::Down => done(lab::down(&chip()?)),
@@ -248,8 +228,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::New(new) => done(new::run(&kit, &dir, &new)),
         Cmd::Check => done(commands::check(&kit, &project()?)),
         Cmd::Build => done(commands::build(&kit, &project()?)),
-        Cmd::Dev { tap, trace, args } => done(dev::run(&kit, &project()?, &tap, trace, &args)),
-        Cmd::E2e { tap, bin } => done(commands::e2e(&kit, &project()?, &tap, bin)),
         Cmd::Synth => done(commands::synth(&kit, &project()?)),
         Cmd::Docs => done(commands::docs(&kit, &project()?)),
         Cmd::Dist => done(commands::dist(&kit, &project()?)),

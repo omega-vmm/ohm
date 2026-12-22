@@ -1,6 +1,5 @@
-//! `ohm-guest agent`: ohm's agent in a guest, on its vsock port `PORT`,
-//! in `ohm dev`'s guest and in a lab. Each connection asks one thing, in its
-//! first line.
+//! `ohm-guest agent`: ohm's agent in a lab's guest, on its vsock port
+//! `PORT`. Each connection asks one thing, in its first line.
 //!
 //! - `load NAME LEN`, then the LEN bytes of module NAME: loads it in place
 //!   of the one loaded, unless that one is the same.

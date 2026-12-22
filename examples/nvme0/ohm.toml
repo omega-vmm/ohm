@@ -7,7 +7,6 @@ rr_arb = "0.1"
 spram = "0.2"
 
 [chip]
-e2e = ["e2e-guest", "nvme", "--model", "{MODEL}", "--serial", "{SERIAL}", "--sectors", "{NS_BLOCKS}", "--vfs", "2"]
 params = { NS_BLOCKS = 2048, SERIAL = "0001", MODEL = "omega nvme0" }
 
 [chip.pcie]

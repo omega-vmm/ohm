@@ -2,9 +2,6 @@
 name = "accel0"
 version = "0.1.0"
 
-[chip]
-e2e = ["ohm-guest", "accel"]
-
 [chip.pcie]
 vendor-id = 0x1234
 device-id = 0xbeef

@@ -16,7 +16,7 @@ mod guest;
 #[cfg(feature = "install")]
 mod install;
 
-pub use guest::{REGISTRY, REGISTRY_PORT, cloud_config, overlay};
+pub use guest::{REGISTRY, REGISTRY_PORT, overlay};
 #[cfg(feature = "install")]
 pub use install::Report;
 

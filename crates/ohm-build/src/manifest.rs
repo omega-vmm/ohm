@@ -3,7 +3,6 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fmt;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -11,13 +10,6 @@ pub struct Manifest {
     /// The chip has an Ethernet port, `eth_*`.
     #[serde(default)]
     pub ethernet: bool,
-    /// The guest's check of the chip: `e2e-guest`, for a chip of a standard
-    /// class, `ohm-guest`, or a file of the chip's `guest/`, and their
-    /// arguments.
-    pub e2e: Option<Check>,
-    /// The OS of link 0's guest.
-    #[serde(default)]
-    pub os: Os,
     /// Constants of the chip that its RTL, its tests and its checks share:
     /// `<chip>_params_pkg` in SystemVerilog, `params` in Rust, and in a
     /// check an argument `{NAME}`.
@@ -35,34 +27,7 @@ pub struct Manifest {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Link {
-    /// The check of the guest on the link, which boots before link 0's.
-    pub e2e: Option<Check>,
-    /// The guest's OS.
-    #[serde(default)]
-    pub os: Os,
     pub pcie: Pcie,
-}
-
-/// A command the guest runs, and its arguments.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct Check(pub Vec<String>);
-
-impl Check {
-    /// The check with each argument `{NAME}` given the value of parameter
-    /// `NAME`.
-    #[must_use]
-    pub fn with(&self, params: &BTreeMap<String, Param>) -> Self {
-        let arg = |arg: &String| {
-            let name = arg.strip_prefix('{').and_then(|a| a.strip_suffix('}'));
-            match name.and_then(|n| params.get(n)) {
-                Some(Param::Int(v)) => v.to_string(),
-                Some(Param::Str(s)) => s.clone(),
-                None => arg.clone(),
-            }
-        };
-        Self(self.0.iter().map(arg).collect())
-    }
 }
 
 /// A constant of `[chip.params]`.
@@ -95,36 +60,6 @@ impl Manifest {
         }
         Ok(())
     }
-}
-
-/// As the guest's shell reads it.
-impl fmt::Display for Check {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (i, arg) in self.0.iter().enumerate() {
-            if i > 0 {
-                f.write_str(" ")?;
-            }
-            let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c);
-            if !arg.is_empty() && arg.chars().all(plain) {
-                f.write_str(arg)?;
-            } else {
-                write!(f, "'{}'", arg.replace('\'', r"'\''"))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The OS of a guest.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Os {
-    /// The guest image's: Linux, busybox, `e2e-guest` and `ohm-guest`.
-    #[default]
-    Guest,
-    /// Ubuntu's cloud image, with the out-of-tree drivers, `e2e-guest`
-    /// and `ohm-guest` from a seed disk.
-    Ubuntu,
 }
 
 /// A PCI Express function of the chip, as its configuration space presents
@@ -227,39 +162,13 @@ impl Pcie {
 
 #[cfg(test)]
 mod tests {
-    use super::{Check, Manifest, Param};
-
-    #[test]
-    fn checks_quote_what_the_shell_would_split() {
-        let check = |args: &[&str]| Check(args.iter().map(|&a| a.to_owned()).collect()).to_string();
-        assert_eq!(
-            check(&["e2e-guest", "nvme", "--vfs", "2"]),
-            "e2e-guest nvme --vfs 2"
-        );
-        assert_eq!(check(&["--model", "omega nvme0"]), "--model 'omega nvme0'");
-        assert_eq!(check(&["it's", ""]), r"'it'\''s' ''");
-    }
+    use super::Manifest;
 
     fn manifest(params: &str) -> Manifest {
         let toml = format!(
             "params = {{ {params} }}\n[pcie]\nvendor-id = 1\ndevice-id = 2\nclass-code = 3\nbar0 = 0x1000\n"
         );
         toml::from_str(&toml).unwrap()
-    }
-
-    #[test]
-    fn checks_take_parameters_by_name() {
-        let m = manifest(r#"SERIAL = "0001", SECTORS = 2048"#);
-        let check = Check(
-            ["--serial", "{SERIAL}", "{SECTORS}", "{OTHER}", "x{SERIAL}"]
-                .map(String::from)
-                .to_vec(),
-        );
-        assert_eq!(
-            check.with(&m.params).to_string(),
-            "--serial 0001 2048 '{OTHER}' 'x{SERIAL}'"
-        );
-        assert_eq!(m.params["SECTORS"], Param::Int(2048));
     }
 
     #[test]

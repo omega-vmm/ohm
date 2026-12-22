@@ -4,7 +4,7 @@
 
 use crate::ui;
 use anyhow::{Context, Result, bail};
-use ohm_build::{Chip, Kit};
+use ohm_build::Kit;
 use ohm_cache::run;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -14,47 +14,6 @@ use std::time::Duration;
 
 /// The registry's container, and its volume.
 const REGISTRY: &str = "ohm-registry";
-
-/// What a guest needs for Kubernetes.
-pub(crate) struct Kubernetes {
-    /// The registry's address on the host.
-    pub(crate) registry: String,
-    /// The disk k3s keeps its images on, from run to run.
-    pub(crate) images: PathBuf,
-    /// The chip's chart, packaged as `NAME.tgz`.
-    pub(crate) chart: Option<PathBuf>,
-}
-
-impl Kubernetes {
-    /// Builds the image of `chip`'s `dockerfile`, if it has one, and pushes
-    /// it, with the images of k3s's own pods, to the registry, which it
-    /// starts unless it is running; makes the disk of images, `images`,
-    /// unless it is there; and packages the chip's chart, if it has one, in
-    /// `out`.
-    pub(crate) fn prepare(
-        kit: &Kit,
-        chip: &Chip,
-        dockerfile: Option<&Path>,
-        out: &Path,
-        images: &Path,
-    ) -> Result<Self> {
-        let registry = registry(kit)?;
-        if let Some(dockerfile) = dockerfile {
-            ui::status("Building", &format!("image {}", chip.name));
-            build(&registry, &chip.name, dockerfile, &chip.dir)?;
-        }
-        disk(images)?;
-        let chart = match chip.chart() {
-            Some(dir) => Some(package(kit, &chip.name, &dir, out)?),
-            None => None,
-        };
-        Ok(Self {
-            registry,
-            images: images.to_owned(),
-            chart,
-        })
-    }
-}
 
 /// The registry's address, once it is running and has the images of k3s's
 /// own pods.

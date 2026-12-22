@@ -21,7 +21,9 @@ jobs:
         if: failure()
         with:
           name: check-logs
-          path: target/e2e/*/*.log
+          path: |
+            target/e2e/*/*.log
+            examples/*/target/test/
           if-no-files-found: ignore
 
   dist:
@@ -37,10 +39,10 @@ jobs:
             target/dist/cache/tools
             target/dist/cache/python
           key: dist-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'toolchain.toml', 'crates/ohm-build/rdl/uv.lock', 'crates/ohm/Dockerfile') }}
-      - run: make dist-e2e
+      - run: make dist-ci
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: dist-logs
-          path: target/e2e/*/*.log
+          path: examples/*/target/test/
           if-no-files-found: ignore

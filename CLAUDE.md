@@ -7,7 +7,8 @@ comment.
 
 - `make test` runs every RTL and simulator test in about a minute, with no
   VM. `cargo ohm -C examples/<chip> test` runs one chip's tests.
-  `cargo ohm -C examples/<chip> e2e` boots a guest and needs `/dev/kvm`.
+  `cargo ohm -C examples/<chip> ci` checks it in a lab, which needs
+  `/dev/kvm` and Docker.
 - `toolchain.toml` pins Verilator, Yosys and uv, and `crates/ohm-build/rdl`
   pins PeakRDL. `ohm toolchain install` puts them in `~/.cache/ohm`.
 - omega-vmm is built in `~/.cache/ohm/omega-vmm/` at the commit that

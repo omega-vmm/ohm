@@ -31,7 +31,6 @@
 use crate::agent::Agent;
 use crate::base::Base;
 use crate::check::{self, Outcome};
-use crate::console;
 use crate::device_plugin;
 use crate::driver::Driver;
 use crate::forward::{self, Forward};
@@ -39,6 +38,7 @@ use crate::image;
 use crate::kube;
 use crate::lab::Lab;
 use crate::project::{self, Project};
+use crate::terminal;
 use crate::ui;
 use crate::watch::{Files, changes, tree};
 use anyhow::{Context, Result, bail};
@@ -157,31 +157,39 @@ pub(crate) fn run(kit: &Kit, project: &Project, server_args: &[OsString]) -> Res
 }
 
 /// `ohm test`, on a chip with checks: makes each of the chip's resources
-/// live in `lab`, booting it unless it is running, and runs each check,
-/// the Rust tests with `args`. Says whether all went well.
+/// live in `lab`, booting it unless it is running, the server `bin` if
+/// given, and runs each check, the Rust tests with `args`. Says whether all
+/// went well.
 pub(crate) fn once(
     kit: &Kit,
     project: &Project,
     lab: Lab,
     server_args: &[OsString],
+    bin: Option<PathBuf>,
     args: &[String],
 ) -> Result<bool> {
     let (mut up, mut list) = Up::open(kit, project, lab, server_args, true)?;
     up.stream = true;
+    up.bin = bin;
     args.clone_into(&mut up.test_args);
     up.live(&mut list)?;
     Ok(summary(project, &list))
 }
 
 /// `ohm ci`: `once`, in a lab of its own, which it powers off after.
-pub(crate) fn ci(kit: &Kit, project: &Project, server_args: &[OsString]) -> Result<bool> {
+pub(crate) fn ci(
+    kit: &Kit,
+    project: &Project,
+    server_args: &[OsString],
+    bin: Option<PathBuf>,
+) -> Result<bool> {
     let lab = Lab::new(project.chip.out().join("ci/lab"), &project.chip);
     // A lab of its own: none of the last run's.
     lab.down()?;
     if lab.dir.exists() {
         fs::remove_dir_all(&lab.dir)?;
     }
-    let passed = once(kit, project, lab.clone(), server_args, &[]);
+    let passed = once(kit, project, lab.clone(), server_args, bin, &[]);
     ui::status("Stopping", "the lab");
     lab.down()?;
     // Its logs stay; its disks, gigabytes, go.
@@ -236,6 +244,8 @@ pub(crate) struct Up<'a> {
     stream: bool,
     /// Arguments for the Rust tests' harness.
     test_args: Vec<String>,
+    /// The server to use instead of building one.
+    bin: Option<PathBuf>,
     /// Held while `ohm up`, `ohm test` or `ohm ci` works on the lab.
     _lock: fs::File,
 }
@@ -292,6 +302,7 @@ impl<'a> Up<'a> {
             view: View::new(&chip.name),
             stream: false,
             test_args: Vec::new(),
+            bin: None,
             _lock: lock,
         };
         Ok((up, list))
@@ -553,13 +564,16 @@ impl<'a> Up<'a> {
 
     /// Builds the server, and boots the lab with it, or swaps it in.
     fn hw(&mut self) -> Result<Went> {
-        let kit = self.kit;
-        ohm_cache::run(&mut self.project.cargo(kit, &["build", "--release", "--quiet"]))?;
-        let program = self
-            .project
-            .target
-            .join("release")
-            .join(self.project.name());
+        let program = if let Some(bin) = &self.bin {
+            bin.canonicalize()
+                .with_context(|| bin.display().to_string())?
+        } else {
+            let release = ["build", "--release", "--quiet"];
+            ohm_cache::run(&mut self.project.cargo(self.kit, &release))?;
+            (self.project.target)
+                .join("release")
+                .join(self.project.name())
+        };
         let meta = fs::metadata(&program)?;
         let built = format!(
             "{} {:?}",
@@ -966,7 +980,7 @@ enum Key {
 /// change, and the latest events; else a line per event.
 struct View {
     title: String,
-    raw: Option<console::Raw>,
+    raw: Option<terminal::Raw>,
     events: Vec<String>,
     /// With no terminal, no keys come; this keeps their channel open.
     keys: Option<mpsc::Sender<Key>>,
@@ -986,7 +1000,7 @@ impl View {
     fn start(&mut self) -> Result<Receiver<Key>> {
         let (send, keys) = mpsc::channel();
         if io::stdout().is_terminal() && io::stdin().is_terminal() {
-            self.raw = Some(console::Raw::new().context("the terminal")?);
+            self.raw = Some(terminal::Raw::new().context("the terminal")?);
             std::thread::spawn(move || {
                 let mut byte = [0];
                 while io::stdin().read(&mut byte).is_ok_and(|n| n == 1) {
