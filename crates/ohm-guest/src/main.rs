@@ -6,7 +6,6 @@
 
 mod accel;
 mod agent;
-mod dpu;
 mod fabric;
 mod p2p;
 mod registry;
@@ -25,11 +24,6 @@ struct Args {
 enum Test {
     /// accel0 through the accel driver.
     Accel,
-    /// dpu0, from the host's side or the DPU's.
-    Dpu {
-        #[arg(value_enum)]
-        function: dpu::Function,
-    },
     /// ohm's agent: loads drivers, removes devices before they are swapped,
     /// writes files and runs commands, as ohm asks, until the guest powers
     /// off.
@@ -50,7 +44,6 @@ enum Test {
 fn main() -> ExitCode {
     let result = match Args::parse().test {
         Test::Accel => accel::run(),
-        Test::Dpu { function } => dpu::run(function),
         Test::Agent => agent::run(),
         Test::Fabric => fabric::run(),
         Test::P2p { ats } => p2p::run(ats),

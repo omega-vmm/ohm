@@ -1,2 +1,0 @@
-obj-m := dpu.o
-dpu-y := main.o ring.o flower.o

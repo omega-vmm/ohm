@@ -4,7 +4,7 @@ version = "0.1.0"
 
 [dependencies]
 spram = "0.2"
-virtio_pci = "0.1"
+virtio_pci = "0.2"
 
 [chip]
 params = { QSIZE = 128, SECTORS = 2048, SERIAL = "0001" }

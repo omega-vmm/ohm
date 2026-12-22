@@ -58,6 +58,7 @@ module virtio_net0
       .DATA_W(DATA_W)
   ) u_net (
       .*,
+      .eth_rx_abort(!rst_n),
       .eth_rx_pair (3'd0),
       .eth_rx_tag  ('0),
       /* verilator lint_off PINCONNECTEMPTY */

@@ -676,7 +676,6 @@ dependencies = [
  "e2e-protocol",
  "libc",
  "pci-host",
- "virtio-bindings",
 ]
 
 [[package]]

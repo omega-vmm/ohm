@@ -10,6 +10,7 @@ use pcie_link::ats::Translation;
 use pcie_link::tlp::{self, Completion, CplStatus, DecodeError, Request};
 use pcie_link::{Host, ROOT};
 use std::cell::{RefCell, RefMut};
+use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
@@ -48,6 +49,10 @@ pub struct RootComplex<C> {
     stall: fn(u64) -> bool,
     link: usize,
     upstream: Vec<Upstream>,
+    /// Cycles from a request of the device's to its completion.
+    latency: u64,
+    /// The completions to come, each with its cycle and link.
+    completions: VecDeque<(u64, usize, Vec<u32>)>,
 }
 
 /// What a link's requests reach.
@@ -107,6 +112,8 @@ impl<C: Chip> RootComplex<C> {
             stall: |_| false,
             link: 0,
             upstream: C::LINKS.iter().map(|_| Upstream::default()).collect(),
+            latency: 0,
+            completions: VecDeque::new(),
         }
     }
 
@@ -131,10 +138,17 @@ impl<C: Chip> RootComplex<C> {
         self.stall = stall;
     }
 
+    /// Completes each request of the device's `cycles` after it comes, as a
+    /// host's memory does; at once, unless set.
+    pub const fn set_latency(&mut self, cycles: u64) {
+        self.latency = cycles;
+    }
+
     pub fn reset(&mut self) {
         self.ep.reset();
         self.cycle += 4;
         self.upstream.iter_mut().for_each(|u| u.msis.clear());
+        self.completions.clear();
         debug!("endpoint reset");
     }
 
@@ -142,8 +156,81 @@ impl<C: Chip> RootComplex<C> {
     pub fn reset_link(&mut self) {
         self.ep.reset_link(self.link);
         self.cycle += 4;
-        self.upstream().msis.clear();
+        self.lose_link();
         debug!("link {} reset", self.link);
+    }
+
+    /// Holds the selected link in reset until `release_link`, while the
+    /// others run.
+    pub fn hold_link(&mut self) {
+        self.ep.hold_link(self.link);
+        self.lose_link();
+        debug!("link {} held in reset", self.link);
+    }
+
+    pub fn release_link(&mut self) {
+        self.ep.release_link(self.link);
+        debug!("link {} out of reset", self.link);
+    }
+
+    /// Loses what is on its way to the selected link.
+    fn lose_link(&mut self) {
+        self.upstream().msis.clear();
+        let link = self.link;
+        self.completions.retain(|&(_, l, _)| l != link);
+    }
+
+    /// Puts the posted `req` on the selected link, for the cycles run next.
+    pub fn queue(&mut self, req: &Request) {
+        assert!(req.is_posted(), "{req} expects a completion");
+        let tag = self.next_tag();
+        self.ep.send(self.link, req.encode(ROOT, tag));
+    }
+
+    /// Whether the device needs its clock, for what it does or what is on a
+    /// link.
+    pub fn busy(&self) -> bool {
+        self.ep.busy() || !self.completions.is_empty()
+    }
+
+    /// Runs `cycles` cycles, whether or not the device needs its clock.
+    pub fn run_for(&mut self, cycles: u64) {
+        for _ in 0..cycles {
+            for (link, tlp) in self.step() {
+                warn!("link {link}: unexpected completion {tlp:08x?}");
+            }
+        }
+        self.ep.flush_trace();
+    }
+
+    /// A cycle, in which the device's requests are served; returns the
+    /// completions it sent, each with its link.
+    fn step(&mut self) -> Vec<(usize, Vec<u32>)> {
+        while let Some((_, link, cpl)) = self.completions.pop_front_if(|c| c.0 <= self.cycle) {
+            self.ep.send(link, cpl);
+        }
+        let stall = (self.stall)(self.cycle);
+        let out = self.ep.cycle(stall);
+        self.cycle += 1;
+        let mut sent = Vec::new();
+        for (link, tlp) in out.into_iter().enumerate() {
+            let Some(tlp) = tlp else { continue };
+            if tlp::is_completion(&tlp) {
+                sent.push((link, tlp));
+                continue;
+            }
+            let upstream = &mut self.upstream[link];
+            upstream.requests.push(tlp::header(&tlp));
+            for cpl in pcie_link::serve(upstream, &tlp) {
+                if self.latency == 0 {
+                    self.ep.send(link, cpl);
+                } else {
+                    self.completions
+                        .push_back((self.cycle + self.latency, link, cpl));
+                }
+            }
+        }
+        sent
     }
 
     pub fn post(&mut self, req: &Request) {
@@ -220,7 +307,7 @@ impl<C: Chip> RootComplex<C> {
         }
         let mut rx: Vec<Vec<u32>> = Vec::new();
         let start = self.cycle;
-        while self.cycle == start || rx.len() < replies || self.ep.busy() {
+        while self.cycle == start || rx.len() < replies || self.busy() {
             let elapsed = self.cycle - start;
             if rx.len() < replies && elapsed > CPL_TIMEOUT {
                 self.ep.flush_trace();
@@ -230,18 +317,8 @@ impl<C: Chip> RootComplex<C> {
                 warn!("device still busy after {CLKREQ_LIMIT} cycles");
                 break;
             }
-            let stall = (self.stall)(self.cycle);
-            let out = self.ep.cycle(stall);
-            self.cycle += 1;
-            for (link, tlp) in out.into_iter().enumerate() {
-                let Some(tlp) = tlp else { continue };
-                if !tlp::is_completion(&tlp) {
-                    let upstream = &mut self.upstream[link];
-                    upstream.requests.push(tlp::header(&tlp));
-                    for cpl in pcie_link::serve(upstream, &tlp) {
-                        self.ep.send(link, cpl);
-                    }
-                } else if link == self.link {
+            for (link, tlp) in self.step() {
+                if link == self.link {
                     rx.push(tlp);
                 } else {
                     warn!("link {link}: unexpected completion {tlp:08x?}");
@@ -470,7 +547,9 @@ impl<C: Chip> Port<C> {
         rc
     }
 
-    fn bar(&self, addr: u64) -> u64 {
+    /// Where on the link `addr` of the port is: in its function's BAR0, or
+    /// itself. A VF's takes configuration reads to find.
+    pub fn bar(&self, addr: u64) -> u64 {
         let size = self.bar0_size();
         let Some(off) = addr.checked_sub(BAR0).filter(|&off| off < size) else {
             return addr;
