@@ -14,8 +14,9 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
-/// Cycles a request waits for its completion.
-const CPL_TIMEOUT: u64 = 1000;
+/// Cycles a request waits for its completion: longer than the device's own
+/// reads, 32 of 512 bytes, take the 64-bit link ahead of it.
+const CPL_TIMEOUT: u64 = 5000;
 const CLKREQ_LIMIT: u64 = 1 << 26;
 
 pub const EP_BDF: Bdf = Bdf::new(1, 0, 0);
@@ -238,19 +239,29 @@ impl<C: Chip> RootComplex<C> {
         let tag = self.next_tag();
         let tx = req.encode(ROOT, tag);
         debug!("-> {req}  tag {tag}  {tx:08x?}");
-        self.exchange(&[&tx], 0);
+        self.exchange(&[&tx], 0, true);
     }
 
     /// The completion of `req`; of a read completed in several, one with
     /// all their data and the first's Byte Count and Lower Address, failed
     /// if one did.
     pub fn request(&mut self, req: &Request) -> Result<Completion, RcError> {
+        self.complete(req, true)
+    }
+
+    /// `request`, back as soon as its completion is, whatever the device is
+    /// still doing.
+    pub fn request_amid(&mut self, req: &Request) -> Result<Completion, RcError> {
+        self.complete(req, false)
+    }
+
+    fn complete(&mut self, req: &Request, settle: bool) -> Result<Completion, RcError> {
         assert!(!req.is_posted(), "{req} gets no completion");
         let tag = self.next_tag();
         let tx = req.encode(ROOT, tag);
         debug!("-> {req}  tag {tag}  {tx:08x?}");
         let start = self.cycle;
-        let rx = self.exchange(&[&tx], 1).filter(|rx| !rx.is_empty());
+        let rx = self.exchange(&[&tx], 1, settle).filter(|rx| !rx.is_empty());
         let rx = rx.ok_or_else(|| {
             warn!("completion timeout for {req}");
             RcError::Timeout
@@ -295,19 +306,20 @@ impl<C: Chip> RootComplex<C> {
         for tlp in &tlps {
             debug!("-> {tlp:08x?}");
         }
-        self.exchange(&tlps, replies)
+        self.exchange(&tlps, replies, true)
     }
 
     /// Sends `tx` and runs, at least a cycle, until `replies` completions
-    /// are back and the device no longer needs its clock, serving the
-    /// device's own requests meanwhile. None if the completions do not come.
-    fn exchange(&mut self, tx: &[&[u32]], replies: usize) -> Option<Vec<Vec<u32>>> {
+    /// are back and, to `settle`, the device no longer needs its clock,
+    /// serving the device's own requests meanwhile. None if the completions
+    /// do not come.
+    fn exchange(&mut self, tx: &[&[u32]], replies: usize, settle: bool) -> Option<Vec<Vec<u32>>> {
         for tlp in tx {
             self.ep.send(self.link, tlp.to_vec());
         }
         let mut rx: Vec<Vec<u32>> = Vec::new();
         let start = self.cycle;
-        while self.cycle == start || rx.len() < replies || self.busy() {
+        while self.cycle == start || rx.len() < replies || (settle && self.busy()) {
             let elapsed = self.cycle - start;
             if rx.len() < replies && elapsed > CPL_TIMEOUT {
                 self.ep.flush_trace();
@@ -330,7 +342,7 @@ impl<C: Chip> RootComplex<C> {
     }
 
     pub fn run(&mut self) {
-        self.exchange(&[], 0);
+        self.exchange(&[], 0, true);
     }
 
     /// Reads `data` from memory at `addr`, a request for each 4 KiB page;

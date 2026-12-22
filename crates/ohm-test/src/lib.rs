@@ -6,7 +6,8 @@
 //! from its `Memory` and keeps what the chip asked of it; `Port` is a
 //! function of a chip as its driver has it. `PcieLink` is the chip's
 //! server on a thread of its own, at the far end of a link. `App` is the
-//! device that tests of the AXI bridges drive.
+//! device that tests of the AXI bridges drive. `wide` is a host to measure a
+//! chip's rate by.
 
 mod app;
 #[doc(hidden)]
@@ -14,6 +15,7 @@ pub mod conformance;
 mod link;
 pub mod mem;
 pub mod rc;
+pub mod wide;
 
 pub use app::{App, AppReq, Dma, IDENTITY, SECOND};
 pub use link::PcieLink;

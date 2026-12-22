@@ -145,8 +145,10 @@ pub struct SlaveOut {
     pub rlast: bool,
 }
 
-/// Bursts each agent keeps outstanding.
+/// Bursts a `Master` keeps outstanding, and those a `Slave` takes, which
+/// leaves the limit to what answers them.
 const OUTSTANDING: usize = 16;
+const TAKEN: usize = 256;
 
 /// The lane of the DW at `addr` on a bus `width` DWs wide.
 const fn lane(addr: u64, width: usize) -> usize {
@@ -417,9 +419,9 @@ impl Slave {
     /// The signals to drive this cycle.
     pub fn drive(&self) -> SlaveOut {
         let mut s = SlaveOut {
-            awready: self.aw.len() < OUTSTANDING,
+            awready: self.aw.len() < TAKEN,
             wready: !self.aw.is_empty(),
-            arready: self.ar.len() < OUTSTANDING,
+            arready: self.ar.len() < TAKEN,
             ..SlaveOut::default()
         };
         if let Some(&(id, resp)) = self.b.front() {
