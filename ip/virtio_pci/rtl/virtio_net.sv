@@ -9,7 +9,8 @@
 // none: one that comes while it does is dropped, as are frames shorter than
 // an Ethernet header, longer than 1514 bytes, or too long for their receive
 // chain. eth_rx_abort, the reset of what sends on eth_rx_*, drops the frame
-// coming in, whose end will not come. With TAG, a frame each way has a DW
+// coming in, whose end will not come; a frame that comes in during rst_n is
+// dropped to its end, which may come after. With TAG, a frame each way has a DW
 // ahead of it, a switch's tag, on eth_*_tag throughout, which these lengths
 // leave out.
 //
@@ -231,6 +232,14 @@ module virtio_net #(
     end
   end
 
+  // Where in a frame the sender is, which this end's reset leaves.
+  always_ff @(posedge clk) begin
+    if (eth_rx_abort) rx_mid_q <= 1'b0;
+    else if (rx_beat) rx_mid_q <= !eth_rx_last;
+    if (!rst_n) rx_drop_q <= 1'b1;
+    else if (rx_beat) rx_drop_q <= !rx_keep;
+  end
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       state_q   <= N_IDLE;
@@ -239,7 +248,6 @@ module virtio_net #(
       tx_full_q <= 1'b0;
       tx_v_q    <= 1'b0;
       rx_full_q <= '0;
-      rx_mid_q  <= 1'b0;
       rx_long_q <= 1'b0;
       rx_n_q    <= '0;
       rx_k_q    <= '0;
@@ -274,15 +282,12 @@ module virtio_net #(
       if (eth_tx_valid && eth_tx_ready && eth_tx_last) tx_full_q <= 1'b0;
 
       if (eth_rx_abort) begin
-        rx_mid_q  <= 1'b0;
         rx_long_q <= 1'b0;
         rx_n_q    <= '0;
         rx_k_q    <= '0;
       end
       if (rx_beat) begin
-        rx_mid_q  <= !eth_rx_last;
         rx_pair_q <= rx_pair;
-        rx_drop_q <= !rx_keep;
         if (rx_in) rx_k_q <= rx_k_q + 1'b1;
         if (rx_n > 12'(MAX_LEN)) rx_long_q <= 1'b1;
         rx_n_q <= rx_n;
