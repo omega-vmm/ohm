@@ -60,7 +60,7 @@ module virtio_used
     logic [31:0] len;
   } done_t;
 
-  typedef enum logic [2:0] {U_PICK, U_LOAD, U_READ, U_ID, U_LEN, U_NEXT, U_FLUSH, U_INDEX} state_t;
+  typedef enum logic [3:0] {U_PICK, U_LOAD, U_ADD, U_READ, U_ID, U_LEN, U_NEXT, U_FLUSH, U_INDEX} state_t;
 
   function automatic int fn(input logic [QW-1:0] q);
     return int'(q) / NQ;
@@ -160,7 +160,9 @@ module virtio_used
   assign slot  = used[SW-1:0];
   assign place = used & mask_q;
 
+  // A cycle behind used: U_ADD waits for a batch's first, U_NEXT for others.
   virtio_plus u_element (
+      .clk,
       .a  ({2'd0, ring_q}),
       .b  ({15'd0, place, 1'b1}),
       .sum(element)
@@ -242,8 +244,10 @@ module virtio_used
           used    <= used_q[q_q];
           mask_q  <= q_mask[q_q];
           ring_q  <= q_device[q_q];
-          state_q <= U_READ;
+          state_q <= U_ADD;
         end
+
+        U_ADD: state_q <= U_READ;
 
         U_READ: begin
           done_q[q_q][slot] <= 1'b0;

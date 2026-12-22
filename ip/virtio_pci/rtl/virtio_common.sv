@@ -48,7 +48,7 @@ module virtio_common
   logic [63:0]   gf_q;
   logic [7:0]    status_q;
   logic [15:0]   config_vector_q, qselect_q;
-  logic          resetting_q;
+  logic          resetting_q, idle_q;
   logic [NQ-1:0] qenable_q;
   logic [15:0]   qsize_q[NQ], qvector_q[NQ];
   logic [63:0]   qdesc_q[NQ], qdriver_q[NQ], qdevice_q[NQ];
@@ -114,6 +114,7 @@ module virtio_common
     wr_data_q     <= wr_data;
     wr_biten_q    <= wr_biten;
     features_ok_q <= features_ok;
+    idle_q        <= rst_n && vq_idle;
   end
 
   assign wr_ack  = we;
@@ -121,7 +122,7 @@ module virtio_common
   assign features_ok   = (gf_q & ~FEATURES) == '0 && (gf_q & F_REQUIRED) == F_REQUIRED;
   assign driver_status = wv[7:0] & ~NEEDS_RESET & ~(features_ok_q ? 8'h0 : FEATURES_OK) |
                          status_q & NEEDS_RESET;
-  assign dev_reset     = resetting_q && vq_idle;
+  assign dev_reset     = resetting_q && idle_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n || dev_reset) begin

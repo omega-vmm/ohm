@@ -67,6 +67,7 @@ module virtio_seg
   );
 
   virtio_plus u_at (
+      .clk,
       .a  (rdata.addr),
       .b  (skip_q),
       .sum(at)
@@ -113,14 +114,14 @@ module virtio_seg
           write_q    <= rdata.write;
           more_q     <= rdata.more;
           next_q     <= rdata.next[CW-1:0];
-          seg_addr_q <= at;
           seg_left_q <= rdata.len - skip_q;
           past_q     <= {1'b0, skip_q} - {1'b0, rdata.len};
           state_q    <= S_SEEK;
         end
 
         S_SEEK: begin
-          to_page_q <= 13'h1000 - {1'b0, seg_addr_q[11:0]};
+          seg_addr_q <= at;
+          to_page_q  <= 13'h1000 - {1'b0, at[11:0]};
           if (!op_up_q || write_q != WRITE) begin
             state_q <= S_NIL;
           end else if (!past_q[32]) begin

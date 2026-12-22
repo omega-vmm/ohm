@@ -254,13 +254,15 @@ module virtio_write
     logic [31:0] value;
   } beat_t;
 
-  logic        first_q, few, few_q, last, plan, p_v_q, p_go;
+  logic        first_q, few, few_q, last, plan, p_v_q, p_go, n_v_q;
   logic [13:0] rest_q, rest;
   lane_t       lane;
   count_t      ends;
-  beat_t       p_q;
+  beat_t       p_q, planned, n_q;
 
-  assign plan    = put_v && (!p_v_q || p_go);
+  // Planned while there is room for one more after p_q, n_q, so that nothing
+  // waits on whether p_q goes.
+  assign plan    = put_v && !n_v_q;
   assign lane    = first_q ? put.lane : '0;
   assign rest    = first_q ? put.upto : rest_q;
   assign few     = first_q ? put.one : few_q;
@@ -268,33 +270,41 @@ module virtio_write
   assign ends    = few ? count_t'(rest) : count_t'(B);
   assign put_pop = plan && last;
 
+  assign planned = '{
+      used:    put.used,
+      lane:    lane,
+      upto:    ends,
+      n:       ends - count_t'(lane),
+      last:    last,
+      op_last: last && put.last,
+      nil:     put.nil,
+      err:     put.err,
+      rest:    put.rest,
+      at:      put.at,
+      fin:     put.fin,
+      value:   put.value
+  };
+
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       p_v_q   <= 1'b0;
+      n_v_q   <= 1'b0;
       first_q <= 1'b1;
     end else begin
-      if (plan) p_v_q <= 1'b1;
-      else if (p_go) p_v_q <= 1'b0;
+      if (!p_v_q || p_go) begin
+        p_v_q <= n_v_q || plan;
+        n_v_q <= 1'b0;
+      end else if (plan) begin
+        n_v_q <= 1'b1;
+      end
       if (plan) begin
         first_q <= last;
         rest_q  <= rest - 14'(B);
         few_q   <= rest <= 14'(2 * B);
-        p_q     <= '{
-            used:    put.used,
-            lane:    lane,
-            upto:    ends,
-            n:       ends - count_t'(lane),
-            last:    last,
-            op_last: last && put.last,
-            nil:     put.nil,
-            err:     put.err,
-            rest:    put.rest,
-            at:      put.at,
-            fin:     put.fin,
-            value:   put.value
-        };
       end
     end
+    if (!p_v_q || p_go) p_q <= n_v_q ? n_q : planned;
+    if (!n_v_q) n_q <= planned;
   end
 
   // The stream: up to four of its beats, the oldest from byte pos_q.

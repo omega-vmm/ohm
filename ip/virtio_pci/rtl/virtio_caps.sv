@@ -54,15 +54,12 @@ module virtio_caps #(
     return d;
   endfunction
 
+  // The lanes a window access takes, if its length is of a kind.
   function automatic logic [3:0] lanes(input logic near, input logic [1:0] off,
-                                       input logic [31:0] len);
-    case (len)
-      32'd1:   lanes = 4'b0001 << off[1:0];
-      32'd2:   lanes = off[0] ? 4'b0000 : 4'b0011 << off[1:0];
-      32'd4:   lanes = off[1:0] != 2'd0 ? 4'b0000 : 4'b1111;
-      default: lanes = 4'b0000;
-    endcase
-    if (!near) lanes = 4'b0000;
+                                       input logic [2:0] kind);
+    lanes = {4{near}} & ({4{kind[0]}} & 4'b0001 << off |
+                         {4{kind[1] && !off[0]}} & 4'b0011 << off |
+                         {4{kind[2] && off == 2'd0}});
   endfunction
 
   // Each function's window registers; fn's are those of the access.
@@ -72,10 +69,13 @@ module virtio_caps #(
   logic [31:0] off, len, data;
   localparam int FW = NF > 1 ? $clog2(NF) : 1;
 
-  // An access, a cycle after it comes; and of each function's window, the
-  // lanes it takes, none if it takes nothing, kept with its registers.
+  // An access, a cycle after it comes; and of each function's window, kept
+  // with its registers, whether it is in BAR0, by each, and its length is of
+  // 1, 2 or 4 bytes.
   logic [FW-1:0] fn, win_fn_q;
-  logic [3:0]  be, lanes_q[NF];
+  logic [3:0]  be;
+  logic        bar0_q[NF], near_q[NF];
+  logic [2:0]  kind_q[NF];
   logic        ours, win, rd_q, wr_q;
   logic [9:0]  dw_q;
   logic [31:0] wdata_q;
@@ -91,7 +91,7 @@ module virtio_caps #(
     wbe_q    <= cfg_ext_write_byte_enable;
   end
 
-  assign be   = lanes_q[fn];
+  assign be   = lanes(bar0_q[fn] && near_q[fn], off_q[fn][1:0], kind_q[fn]);
 
   // The registers as a write leaves them.
   logic [7:0]  bar_new;
@@ -148,7 +148,9 @@ module virtio_caps #(
         off_q[f]  <= '0;
         len_q[f]  <= '0;
         data_q[f] <= '0;
-        lanes_q[f] <= '0;
+        bar0_q[f] <= 1'b1;
+        near_q[f] <= 1'b1;
+        kind_q[f] <= '0;
       end
       aw_q                    <= 1'b0;
       w_q                     <= 1'b0;
@@ -170,7 +172,9 @@ module virtio_caps #(
       end
 
       if (wr_q && ours) begin
-        lanes_q[fn] <= lanes(bar_new == 8'd0 && off_new[31:BAR0_W] == '0, off_new[1:0], len_new);
+        bar0_q[fn] <= bar_new == 8'd0;
+        near_q[fn] <= off_new[31:BAR0_W] == '0;
+        kind_q[fn] <= {len_new == 32'd4, len_new == 32'd2, len_new == 32'd1};
         case (dw_q)
           R_BAR:   bar_q[fn] <= bar_new;
           R_OFF:   off_q[fn] <= off_new;

@@ -181,23 +181,26 @@ module virtio_ring
     );
   end
 
+  // Each a cycle behind what it adds: as Q_MIN has it, and t_sum_q says.
   virtio_plus u_ring_at (
+      .clk,
       .a  ({1'b0, driver_q}),
       .b  (32'(into_q)),
       .sum(ring_at)
   );
 
   virtio_plus u_step_at (
+      .clk,
       .a  ({4'd0, t_table_q}),
       .b  (32'(t_q.idx)),
       .sum(step_at)
   );
 
-  assign beat_n = 16'(B / 2) - 16'(q_addr_q[LB-1:1]);
+  assign beat_n = 16'(B / 2) - 16'(ring_at[LB-2:0]);
 
   // The chains' reads: each step waits its turn in a FIFO that has room for
   // every chain's.
-  logic        step_push, step_some, step_v, step_pop, s_v_q, s_up_q, s_drop, s_load, t_v_q;
+  logic        step_push, step_some, step_v, step_pop, s_v_q, s_up_q, s_drop, s_load, t_v_q, t_sum_q;
   step_t       step_in, push_step_q, step, s_q;
   logic        push_q;  // step_push and step_in, a cycle late
   logic [63:4] s_addr_q;
@@ -236,8 +239,8 @@ module virtio_ring
   assign take     = ar_valid && ar_ready;
   assign ar_addr  = take_s ? {s_addr_q, 4'd0} : {q_addr_q[63:2], 2'd0};
   assign ar_fn    = 3'(fn(take_s ? s_q.qid : q_q));
-  assign s_load   = t_v_q && (!s_v_q || s_drop || (take && take_s));
-  assign step_pop = step_v && !t_v_q;
+  assign s_load   = t_v_q && t_sum_q && (!s_v_q || s_drop || (take && take_s));
+  assign step_pop = step_v && (!t_v_q || s_load);
 
   always_comb begin
     read_in = '{
@@ -369,8 +372,10 @@ module virtio_ring
   assign good      = doing && rd_up_q && !bad;
   assign chain_end = good && is_desc_q && !desc.more;
   assign chain_on  = good && is_desc_q && desc.more && !in_beat;
+  // One that is bad brings its function down before another of its beat is
+  // looked at, which is then the last, whatever it is.
   assign item_last = is_heads_q ? n_left_q == (HW+1)'(1)
-                                       : !(good && is_desc_q && desc.more && in_beat);
+                                       : !(rd_up_q && is_desc_q && desc.more && in_beat);
   assign rd_pop    = doing && item_last;
 
   assign step_push = chain_on || (good && is_heads_q);
@@ -381,9 +386,22 @@ module virtio_ring
       first: rd.get == G_HEADS
   };
 
-  assign store_we   = good && is_desc_q;
-  assign store_addr = {rd.qid, idx_q};
-  assign store_desc = desc;
+  // What is kept of it is kept a cycle late: a chain is given, or its next
+  // step's beat comes, after that.
+  logic             slot_we_q;
+  logic [QW+SW-1:0] slot_at_q;
+  walk_t            slot_in_q;
+  logic             ended_q;
+
+  always_ff @(posedge clk) begin
+    store_we   <= rst_n && good && is_desc_q;
+    store_addr <= {rd.qid, idx_q};
+    store_desc <= desc;
+    slot_we_q  <= rst_n && good && is_desc_q && !(desc.more && in_beat);
+    ended_q    <= rst_n && chain_end;
+    slot_at_q  <= {rd.qid, slot_q};
+    slot_in_q  <= walked_to;
+  end
 
   // Each chain's slot: while it is read, how far; then, for what takes it.
   logic          walk_re;
@@ -397,9 +415,9 @@ module virtio_ring
       .W    ($bits(walk_t))
   ) u_slots (
       .clk,
-      .we   (chain_end || chain_on),
-      .waddr({rd.qid, slot_q}),
-      .wdata(walked_to),
+      .we   (slot_we_q),
+      .waddr(slot_at_q),
+      .wdata(slot_in_q),
       .re   (walk_re || slot_re),
       .raddr(walk_re ? {rd.qid, rd.slot} : slot_addr),
       .rdata(slot_walk)
@@ -450,7 +468,7 @@ module virtio_ring
     dropped     = NF'(s_drop) << fn(s_q.qid);
   end
 
-  assign work = ready != '0 || pick_q != Q_PICK || step_some || push_q || avail_we_q || t_v_q || s_v_q || open_q != '0 ||
+  assign work = ready != '0 || pick_q != Q_PICK || step_some || push_q || avail_we_q || ended_q || store_we || t_v_q || s_v_q || open_q != '0 ||
                 fail != '0 || isr_queue != '0 || irq_valid;
 
   always_ff @(posedge clk) begin
@@ -462,6 +480,7 @@ module virtio_ring
       avail_we_q <= 1'b0;
       s_v_q    <= 1'b0;
       t_v_q    <= 1'b0;
+      t_sum_q  <= 1'b0;
       last_s_q <= 1'b0;
       open_q   <= '0;
       walked   <= '0;
@@ -503,10 +522,10 @@ module virtio_ring
           left_q <= avail_at_q - next_at_q;
           room_q <= 16'(CHAINS) - (next_at_q - freed_at_q);
           ring_q <= mask_q - at_q + 16'd1;
-          q_addr_q <= ring_at[62:0];
           pick_q <= Q_MIN;
         end
         Q_MIN: begin
+          q_addr_q <= ring_at[62:0];
           some_q <= left_q < beat_n ? left_q[HW:0] : beat_n[HW:0];
           few_q  <= room_q < ring_q ? room_q : ring_q;
           pick_q <= Q_LEAST;
@@ -534,6 +553,7 @@ module virtio_ring
 
       // The chains' reads.
       if (take) last_s_q <= take_s;
+      t_sum_q <= t_v_q && !s_load;
       if (step_pop) begin
         t_v_q     <= 1'b1;
         t_q       <= step;
@@ -589,7 +609,7 @@ module virtio_ring
       avail_of_q <= rd.qid;
       avail_in_q  <= field;
       if (avail_we_q) avail_q[avail_of_q] <= avail_in_q;
-      if (chain_end) walked[rd.qid][slot_q] <= 1'b1;
+      if (ended_q) walked[slot_at_q[SW+:QW]][slot_at_q[SW-1:0]] <= 1'b1;
 
       for (int q = 0; q < N; q++) begin
         if (kick[q]) kick_q[q] <= 1'b1;
