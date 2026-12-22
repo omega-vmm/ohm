@@ -19,7 +19,7 @@ lint: toolchain ## rustfmt, Clippy, and `ohm check` on every chip
 
 test: toolchain templates ## Unit, simulator and conformance tests, and every chip's (no VM)
 	cargo test
-	$(foreach c,$(CHIPS),$(OHM) -C $(c) test &&) true
+	$(foreach c,$(CHIPS),$(OHM) -C $(c) test --sim &&) true
 
 templates: toolchain ## Make each of `ohm new`'s templates, and test it
 	rm -rf target/templates

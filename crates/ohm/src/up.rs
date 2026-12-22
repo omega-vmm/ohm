@@ -754,21 +754,20 @@ impl<'a> Up<'a> {
         Ok(Went::live("installed"))
     }
 
-    /// Waits until the guest has the chip's function, bound to its driver
-    /// if it has one.
+    /// Waits until the guest has the chip's function in rp0's slot, bound
+    /// to its driver if it has one.
     fn wait_bound(&self) -> Result<()> {
-        let pcie = &self.project.chip.manifest.pcie;
         let bound = if self.project.chip.resources.driver.is_some() {
             " && [ -e $d/driver ]"
         } else {
             ""
         };
+        let slot = crate::lab::SLOT;
         self.agent
             .run(&format!(
-                "for _ in $(seq 100); do for d in /sys/bus/pci/devices/*; do \
-                 [ $(cat $d/vendor) = {:#06x} ] && [ $(cat $d/device) = {:#06x} ]{bound} && exit 0; \
-                 done; sleep 0.1; done; exit 1",
-                pcie.vendor_id, pcie.device_id
+                "for _ in $(seq 100); do \
+                 d=/sys/bus/pci/devices/$(cat /sys/bus/pci/slots/{slot}/address).0; \
+                 [ -e $d ]{bound} && exit 0; sleep 0.1; done; exit 1"
             ))
             .context("the chip did not come back")?;
         Ok(())

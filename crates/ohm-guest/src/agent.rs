@@ -4,11 +4,10 @@
 //!
 //! - `load NAME LEN`, then the LEN bytes of module NAME: loads it in place
 //!   of the one loaded, unless that one is the same.
-//! - `unplug [VENDOR:DEVICE]`: removes the devices of each hot-plug slot,
-//!   or of each that holds a function of those IDs, 4 hex digits each,
-//!   while they can
-//!   still answer, before their cards are swapped. A driver may not let go
-//!   of a device that is gone: virtio's waits on it.
+//! - `unplug [SLOT]`: removes the devices of each hot-plug slot, or of slot
+//!   SLOT, as `/sys/bus/pci/slots` names it, while they can still answer,
+//!   before their cards are swapped. A driver may not let go of a device
+//!   that is gone: virtio's waits on it.
 //! - `put MODE LEN PATH`, then the LEN bytes of the file: writes it at
 //!   PATH, with permissions MODE, in octal, and the directories it needs.
 //! - `exec LEN`, then the LEN bytes of a shell command: runs it as root,
@@ -84,10 +83,7 @@ fn serve(stream: &File) {
             Err(e) => Err(anyhow!("{addr}: {e}")),
         },
         ["unplug"] => unplug(None),
-        ["unplug", ids] => match ids.split_once(':') {
-            Some((vendor, device)) => unplug(Some((vendor, device))),
-            None => Err(anyhow!("no IDs {ids:?}: VENDOR:DEVICE")),
-        },
+        ["unplug", slot] => unplug(Some(slot)),
         _ => Err(anyhow!("no request {:?}", request.trim_end())),
     };
     let reply = reply.map_or_else(|e| format!("{e:#}"), |()| "ok".to_owned());
@@ -189,13 +185,13 @@ fn load(reader: &mut impl Read, name: &str, len: u64) -> Result<()> {
 }
 
 /// Removes the functions of each hot-plug slot, the last first.
-fn unplug(ids: Option<(&str, &str)>) -> Result<()> {
-    // As sysfs has them: 0x1234.
-    let has = |function: &Path, file: &str, id: &str| {
-        std::fs::read_to_string(function.join(file)).is_ok_and(|v| v.trim() == format!("0x{id}"))
-    };
+fn unplug(only: Option<&str>) -> Result<()> {
     for slot in std::fs::read_dir("/sys/bus/pci/slots")? {
-        let Ok(address) = std::fs::read_to_string(slot?.path().join("address")) else {
+        let slot = slot?;
+        if only.is_some_and(|o| slot.file_name() != o) {
+            continue;
+        }
+        let Ok(address) = std::fs::read_to_string(slot.path().join("address")) else {
             continue;
         };
         let prefix = format!("{}.", address.trim_end());
@@ -206,12 +202,6 @@ fn unplug(ids: Option<(&str, &str)>) -> Result<()> {
                     .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
             })
             .collect();
-        let wanted = ids.is_none_or(|(vendor, device)| {
-            (functions.iter()).any(|f| has(f, "vendor", vendor) && has(f, "device", device))
-        });
-        if !wanted {
-            continue;
-        }
         functions.sort();
         for function in functions.iter().rev() {
             let remove = function.join("remove");

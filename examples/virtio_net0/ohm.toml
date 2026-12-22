@@ -19,3 +19,6 @@ class-code = 0x020000
 subsystem-vendor-id = 0x1234
 bar0 = 0x2000
 msix = { vectors = 3, table-offset = 0x1000 }
+
+[check.e2e]
+run = "e2e-guest virtio-net"

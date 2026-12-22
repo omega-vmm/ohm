@@ -38,6 +38,11 @@ const POWEROFF: Duration = Duration::from_mins(1);
 /// How long a server has for its link to listen.
 const LISTEN: Duration = Duration::from_secs(10);
 
+/// The guest's name of rp0's hot-plug slot, where the chip is: omega-vmm
+/// numbers its root ports' slots from 1, in order. The lab's disks, which
+/// may be functions of the chip's IDs, are in the slots after it.
+pub(crate) const SLOT: &str = "1";
+
 /// The chip's lab, in `target/lab/`.
 #[derive(Clone)]
 pub(crate) struct Lab {
@@ -205,8 +210,6 @@ impl Lab {
 /// The chip's server in a lab, and how to start another.
 struct Slot {
     program: PathBuf,
-    /// The chip's function's vendor and device, whose slot is swapped.
-    ids: (u16, u16),
     args: Vec<OsString>,
     log: PathBuf,
     server: Kill,
@@ -259,7 +262,7 @@ impl Slot {
         let server = Self::start(&self.program, &self.args, &self.log, &link, generation)?;
         // Without the agent, a driver that lets go of a device gone still
         // lets go.
-        drop(Agent::new(vsock).unplug(Some(self.ids)));
+        drop(Agent::new(vsock).unplug(Some(SLOT)));
         let addr = format!("addr=unix:{}", link.display());
         remote(omega_vmm, api, &["plug", "rp0", "--pcie-link", &addr])?;
         drop(fs::remove_file(&self.link));
@@ -291,12 +294,10 @@ pub(crate) fn serve(
         drop(fs::remove_file(socket));
     }
     let link = lab.path("link-0.sock");
-    let pcie = &project.chip.manifest.pcie;
     let log = lab.path("server.log");
     let slot = Arc::new(Mutex::new(Slot {
         server: Slot::start(program, args, &log, &link, 0)?,
         program: program.to_owned(),
-        ids: (pcie.vendor_id, pcie.device_id),
         args: args.to_owned(),
         log,
         link: link.clone(),

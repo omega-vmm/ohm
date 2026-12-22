@@ -11,14 +11,14 @@ publish = false
 anyhow = "1.0.105"
 cc = "1.14.0"
 clap = { version = "4.6.10", features = ["derive"] }
-e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
-e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
-e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
+e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
+e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 env_logger = "0.11.13"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 libc = "0.2.191"
 log = "0.4.35"
-nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 ohm-build = { path = "crates/ohm-build" }
 ohm-cache = { path = "crates/ohm-cache" }
 ohm-package = { path = "crates/ohm-package" }
@@ -27,23 +27,23 @@ ohm-sim = { path = "crates/ohm-sim" }
 ohm-test = { path = "crates/ohm-test" }
 ohm-toolchain = { path = "crates/ohm-toolchain" }
 ohm-verilator = { path = "crates/ohm-verilator" }
-pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
-pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+pci-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
+pci-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 pcie-axi-bridge = { path = "ip/pcie_axi_bridge" }
-pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+pcie-link = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 semver = { version = "1.0.27", features = ["serde"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+tap = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 tar = "0.4.47"
 thiserror = "2.0.21"
 toml = "1.2.3"
 toml_edit = "0.25.22"
 ureq = "3.6.0"
 virtio-bindings = "0.2.7"
-virtio-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
-virtio-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "2e34dfb6db6840de4bb72d1ff227e7dee2d74421" }
+virtio-host = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
+virtio-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 yaml-rust2 = "0.13.2"
 
 [workspace.lints.rust]

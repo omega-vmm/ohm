@@ -72,13 +72,11 @@ impl Agent {
         self.ask(&format!("load {name} {}\n", module.len()), module)
     }
 
-    /// Removes the devices of each hot-plug slot, or of each that holds a
-    /// function of `ids`, vendor and device, before their cards are swapped.
-    pub(crate) fn unplug(&self, ids: Option<(u16, u16)>) -> Result<()> {
-        match ids {
-            Some((vendor, device)) => self.ask(&format!("unplug {vendor:04x}:{device:04x}\n"), &[]),
-            None => self.ask("unplug\n", &[]),
-        }
+    /// Removes the devices of each hot-plug slot, or of slot `slot`, as the
+    /// guest names it, before their cards are swapped.
+    pub(crate) fn unplug(&self, slot: Option<&str>) -> Result<()> {
+        let request = slot.map_or_else(|| "unplug\n".to_owned(), |s| format!("unplug {s}\n"));
+        self.ask(&request, &[])
     }
 
     /// Writes `bytes` to `path` in the guest, with permissions `mode`.
