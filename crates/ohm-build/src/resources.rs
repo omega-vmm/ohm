@@ -1,0 +1,204 @@
+//! A chip's resources: what `ohm up` builds and makes live in a lab, each
+//! from its inputs, in the tables of `ohm.toml` beside `[chip]`. A chip
+//! needs a table only to differ from its defaults: `driver/`, a
+//! `Dockerfile` and `chart/` are each a resource of their own without one.
+//!
+//! ```toml
+//! [hw]
+//! trigger = "manual"              # only when asked: a slow build
+//!
+//! [image.tensor0]                 # ./Dockerfile, pushed as ohm.local/tensor0
+//! inputs = ["pytorch/", "driver/tensor0.h", "guest/", "mnist/"]
+//! # Changes to only these are copied into the running containers.
+//! live = { sync = { "guest/" = "/opt/tensor0/" }, run = "kill -HUP 1" }
+//! ```
+
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// When a resource updates.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Trigger {
+    /// Whenever its inputs change.
+    #[default]
+    Auto,
+    /// Only when asked.
+    Manual,
+}
+
+/// `[hw]`: the chip's server, built from its packages.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hw {
+    #[serde(default)]
+    pub trigger: Trigger,
+}
+
+/// `[driver]`: the kernel module of `driver/`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Driver {
+    #[serde(default)]
+    pub trigger: Trigger,
+}
+
+/// `[image.NAME]`: an image, built with Docker and pushed to ohm's
+/// registry as `ohm.local/NAME`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    /// Its Dockerfile, in the chip's directory: `Dockerfile` unless set.
+    #[serde(default = "Image::default_dockerfile")]
+    pub dockerfile: PathBuf,
+    /// Its build's context, in the chip's directory: the chip's directory
+    /// unless set.
+    #[serde(default = "Image::default_context")]
+    pub context: PathBuf,
+    /// The files and directories whose change updates it: its context, but
+    /// `target/`, unless set.
+    pub inputs: Option<Vec<PathBuf>>,
+    pub live: Option<Live>,
+    #[serde(default)]
+    pub trigger: Trigger,
+}
+
+impl Image {
+    fn default_dockerfile() -> PathBuf {
+        PathBuf::from("Dockerfile")
+    }
+
+    fn default_context() -> PathBuf {
+        PathBuf::from(".")
+    }
+}
+
+/// An image's live update.
+///
+/// When only files under `sync`'s directories change, they are copied into
+/// each running container of the image, and `run` runs there after them;
+/// a change to anything else rebuilds it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Live {
+    /// Each directory of the chip's, and where its files go in a container.
+    pub sync: BTreeMap<PathBuf, String>,
+    /// A shell command, run in each container once its files are there:
+    /// one that has its server take up the new files, say.
+    pub run: Option<String>,
+}
+
+impl Live {
+    /// Where `path`, of the chip in `dir`, goes in a container, if it is
+    /// under one of `sync`'s directories.
+    #[must_use]
+    pub fn target(&self, dir: &Path, path: &Path) -> Option<String> {
+        self.sync.iter().find_map(|(from, to)| {
+            let rest = path.strip_prefix(dir.join(from)).ok()?;
+            let to = to.trim_end_matches('/');
+            Some(format!("{to}/{}", rest.to_string_lossy()))
+        })
+    }
+}
+
+/// `[chart]`: a Helm chart, installed as the release the chip's name names.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chart {
+    /// Its directory, in the chip's: `chart/` unless set.
+    #[serde(default = "Chart::default_dir")]
+    pub dir: PathBuf,
+    #[serde(default)]
+    pub trigger: Trigger,
+}
+
+impl Chart {
+    fn default_dir() -> PathBuf {
+        PathBuf::from("chart")
+    }
+}
+
+/// A chip's resources but its hardware's, which every chip has.
+#[derive(Clone, Debug, Default)]
+pub struct Resources {
+    pub hw: Hw,
+    /// Its driver's table, if it has a driver.
+    pub driver: Option<Driver>,
+    pub images: BTreeMap<String, Image>,
+    pub chart: Option<Chart>,
+}
+
+impl Resources {
+    /// The resources of `tables`, those of `ohm.toml` beside `[chip]`, of
+    /// the chip `name` in `dir`, with the defaults of what is there.
+    pub(crate) fn of(tables: &toml::Table, name: &str, dir: &Path) -> Result<Self, String> {
+        fn table<T: for<'de> Deserialize<'de>>(
+            tables: &toml::Table,
+            key: &str,
+        ) -> Result<Option<T>, String> {
+            (tables.get(key).cloned())
+                .map(|t| t.try_into().map_err(|e| format!("[{key}]: {e}")))
+                .transpose()
+        }
+        let hw = table(tables, "hw")?.unwrap_or_default();
+        let driver = (table(tables, "driver")?)
+            .or_else(|| dir.join("driver/Kbuild").is_file().then(Driver::default));
+        let mut images: BTreeMap<String, Image> = table(tables, "image")?.unwrap_or_default();
+        if images.is_empty() && dir.join("Dockerfile").is_file() {
+            let image = Image {
+                dockerfile: Image::default_dockerfile(),
+                context: Image::default_context(),
+                inputs: None,
+                live: None,
+                trigger: Trigger::Auto,
+            };
+            images.insert(name.to_owned(), image);
+        }
+        let chart = table(tables, "chart")?.or_else(|| {
+            dir.join("chart/Chart.yaml").is_file().then(|| Chart {
+                dir: Chart::default_dir(),
+                trigger: Trigger::Auto,
+            })
+        });
+        Ok(Self {
+            hw,
+            driver,
+            images,
+            chart,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sync_directory_maps_its_files() {
+        let live: Live =
+            toml::from_str("sync = { \"guest/\" = \"/opt/x/\" }\nrun = \"kill -HUP 1\"").unwrap();
+        let dir = Path::new("/c");
+        assert_eq!(
+            live.target(dir, Path::new("/c/guest/a/b.py")).as_deref(),
+            Some("/opt/x/a/b.py")
+        );
+        assert_eq!(live.target(dir, Path::new("/c/pytorch/x.cpp")), None);
+    }
+
+    #[test]
+    fn tables_override_what_is_there() {
+        let tables: toml::Table = toml::from_str(
+            "[image.a]\ninputs = [\"src/\"]\ntrigger = \"manual\"\n[hw]\ntrigger = \"manual\"",
+        )
+        .unwrap();
+        let resources = Resources::of(&tables, "x", Path::new("/nowhere")).unwrap();
+        assert_eq!(resources.hw.trigger, Trigger::Manual);
+        assert_eq!(resources.images["a"].trigger, Trigger::Manual);
+        assert_eq!(resources.images["a"].dockerfile, Path::new("Dockerfile"));
+        assert!(resources.driver.is_none() && resources.chart.is_none());
+        assert!(
+            Resources::of(&toml::from_str("[hw]\nx = 1").unwrap(), "x", Path::new("/")).is_err()
+        );
+    }
+}

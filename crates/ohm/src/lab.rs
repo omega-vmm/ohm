@@ -1,52 +1,46 @@
 //! A lab: a long-lived guest on Ubuntu with Kubernetes, booted from the
-//! base disk, with the chip's server on the link of its root port rp0.
-//! `ohm up` boots it, or finds it running, and makes the chip live in it:
-//! the chip's guest files in `/opt/ohm/bin`, its driver loaded, its image
-//! in the registry and its chart installed. It runs until `ohm down`.
+//! base disk, with the chip's server on the link of its root port rp0. `ohm
+//! up` boots it and keeps the chip live in it; it runs until `ohm down`.
 //!
 //! A lab's state is in the chip's `target/lab/`: its disk, a copy of the
 //! base, and containerd's disk of images, which last from boot to boot until
-//! `ohm lab reset`; its sockets, and the logs of its console, its server and
-//! its supervisor. The supervisor is ohm itself, `ohm lab serve`, in a
-//! session of its own: it starts the server, omega-vmm and the bridge to
-//! the registry, and once the guest powers off, stops the server and leaves.
+//! `ohm lab reset`; what is live in it, in `live/`; its sockets, and the
+//! logs of its console, its server and its supervisor. The supervisor is
+//! ohm itself, `ohm lab serve`, in a session of its own: it starts the
+//! server, omega-vmm and the bridge to the registry; swaps the server for a
+//! new build when `ohm up` asks, on its control socket; and once the guest
+//! powers off, stops the server and leaves.
 
 use crate::agent::Agent;
 use crate::base::{self, Base};
-use crate::image::Kubernetes;
-use crate::project::{self, Project};
+use crate::project::Project;
 use crate::ui;
-use crate::vm::Guest;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use ohm_build::{Chip, Kit};
-use ohm_toolchain::Component;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, IsTerminal, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, TcpStream};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long a booting lab's agent and Kubernetes have to come up.
+/// How long a booting lab's agent has to answer.
 const BOOT: Duration = Duration::from_mins(3);
-
-/// How long a chart's pods have to be ready.
-const INSTALL: u32 = 120;
 
 /// How long a lab has to power off before it is killed.
 const POWEROFF: Duration = Duration::from_mins(1);
 
-/// The guest's directory of the chip's guest files, in each command's
-/// `PATH`.
-const BIN: &str = "/opt/ohm/bin";
+/// How long a server has for its link to listen.
+const LISTEN: Duration = Duration::from_secs(10);
 
 /// The chip's lab, in `target/lab/`.
 pub(crate) struct Lab {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
 }
 
 impl Lab {
@@ -56,11 +50,11 @@ impl Lab {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 
-    fn agent(&self) -> Agent {
+    pub(crate) fn agent(&self) -> Agent {
         Agent::new(&self.path("vsock"))
     }
 
@@ -75,12 +69,14 @@ impl Lab {
         (unsafe { libc::kill(pid, 0) } == 0).then_some(pid)
     }
 
+    /// Whether the lab is running.
+    pub(crate) fn is_running(&self) -> bool {
+        self.supervisor().is_some()
+    }
+
     /// The running lab's agent.
     fn running(&self) -> Result<Agent> {
-        ensure!(
-            self.supervisor().is_some(),
-            "no lab is running: `ohm up` starts one"
-        );
+        ensure!(self.is_running(), "no lab is running: `ohm up` starts one");
         Ok(self.agent())
     }
 
@@ -92,198 +88,156 @@ impl Lab {
             let lines: Vec<_> = text.lines().collect();
             if !lines.is_empty() {
                 tail.push(format!("{name}:"));
-                tail.extend(
-                    lines[lines.len().saturating_sub(15)..]
-                        .iter()
-                        .map(|l| (*l).to_owned()),
-                );
+                let last = &lines[lines.len().saturating_sub(15)..];
+                tail.extend(last.iter().map(|l| (*l).to_owned()));
             }
         }
         tail.join("\n")
     }
-}
 
-/// `ohm up`: boots the chip's lab unless it is running, and makes the chip
-/// live in it.
-pub(crate) fn up(kit: &Kit, project: &Project, server_args: &[OsString]) -> Result<()> {
-    let manifest = &project.chip.manifest;
-    ensure!(
-        manifest.link.is_empty(),
-        "a lab holds one chip on one link, and {} has more",
-        project.name()
-    );
-    let start = Instant::now();
-    let lab = Lab::of(&project.chip);
-    project::install(kit, &[Component::Ubuntu])?;
-    let guest = Guest::prepare(kit, project, true)?;
-    let program = project.server(kit)?;
-    fs::create_dir_all(&lab.dir)?;
-    let kubernetes = Kubernetes::prepare(
-        kit,
-        &project.chip,
-        project.chip.dockerfile().as_deref(),
-        &project.out,
-        &lab.path("images.ext4"),
-    )?;
-    let base = base::ensure(kit)?;
-    let agent = lab.agent();
-    if lab.supervisor().is_none() {
-        boot(
-            project,
-            &lab,
-            &base,
-            &guest,
-            &program,
-            &kubernetes,
-            server_args,
-        )?;
+    /// Boots the lab: starts its supervisor, `ohm lab serve`, in a session
+    /// of its own, on a new disk of `base`'s unless it has one, with
+    /// `ohm_guest` in the guest and `program`, with `args`, the chip's
+    /// server; and waits until the guest's agent answers.
+    pub(crate) fn boot(
+        &self,
+        project: &Project,
+        base: &Base,
+        ohm_guest: &Path,
+        program: &Path,
+        registry: &str,
+        args: &[OsString],
+    ) -> Result<()> {
+        let disk = self.path("disk.raw");
+        if !disk.exists() {
+            base::copy_disk(&base.disk, &disk)?;
+        }
+        let ohm = self.path("ohm");
+        drop(fs::remove_dir_all(&ohm));
+        fs::create_dir_all(&ohm)?;
+        fs::copy(ohm_guest, ohm.join("ohm-guest"))?;
+        base::iso9660(&ohm, "OHM", &self.path("ohm.iso"))?;
+        let mut supervisor = Command::new(std::env::current_exe()?);
+        supervisor
+            .arg("-C")
+            .arg(&project.chip.dir)
+            .args(["lab", "serve", "--registry", registry, "--server"])
+            .arg(program)
+            .arg("--")
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(self.path("lab.log"))?);
+        let new_session = || {
+            // SAFETY: setsid takes no pointers, and is async-signal-safe.
+            if unsafe { libc::setsid() } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        // SAFETY: what runs after the fork, `new_session`, only calls setsid.
+        unsafe { supervisor.pre_exec(new_session) };
+        let supervisor = supervisor.spawn().context("ohm lab serve")?;
+        fs::write(self.path("pid"), supervisor.id().to_string())?;
+        let agent = self.agent();
         let deadline = Instant::now() + BOOT;
         while !agent.answers() {
-            if lab.supervisor().is_none() || Instant::now() > deadline {
-                bail!("the lab did not come up:\n{}", lab.tail());
+            if !self.is_running() || Instant::now() > deadline {
+                bail!("the lab did not come up:\n{}", self.tail());
             }
             thread::sleep(Duration::from_millis(200));
         }
-    }
-    for file in &guest.files {
-        let name = file.file_name().context("a guest file's name")?;
-        let path = format!("{BIN}/{}", name.to_string_lossy());
-        agent.put(&path, 0o755, &fs::read(file)?)?;
-    }
-    if let Some(driver) = &guest.driver {
-        ui::status("Loading", &format!("driver {}", driver.name));
-        agent.load(&driver.name, &fs::read(driver.module())?)?;
-    }
-    ui::status("Waiting", "for the lab's pods");
-    let deadline = Instant::now() + BOOT;
-    while !ready(&agent)? {
-        ensure!(
-            Instant::now() < deadline,
-            "Kubernetes did not come up:\n{}",
-            agent
-                .run("kubectl get pods --all-namespaces")
-                .unwrap_or_default()
-        );
-        thread::sleep(Duration::from_millis(250));
-    }
-    // Those the last power-off ended, which their controllers replaced.
-    agent.run(
-        "kubectl delete pods --all-namespaces --field-selector status.phase=Succeeded; \
-         kubectl delete pods --all-namespaces --field-selector status.phase=Failed",
-    )?;
-    if let Some(chart) = &kubernetes.chart {
-        let release = chart.file_stem().context("a chart's name")?;
-        let release = release.to_string_lossy();
-        ui::status("Installing", &format!("chart {release}"));
-        let path = format!("/var/lib/ohm/{release}.tgz");
-        agent.put(&path, 0o644, &fs::read(chart)?)?;
-        agent.run(&format!(
-            "helm upgrade --install {release} {path} --wait --timeout {INSTALL}s > /dev/null || \
-             {{ kubectl get pods --all-namespaces --output wide; \
-             kubectl get events --all-namespaces --field-selector type=Warning; \
-             for pod in $(kubectl get pods --output name); do \
-             kubectl logs $pod --all-containers --prefix --tail 20; done; false; }}"
-        ))?;
-    }
-    ui::status(
-        "Ready",
-        &format!("{}'s lab in {}", project.name(), ui::since(start)),
-    );
-    Ok(())
-}
-
-/// Whether Kubernetes in the lab has come up since the lab booted: each of
-/// its pods is Ready, as of this boot, its DNS server's among them, or has
-/// ended. The pods' state outlasts a boot, so a pod Ready since before it
-/// has yet to start again. A pod that has ended runs no more: its
-/// controller, if it has one, starts another, as for those the last
-/// power-off ended.
-fn ready(agent: &Agent) -> Result<bool> {
-    let Ok(out) = agent.run(
-        "date --utc --date @$(( $(date +%s) - $(cut -d. -f1 /proc/uptime) )) +%FT%TZ; \
-         kubectl get pods --all-namespaces --output json 2> /dev/null",
-    ) else {
-        return Ok(false);
-    };
-    let (boot, pods) = out.split_once('\n').context("the lab's time of boot")?;
-    let pods: serde_json::Value = serde_json::from_str(pods)?;
-    let pods = pods["items"].as_array().context("the lab's pods")?;
-    let done = |pod: &serde_json::Value| {
-        matches!(
-            pod["status"]["phase"].as_str(),
-            Some("Succeeded" | "Failed")
-        )
-    };
-    let up = |pod: &serde_json::Value| {
-        let conditions = pod["status"]["conditions"].as_array();
-        conditions.into_iter().flatten().any(|c| {
-            c["type"] == "Ready"
-                && c["status"] == "True"
-                && c["lastTransitionTime"].as_str().is_some_and(|t| t >= boot)
-        })
-    };
-    let dns = pods
-        .iter()
-        .any(|p| p["metadata"]["labels"]["k8s-app"] == "kube-dns" && up(p));
-    Ok(dns && pods.iter().all(|p| done(p) || up(p)))
-}
-
-/// Starts `lab`'s supervisor, `ohm lab serve`, in a session of its own, on
-/// a new disk of `base`'s unless it has one.
-fn boot(
-    project: &Project,
-    lab: &Lab,
-    base: &Base,
-    guest: &Guest,
-    program: &Path,
-    kubernetes: &Kubernetes,
-    server_args: &[OsString],
-) -> Result<()> {
-    let disk = lab.path("disk.raw");
-    if !disk.exists() {
-        ui::status("Copying", "the base disk");
-        base::copy_disk(&base.disk, &disk)?;
-    }
-    let ohm = lab.path("ohm");
-    drop(fs::remove_dir_all(&ohm));
-    fs::create_dir_all(&ohm)?;
-    fs::copy(&guest.program, ohm.join("ohm-guest"))?;
-    base::iso9660(&ohm, "OHM", &lab.path("ohm.iso"))?;
-    ui::status("Booting", &format!("{}'s lab", project.name()));
-    let mut supervisor = Command::new(std::env::current_exe()?);
-    supervisor
-        .arg("-C")
-        .arg(&project.chip.dir)
-        .args([
-            "lab",
-            "serve",
-            "--registry",
-            &kubernetes.registry,
-            "--server",
-        ])
-        .arg(program)
-        .arg("--")
-        .args(server_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(fs::File::create(lab.path("lab.log"))?);
-    let new_session = || {
-        // SAFETY: setsid takes no pointers, and is async-signal-safe.
-        if unsafe { libc::setsid() } < 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok(())
-    };
-    // SAFETY: what runs after the fork, `new_session`, only calls setsid.
-    unsafe { supervisor.pre_exec(new_session) };
-    let supervisor = supervisor.spawn().context("ohm lab serve")?;
-    fs::write(lab.path("pid"), supervisor.id().to_string())?;
-    Ok(())
+    }
+
+    /// Asks the supervisor to swap the chip's server for a new start of its
+    /// program, as built since.
+    pub(crate) fn swap(&self) -> Result<()> {
+        let mut control =
+            UnixStream::connect(self.path("control.sock")).context("the lab's supervisor")?;
+        control.write_all(b"swap\n")?;
+        let mut reply = String::new();
+        BufReader::new(control).read_line(&mut reply)?;
+        match reply.trim_end() {
+            "ok" => Ok(()),
+            "" => bail!("the lab's supervisor did not answer"),
+            why => bail!("{why}"),
+        }
+    }
+}
+
+/// The chip's server in a lab, and how to start another.
+struct Slot {
+    program: PathBuf,
+    /// The chip's function's vendor and device, whose slot is swapped.
+    ids: (u16, u16),
+    args: Vec<OsString>,
+    log: PathBuf,
+    server: Kill,
+    link: PathBuf,
+    generation: u32,
+}
+
+impl Slot {
+    /// Starts the server, its link at `link`, its log after `log`'s, unless
+    /// `generation` is the first, and waits until its link listens.
+    fn start(
+        program: &Path,
+        args: &[OsString],
+        log: &Path,
+        link: &Path,
+        generation: u32,
+    ) -> Result<Kill> {
+        drop(fs::remove_file(link));
+        let log = (fs::File::options().create(true).write(true))
+            .append(generation > 0)
+            .truncate(generation == 0)
+            .open(log)?;
+        let mut server = Kill(
+            Command::new(program)
+                .arg("--pcie-link")
+                .arg(format!("unix:{}", link.display()))
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .with_context(|| program.display().to_string())?,
+        );
+        let deadline = Instant::now() + LISTEN;
+        while !link.exists() {
+            ensure!(
+                server.0.try_wait()?.is_none() && Instant::now() < deadline,
+                "the server's link did not listen"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(server)
+    }
+
+    /// Swaps the server for a new start of its program, plugged into root
+    /// port rp0 of the VMM whose API is at `api`, once the guest's agent,
+    /// at `vsock`, has removed the chip's devices in the old.
+    fn swap(&mut self, omega_vmm: &Path, api: &Path, vsock: &Path) -> Result<()> {
+        let generation = self.generation + 1;
+        let link = self.link.with_file_name(format!("link-{generation}.sock"));
+        let server = Self::start(&self.program, &self.args, &self.log, &link, generation)?;
+        // Without the agent, a driver that lets go of a device gone still
+        // lets go.
+        drop(Agent::new(vsock).unplug(Some(self.ids)));
+        let addr = format!("addr=unix:{}", link.display());
+        remote(omega_vmm, api, &["plug", "rp0", "--pcie-link", &addr])?;
+        drop(fs::remove_file(&self.link));
+        self.server = server;
+        self.link = link;
+        self.generation = generation;
+        Ok(())
+    }
 }
 
 /// `ohm lab serve`: the lab's supervisor. Starts `program`, the chip's
 /// server, and omega-vmm, joins the guest's connections to the registry
-/// at `registry`, and once the guest powers off, stops the server.
+/// at `registry`, swaps the server when asked, and once the guest powers
+/// off, stops the server.
 pub(crate) fn serve(
     kit: &Kit,
     project: &Project,
@@ -294,31 +248,33 @@ pub(crate) fn serve(
     let lab = Lab::of(&project.chip);
     let base = base::ensure(kit)?;
     let omega_vmm = kit.toolchain.omega_vmm()?;
-    let link = lab.path("link.sock");
     let vsock = lab.path("vsock");
     let api = lab.path("api.sock");
-    for socket in [&link, &vsock, &api] {
+    let control = lab.path("control.sock");
+    for socket in [&vsock, &api, &control] {
         drop(fs::remove_file(socket));
     }
-    let mut server = Kill(
-        Command::new(program)
-            .arg("--pcie-link")
-            .arg(format!("unix:{}", link.display()))
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(fs::File::create(lab.path("server.log"))?)
-            .spawn()
-            .with_context(|| program.display().to_string())?,
-    );
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !link.exists() {
-        ensure!(
-            server.0.try_wait()?.is_none() && Instant::now() < deadline,
-            "the server's link did not listen"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let link = lab.path("link-0.sock");
+    let pcie = &project.chip.manifest.pcie;
+    let log = lab.path("server.log");
+    let slot = Arc::new(Mutex::new(Slot {
+        server: Slot::start(program, args, &log, &link, 0)?,
+        program: program.to_owned(),
+        ids: (pcie.vendor_id, pcie.device_id),
+        args: args.to_owned(),
+        log,
+        link: link.clone(),
+        generation: 0,
+    }));
     join_registry(&vsock, registry)?;
+    let listener = UnixListener::bind(&control).context("the control socket")?;
+    let swaps = (
+        Arc::clone(&slot),
+        omega_vmm.clone(),
+        api.clone(),
+        vsock.clone(),
+    );
+    thread::spawn(move || answer(&listener, &swaps.0, &swaps.1, &swaps.2, &swaps.3));
     let status = Command::new(omega_vmm.join("target/release/omega-vmm"))
         .arg("--kernel")
         .arg(&base.kernel)
@@ -349,13 +305,45 @@ pub(crate) fn serve(
         .stdout(fs::File::create(lab.path("console.log"))?)
         .status()
         .context("omega-vmm")?;
-    drop(server);
+    let link = {
+        let slot = slot.lock().unwrap();
+        slot.link.clone()
+    };
+    drop(slot);
     let mut registry = vsock.as_os_str().to_owned();
     registry.push(format!("_{}", ohm_toolchain::REGISTRY_PORT));
-    for path in [link, vsock, api, registry.into(), lab.path("pid")] {
+    for path in [link, vsock, api, control, registry.into(), lab.path("pid")] {
         drop(fs::remove_file(path));
     }
     ensure!(status.success(), "omega-vmm: {status}");
+    Ok(())
+}
+
+/// Answers each request on the control socket, `listener`: `swap`, which
+/// swaps `slot`'s server in the VMM whose API is at `api`.
+fn answer(listener: &UnixListener, slot: &Mutex<Slot>, omega_vmm: &Path, api: &Path, vsock: &Path) {
+    for mut stream in listener.incoming().flatten() {
+        let mut request = String::new();
+        drop(BufReader::new(&stream).read_line(&mut request));
+        let reply = match request.trim_end() {
+            "swap" => (slot.lock().unwrap()).swap(omega_vmm, api, vsock),
+            other => Err(anyhow!("no request {other:?}")),
+        };
+        let reply = reply.map_or_else(|e| format!("{e:#}"), |()| "ok".to_owned());
+        drop(writeln!(stream, "{}", reply.replace('\n', "; ")));
+    }
+}
+
+/// Runs `omega-remote`, of `omega_vmm`, on the VMM whose API is at `api`.
+pub(crate) fn remote(omega_vmm: &Path, api: &Path, args: &[&str]) -> Result<()> {
+    let program = omega_vmm.join("target/release/omega-remote");
+    ohm_cache::run(
+        Command::new(program)
+            .arg("--api-socket")
+            .arg(api)
+            .args(args)
+            .stdin(Stdio::null()),
+    )?;
     Ok(())
 }
 
@@ -459,10 +447,18 @@ pub(crate) fn kubectl(chip: &Chip, args: &[String]) -> Result<ExitCode> {
     exec(chip, &format!("kubectl {}", words.join(" ")))
 }
 
-/// `ohm logs`: the logs of `pod`, or with none named the lab's console;
-/// as they are written, if `follow`.
+/// `ohm logs`: why resource `pod` failed, if it is a resource that did,
+/// else the logs of `pod`, or with none named the lab's console; as they
+/// are written, if `follow`.
 pub(crate) fn logs(chip: &Chip, pod: Option<&str>, follow: bool) -> Result<ExitCode> {
     let lab = Lab::of(chip);
+    if let Some(log) = pod
+        .map(|p| lab.path(&format!("log/{p}.log")))
+        .filter(|l| l.is_file())
+    {
+        io::copy(&mut fs::File::open(log)?, &mut io::stdout())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Some(pod) = pod {
         let follow = if follow { " --follow" } else { "" };
         return exec(
@@ -490,7 +486,7 @@ pub(crate) fn logs(chip: &Chip, pod: Option<&str>, follow: bool) -> Result<ExitC
 }
 
 /// `word`, quoted for the shell unless it needs no quotes.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:,@%+".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         word.to_owned()

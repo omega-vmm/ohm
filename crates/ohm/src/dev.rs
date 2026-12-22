@@ -27,14 +27,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::agent::Agent;
 use crate::console::{self, Key};
 use crate::driver::Driver;
+use crate::lab::remote;
 use crate::project::Project;
-use crate::status;
 use crate::vm::Guest;
+use crate::watch::{Files, changes, walk};
 use ohm_build::{Fetch, Kit};
 
 /// How often the sources are looked at.
@@ -387,7 +388,7 @@ impl Watcher<'_> {
         for ((api, vsock), socket) in guests {
             // Without the agent, a driver that lets go of a device gone
             // still lets go.
-            drop(Agent::new(vsock).unplug());
+            drop(Agent::new(vsock).unplug(None));
             let link = format!("addr=unix:{}", socket.display());
             remote(&self.omega_vmm, api, &["plug", "rp0", "--pcie-link", &link])?;
         }
@@ -419,59 +420,6 @@ impl Watcher<'_> {
         }
         Ok(files)
     }
-}
-
-/// Files, each with when it last changed and its size.
-type Files = BTreeMap<PathBuf, (SystemTime, u64)>;
-
-/// The files under `dir` that `wanted` takes, but those under `skip`, of
-/// its tests, of what ohm writes and of hidden directories.
-fn walk(
-    dir: &Path,
-    skip: Option<&Path>,
-    files: &mut Files,
-    wanted: &dyn Fn(&Path) -> bool,
-) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let meta = entry.metadata()?;
-        if name.starts_with('.') {
-            continue;
-        }
-        if meta.is_dir() {
-            if !matches!(&*name, "tests" | "target" | "gen") && skip != Some(path.as_path()) {
-                walk(&path, skip, files, wanted)?;
-            }
-        } else if wanted(&path) {
-            files.insert(path, (meta.modified()?, meta.len()));
-        }
-    }
-    Ok(())
-}
-
-/// The files added, removed or changed between `old` and `new`.
-fn changes(old: &Files, new: &Files) -> Vec<PathBuf> {
-    let changed = new
-        .iter()
-        .filter(|(p, v)| old.get(*p) != Some(v))
-        .map(|(p, _)| p);
-    let removed = old.keys().filter(|p| !new.contains_key(*p));
-    changed.chain(removed).cloned().collect()
-}
-
-/// Runs `omega-remote`, of `omega_vmm`, on the VMM whose API is at `api`.
-fn remote(omega_vmm: &Path, api: &Path, args: &[&str]) -> Result<()> {
-    let program = omega_vmm.join("target/release/omega-remote");
-    status(
-        Command::new(program)
-            .arg("--api-socket")
-            .arg(api)
-            .args(args)
-            .stdin(Stdio::null()),
-    )
 }
 
 /// Tells the user `message`, between the lines of a guest's console,

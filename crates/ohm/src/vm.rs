@@ -15,8 +15,6 @@ const MUSL: &str = "x86_64-unknown-linux-musl";
 pub(crate) struct Guest {
     /// The omega-vmm checkout, built.
     pub(crate) omega_vmm: PathBuf,
-    /// `ohm-guest`, ohm's program in the guest, built for it.
-    pub(crate) program: PathBuf,
     /// The chip's overlay of the guest image.
     pub(crate) overlay: PathBuf,
     pub(crate) driver: Option<Driver>,
@@ -48,7 +46,6 @@ impl Guest {
         ohm_toolchain::overlay(&overlay, &ohm_guest, &modules, &files)?;
         Ok(Self {
             omega_vmm,
-            program: ohm_guest,
             overlay,
             driver,
             files,

@@ -18,6 +18,10 @@ pub struct Manifest {
     /// The OS of link 0's guest.
     #[serde(default)]
     pub os: Os,
+    /// The Kubernetes resource the chip's devices are offered as, by its
+    /// device plugin: the pods that ask for it hold a device, and start
+    /// again when the chip or its driver is swapped.
+    pub resource: Option<String>,
     /// Constants of the chip that its RTL, its tests and its checks share:
     /// `<chip>_params_pkg` in SystemVerilog, `params` in Rust, and in a
     /// check an argument `{NAME}`.

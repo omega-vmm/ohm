@@ -627,6 +627,7 @@ dependencies = [
  "ohm-toolchain",
  "serde_json",
  "sha2",
+ "tar",
  "toml",
  "toml_edit",
 ]

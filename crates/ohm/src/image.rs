@@ -38,34 +38,14 @@ impl Kubernetes {
         out: &Path,
         images: &Path,
     ) -> Result<Self> {
-        let k3s = &kit.toolchain.spec.k3s;
-        let registry = registry(&k3s.registry)?;
+        let registry = registry(kit)?;
         if let Some(dockerfile) = dockerfile {
-            let image = format!("{registry}/{}", chip.name);
             ui::status("Building", &format!("image {}", chip.name));
-            run(docker(&["build", "--quiet", "--tag", &image, "--file"])
-                .arg(dockerfile)
-                .arg(&chip.dir))?;
-            run(&mut docker(&["push", "--quiet", &image]))?;
+            build(&registry, &chip.name, dockerfile, &chip.dir)?;
         }
-        for system in &k3s.images {
-            let name = system.strip_prefix("docker.io/").unwrap_or(system);
-            let name = name.split('@').next().unwrap_or(name);
-            if run(&mut docker(&["image", "inspect", system])).is_err() {
-                run(&mut docker(&["pull", "--quiet", system]))?;
-            }
-            let pushed = format!("{registry}/{name}");
-            run(&mut docker(&["tag", system, &pushed]))?;
-            run(&mut docker(&["push", "--quiet", &pushed]))?;
-        }
-        if !images.exists() {
-            run(Command::new("mke2fs")
-                .args(["-q", "-t", "ext4", "-L", "ohm-images"])
-                .arg(images)
-                .arg("64G"))?;
-        }
+        disk(images)?;
         let chart = match chip.chart() {
-            Some(dir) => Some(package(kit, chip, &dir, out)?),
+            Some(dir) => Some(package(kit, &chip.name, &dir, out)?),
             None => None,
         };
         Ok(Self {
@@ -76,9 +56,63 @@ impl Kubernetes {
     }
 }
 
+/// The registry's address, once it is running and has the images of k3s's
+/// own pods.
+pub(crate) fn registry(kit: &Kit) -> Result<String> {
+    let k3s = &kit.toolchain.spec.k3s;
+    let registry = start(&k3s.registry)?;
+    for system in &k3s.images {
+        let name = system.strip_prefix("docker.io/").unwrap_or(system);
+        let name = name.split('@').next().unwrap_or(name);
+        if run(&mut docker(&["image", "inspect", system])).is_err() {
+            run(&mut docker(&["pull", "--quiet", system]))?;
+        }
+        let pushed = format!("{registry}/{name}");
+        run(&mut docker(&["tag", system, &pushed]))?;
+        run(&mut docker(&["push", "--quiet", &pushed]))?;
+    }
+    Ok(registry)
+}
+
+/// Builds image `name` of `dockerfile` in `context`, and pushes it to the
+/// registry at `registry`. Returns its ID.
+pub(crate) fn build(
+    registry: &str,
+    name: &str,
+    dockerfile: &Path,
+    context: &Path,
+) -> Result<String> {
+    let image = format!("{registry}/{name}");
+    // With no provenance, whose time of build would make each build's ID
+    // new, an image built again from the same inputs is the same image.
+    let id = run(docker(&[
+        "build",
+        "--quiet",
+        "--provenance=false",
+        "--tag",
+        &image,
+        "--file",
+    ])
+    .arg(dockerfile)
+    .arg(context))?;
+    run(&mut docker(&["push", "--quiet", &image]))?;
+    Ok(id.trim().to_owned())
+}
+
+/// Makes `path` a disk for k3s's images, unless it is there.
+pub(crate) fn disk(path: &Path) -> Result<()> {
+    if !path.exists() {
+        run(Command::new("mke2fs")
+            .args(["-q", "-t", "ext4", "-L", "ohm-images"])
+            .arg(path)
+            .arg("64G"))?;
+    }
+    Ok(())
+}
+
 /// The chart in `dir`, packaged in `out` as `NAME.tgz`, for the release
-/// the chip's name names.
-fn package(kit: &Kit, chip: &Chip, dir: &Path, out: &Path) -> Result<PathBuf> {
+/// `name`.
+pub(crate) fn package(kit: &Kit, name: &str, dir: &Path, out: &Path) -> Result<PathBuf> {
     let scratch = out.join("chart");
     drop(std::fs::remove_dir_all(&scratch));
     run(Command::new(kit.toolchain.helm())
@@ -89,13 +123,13 @@ fn package(kit: &Kit, chip: &Chip, dir: &Path, out: &Path) -> Result<PathBuf> {
         .next()
         .context("helm package wrote nothing")??
         .path();
-    let chart = out.join(format!("{}.tgz", chip.name));
+    let chart = out.join(format!("{name}.tgz"));
     std::fs::rename(packaged, &chart)?;
     Ok(chart)
 }
 
 /// The registry's address, once it is running `image`.
-fn registry(image: &str) -> Result<String> {
+fn start(image: &str) -> Result<String> {
     let state = run(&mut docker(&[
         "inspect",
         "--format",

@@ -144,17 +144,41 @@ so a rebuild pulls only the layers that changed.
 ### The lab
 
 `ohm up` boots the same guest and keeps it: a lab, which runs until
-`ohm down`. It loads the driver, puts `guest/` on the `PATH`, pushes the
-image and installs the chart, then returns; run it again to do it again in
-the running lab. The lab boots from a disk ohm bakes once from Ubuntu's
-cloud image, with k3s and Helm in it, and reaches k3s in about 10 seconds.
-Its disks stay in `target/lab/` until `ohm lab reset`.
+`ohm down`. The lab boots from a disk ohm bakes once from Ubuntu's cloud
+image, with k3s and Helm in it, and reaches k3s in about 10 seconds; its
+disks stay in `target/lab/` until `ohm lab reset`.
+
+Each part of the chip is a resource that `ohm up` builds and makes live in
+the lab, then watches and updates as you edit it: `hw`, the server, swapped
+into its slot; `guest`, the files of `guest/`, on the guest's `PATH`;
+`driver`, loaded in place of the last build; each image, pushed and its pods
+started again; and `chart`, upgraded. A swap of the chip or its driver
+deletes the pods that hold the chip's device, `[chip] resource`, and their
+controllers start them again. A build that fails leaves the last good one
+live. Keys 1–9 update a resource now; `q` leaves the lab running.
+
+Tables in `ohm.toml` tune them. An image names the files it is built from,
+and may copy changes to some of them into its running containers instead of
+building, which takes about a second:
+
+```toml
+[chip]
+resource = "mychip.dev/engine"  # what the device plugin offers
+
+[image.mychip]                   # ./Dockerfile, pushed as ohm.local/mychip
+inputs = ["Dockerfile", "python/", "driver/mychip.h"]
+live = { sync = { "python/" = "/opt/mychip/" }, run = "kill -HUP 1" }
+
+[hw]
+trigger = "manual"               # only when asked: a slow build
+```
 
 ```sh
-ohm up
+ohm up                            # in one terminal
 ohm exec mychip-e2e               # a command in the lab, as root
 ohm kubectl get pods
-ohm logs deploy/mychip            # a pod's logs; with none named, the console
+ohm logs deploy/mychip            # a pod's logs; a failed resource's errors;
+                                  # with none named, the console
 ohm down
 ```
 
@@ -167,7 +191,7 @@ ohm down
 | `ohm test` | Run the chip's tests, and the conformance tests every chip passes |
 | `ohm dev` | Boot a guest and swap in each build. Ctrl-A `r` rebuilds, `t` tests, `q` quits |
 | `ohm e2e` | Boot a guest and run the chip's check through its driver |
-| `ohm up`, `down` | Boot the chip's lab and make the chip live in it, or power it off |
+| `ohm up`, `down` | Boot the chip's lab, keep each resource live in it as you edit, or power it off |
 | `ohm exec`, `kubectl`, `logs` | Run a command or kubectl in the lab, or show its logs |
 | `ohm lab reset` | Power the lab off and throw its disks away |
 | `ohm build` | Build the chip's server, and its driver |

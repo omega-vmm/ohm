@@ -18,12 +18,14 @@
 mod core;
 mod manifest;
 mod rdl;
+mod resources;
 mod rust;
 mod sv;
 
 pub use manifest::{Check, Link, Manifest, Msix, Os, Param, Pcie, Sriov};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
+pub use resources::{Chart, Driver as DriverTable, Hw, Image, Live, Resources, Trigger};
 
 use ohm_cache::{CommandError, run};
 use std::ffi::OsStr;
@@ -152,6 +154,8 @@ pub struct Chip {
     pub dir: PathBuf,
     /// Its `[chip]`.
     pub manifest: Manifest,
+    /// Its resources, from the tables beside `[chip]`.
+    pub resources: Resources,
 }
 
 impl Chip {
@@ -164,11 +168,14 @@ impl Chip {
         let manifest: Manifest =
             (table.try_into()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
         (manifest.check_params()).map_err(|e| ChipError::invalid(&path, format!("[chip]: {e}")))?;
+        let resources = Resources::of(&package.tables, &package.name, &package.dir)
+            .map_err(|e| ChipError::invalid(&path, e))?;
         Ok(Self {
             name: package.name,
             version: package.version,
             dir: package.dir,
             manifest,
+            resources,
         })
     }
 

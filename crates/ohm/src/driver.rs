@@ -4,6 +4,7 @@
 //! module against the guest's kernel.
 
 use crate::project::Project;
+use crate::watch::{Files, tree, walk};
 use anyhow::{Context, Result};
 use ohm_build::{Kit, Tool};
 use ohm_cache::run;
@@ -79,6 +80,16 @@ impl Driver {
             .arg(format!("CC={CC}"))
             .args(["modules", "compile_commands.json"]))?;
         Ok(self.module())
+    }
+
+    /// The files whose change rebuilds the module.
+    pub(crate) fn inputs(&self) -> Result<Files> {
+        let mut files = Files::new();
+        walk(&self.dir, None, &mut files, &|path| self.wants(path))?;
+        for (rdl, _) in &self.headers {
+            tree(rdl, &mut files)?;
+        }
+        Ok(files)
     }
 
     /// The files whose change rebuilds the module: its sources and

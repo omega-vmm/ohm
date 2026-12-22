@@ -13,11 +13,14 @@ mod driver;
 mod glue;
 mod image;
 mod kit;
+mod kube;
 mod lab;
 mod new;
 mod project;
 mod ui;
+mod up;
 mod vm;
+mod watch;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -80,7 +83,8 @@ enum Cmd {
         #[arg(long, value_name = "PROGRAM")]
         bin: Option<PathBuf>,
     },
-    /// Boot the chip's lab, or find it running, and make the chip live in it
+    /// Boot the chip's lab, or find it running, make each of the chip's
+    /// resources live in it, and update each as it changes
     Up {
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, default_value = TAP)]
@@ -103,9 +107,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Show a pod's logs, or with none named the lab's console
+    /// Show why a resource failed, a pod's logs, or with none named the
+    /// lab's console
     Logs {
-        /// The pod, as kubectl logs names it: deploy/tensor0-mnist
+        /// The resource, as image.tensor0, or the pod, as kubectl logs
+        /// names it: deploy/tensor0-mnist
         pod: Option<String>,
         /// Keep showing them as they are written
         #[arg(short, long)]
@@ -182,7 +188,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let project = project()?;
             let mut server: Vec<OsString> = project.tap(&tap).into_iter().map(Into::into).collect();
             server.extend(args.into_iter().map(Into::into));
-            done(lab::up(&kit, &project, &server))
+            done(up::run(&kit, &project, &server))
         }
         Cmd::Down => done(lab::down(&chip()?)),
         Cmd::Exec { command } => lab::exec(&chip()?, &command.join(" ")),
