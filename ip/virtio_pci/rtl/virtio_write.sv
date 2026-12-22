@@ -245,6 +245,7 @@ module virtio_write
     lane_t       lane;
     count_t      upto;
     count_t      n;
+    lane_t       n_1;   // one less
     logic        last;  // of its burst
     logic        op_last;
     logic        nil;
@@ -260,6 +261,7 @@ module virtio_write
   lane_t       lane;
   count_t      ends;
   beat_t       p_q, planned, n_q;
+  (* keep *) logic p_used_q;  // p_q.used, for the data
 
   // Planned while there is room for one more after p_q, n_q, so that nothing
   // waits on whether p_q goes.
@@ -276,6 +278,7 @@ module virtio_write
       lane:    lane,
       upto:    ends,
       n:       ends - count_t'(lane),
+      n_1:     lane_t'(ends - count_t'(lane) - count_t'(1)),
       last:    last,
       op_last: last && put.last,
       nil:     put.nil,
@@ -304,7 +307,10 @@ module virtio_write
         few_q   <= rest <= 14'(2 * B);
       end
     end
-    if (!p_v_q || p_go) p_q <= n_v_q ? n_q : planned;
+    if (!p_v_q || p_go) begin
+      p_q      <= n_v_q ? n_q : planned;
+      p_used_q <= n_v_q ? n_q.used : planned.used;
+    end
     if (!n_v_q) n_q <= planned;
   end
 
@@ -314,6 +320,7 @@ module virtio_write
   logic [2:0]        held_q;
   lane_t             pos_q;
   count_t            span;
+  logic              over, whole;  // past the oldest beat, or to its end
   logic [1:0]        let_go;
 
   assign next     = rd_q + 2'd1;
@@ -334,7 +341,9 @@ module virtio_write
   assign out_free = !w_valid || w_ready;
   assign x_free   = !x_v_q || out_free;
   assign span     = count_t'(pos_q) + p_q.n;
-  assign enough   = held_q >= 3'd2 || (held_q == 3'd1 && span <= count_t'(B));
+  assign over     = 1'((count_t'(pos_q) + count_t'(p_q.n_1)) >> LB);
+  assign whole    = span[LB];
+  assign enough   = held_q >= 3'd2 || (held_q == 3'd1 && !over);
   assign src      = buf_q[rd_q] & ONES << {pos_q, 3'b0} | buf_q[next] & ~(ONES << {pos_q, 3'b0});
   assign may      = !hold || !p_q.fin;
   assign beat     = p_v_q && !p_q.nil && may && x_free && (p_q.used ? data_v : enough);
@@ -355,8 +364,8 @@ module virtio_write
   always_comb begin
     let_go = '0;
     if (beat && !p_q.used) begin
-      if (p_q.op_last) let_go = span > count_t'(B) ? 2'd2 : 2'd1;
-      else let_go = 2'(span >= count_t'(B));
+      if (p_q.op_last) let_go = over ? 2'd2 : 2'd1;
+      else let_go = 2'(whole);
     end else if (skip) begin
       let_go = 2'(!none_q);
     end
@@ -365,9 +374,9 @@ module virtio_write
   always_ff @(posedge clk) begin
     if (ws_valid && ws_ready) buf_q[wr_q] <= ws_data;
     if (x_free) begin
-      x_data_q <= p_q.used ? data : src;
+      x_data_q <= p_used_q ? data : src;
       x_turn_q <= p_q.used ? '0 : p_q.lane - pos_q;
-      x_strb_q <= p_q.used ? strb : {B{1'b1}} << p_q.lane & ~({B{1'b1}} << p_q.upto);
+      x_strb_q <= p_used_q ? strb : {B{1'b1}} << p_q.lane & ~({B{1'b1}} << p_q.upto);
       x_last_q <= p_q.last;
     end
     if (out_free) begin

@@ -73,12 +73,4 @@ package virtio_pkg;
     logic [31:0] used;
   } burst_t;
 
-  // One more than v, in 16-bit pieces that wait for no carry.
-  function automatic logic [63:0] inc(input logic [63:0] v);
-    inc[15:0]  = v[15:0] + 16'd1;
-    inc[31:16] = v[15:0] == '1 ? v[31:16] + 16'd1 : v[31:16];
-    inc[47:32] = v[31:0] == '1 ? v[47:32] + 16'd1 : v[47:32];
-    inc[63:48] = v[47:0] == '1 ? v[63:48] + 16'd1 : v[63:48];
-  endfunction
-
 endpackage

@@ -225,9 +225,9 @@ module virtio_vq
   end
 
   logic [N-1:0]             published, freed;
-  logic [N-1:0][CHAINS-1:0] walked, taken;
   logic                     slot_busy, slot_re, store_we, ring_work;
   logic [QW+SW-1:0]         slot_addr;
+  logic [N-1:0][CHAINS-1:0] walked;
   chain_t                   slot_chain;
   logic [QW+CW-1:0]         store_addr;
   desc_t                    store_desc;
@@ -294,7 +294,6 @@ module virtio_vq
     for (int q = 0; q < N; q++) begin
       ready[q] = on[q] && walked[q][next_q[q]];
       due[q]   = ready_q[q] && want[q];
-      taken[q] = CHAINS'(took && took_of_q == QW'(q)) << next_q[q];
     end
   end
 

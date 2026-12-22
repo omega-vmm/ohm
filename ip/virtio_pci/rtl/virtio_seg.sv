@@ -48,7 +48,7 @@ module virtio_seg
   logic [CW-1:0] idx_q, steps_q;
   logic [31:0]   skip_q, left_q, seg_left_q;
   logic [63:0]   seg_addr_q, at;
-  logic [63:12]  page_q;  // the one after
+  logic [63:0]   page;  // the one after, from S_CHUNK's on
   logic [32:0]   past_q;  // of a descriptor, negative if within it
   logic [12:0]   chunk_q, to_page_q;
   logic          last, ends;
@@ -71,6 +71,12 @@ module virtio_seg
       .a  (rdata.addr),
       .b  (skip_q),
       .sum(at)
+  );
+
+  virtio_inc u_page (
+      .clk,
+      .v  ({12'd0, seg_addr_q[63:12]}),
+      .sum(page)
   );
 
   assign more     = more_q && steps_q != CW'(QSIZE - 1);
@@ -138,7 +144,6 @@ module virtio_seg
         S_CHUNK: begin
           chunk_q <= last ? left_q[12:0] : ends ? seg_left_q[12:0] : to_page_q;
           last_q  <= last;
-          page_q  <= 52'(inc({12'd0, seg_addr_q[63:12]}));
           ends_q  <= ends;
           state_q <= S_REQ;
         end
@@ -148,7 +153,7 @@ module virtio_seg
             state_q <= S_NIL;
           end else if (burst_ready) begin
             to_page_q  <= 13'h1000;
-            seg_addr_q <= {page_q, 12'd0};  // as it goes on only past a page's end
+            seg_addr_q <= {page[51:0], 12'd0};  // as it goes on only past a page's end
             seg_left_q <= seg_left_q - 32'(chunk_q);
             left_q     <= left_q - 32'(chunk_q);
             if (last_q) begin
@@ -167,5 +172,8 @@ module virtio_seg
       endcase
     end
   end
+
+  logic unused;
+  assign unused = ^page[63:52];
 
 endmodule

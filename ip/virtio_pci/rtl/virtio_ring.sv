@@ -63,7 +63,6 @@ module virtio_ring
 
     // The chains read, and each one's; none is read while slot_busy.
     output logic [N-1:0][CHAINS-1:0] walked,
-    input  logic [N-1:0][CHAINS-1:0] taken,
     output logic                     slot_busy,
     input  logic                     slot_re,
     input  logic [QW+SW-1:0]         slot_addr,
@@ -321,7 +320,7 @@ module virtio_ring
   walk_t          walk_in, slot_walk;
   logic [15:0]    field;
   logic [15:0]    near_q[1<<DW];  // the index so many after idx_q
-  logic [(1<<DW)-1:0] hit;
+  logic [(1<<DW)-1:0] here_q, hit;  // it would be in the beat, and is the next
   logic [DW-1:0]  ahead;
   logic [FW-1:0]  rf;
   logic           doing, good, bad, in_beat, chain_end, chain_on, item_last;
@@ -372,7 +371,7 @@ module virtio_ring
     hit   = '0;
     ahead = '0;
     for (int i = 1; i < 1 << DW; i++) begin
-      hit[i] = desc.next == near_q[i] && i + int'(lane_q[HW-1:3]) < 1 << DW;
+      hit[i] = desc.next == near_q[i] && here_q[i];
       if (hit[i]) ahead |= DW'(i);
     end
   end
@@ -402,6 +401,7 @@ module virtio_ring
   logic [QW+SW-1:0] slot_at_q;
   walk_t            slot_in_q;
   logic             ended_q;
+  logic             gone_q;  // the chain at taken_q is given out
 
   always_ff @(posedge clk) begin
     store_we   <= rst_n && good && is_desc_q;
@@ -487,6 +487,7 @@ module virtio_ring
       take_q   <= P_IDLE;
       q_req_q  <= 1'b0;
       push_q   <= 1'b0;
+      gone_q   <= 1'b0;
       avail_we_q <= 1'b0;
       s_v_q    <= 1'b0;
       t_v_q    <= 1'b0;
@@ -506,7 +507,9 @@ module virtio_ring
       room   <= open_q < ($clog2(READS+1))'(READS - 1) ||
                 (open_q == ($clog2(READS+1))'(READS - 1) && !take);
       open_q <= open_q + ($clog2(READS+1))'(take) - ($clog2(READS+1))'(rd_pop);
-      walked <= walked & ~taken;
+      // A cycle late, which its queue's next is chosen after.
+      gone_q <= slot_re && !walk_re;
+      if (gone_q) walked[taken_q[SW+:QW]][taken_q[SW-1:0]] <= 1'b0;
       ready_q <= ready;
       q_on_q <= on[q_q];
       off_q  <= ~on;
@@ -597,7 +600,10 @@ module virtio_ring
         end
         P_ITEM: begin
           item_q <= 128'(beat >> {lane_q, 4'd0});
-          for (int i = 0; i < 1 << DW; i++) near_q[i] <= 16'(idx_q) + 16'(i);
+          for (int i = 0; i < 1 << DW; i++) begin
+            near_q[i] <= 16'(idx_q) + 16'(i);
+            here_q[i] <= i + int'(lane_q[HW-1:3]) < 1 << DW;
+          end
           load_q  <= 1'b0;
           first_q <= 1'b0;
           walk_q <= walk_in;

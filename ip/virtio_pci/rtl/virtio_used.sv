@@ -192,6 +192,7 @@ module virtio_used
   // which split_q says is not of that beat, and carry_q that it is of the one
   // after dw_q's. A batch's elements follow one another but where the ring
   // begins again.
+  logic                       more_q;  // due[q_q], a cycle late
   logic                       any_q, split_q, carry_q, same;
   logic [63:LB]               line_q;
   logic [DATA_W-1:0]          data_q;
@@ -200,7 +201,13 @@ module virtio_used
   logic [31:0]                dw;
   logic [$clog2(BATCH+1)-1:0] n_q;
   word_t                      word_q;
-  logic [63:LB]               line_1_q;  // the beat after dw_q's, a cycle behind it
+  logic [63:0]                line_1;  // the beat after dw_q's, a cycle behind it
+
+  virtio_inc u_line (
+      .clk,
+      .v  (64'(dw_q[63:LB])),
+      .sum(line_1)
+  );
 
   assign same = !any_q || !split_q;
   assign dw   = {32{word_q.id}} & {16'd0, done.head} | {32{word_q.len}} & done.len |
@@ -219,8 +226,8 @@ module virtio_used
   end
 
   always_ff @(posedge clk) begin
-    off_q    <= ~on;
-    line_1_q <= (64-LB)'(inc(64'(dw_q[63:LB])));
+    off_q  <= ~on;
+    more_q <= due[q_q];
     if (!rst_n) begin
       state_q <= U_PICK;
       used_valid <= 1'b0;
@@ -261,6 +268,7 @@ module virtio_used
         U_READ: begin
           done_q[q_q][slot] <= 1'b0;
           n_q               <= n_q + 1'b1;
+          for (int q = 0; q < N; q++) if (turn_q[q]) used_q[q] <= used + 16'd1;
           dw_q              <= element[61:0];
           carry_q           <= 1'b0;
           if (place == '0) split_q <= 1'b1;
@@ -282,7 +290,6 @@ module virtio_used
               word_q <= '{len: 1'b1, default: 1'b0};
             end else if (word_q.len) begin
               used    <= used + 16'd1;
-              for (int q = 0; q < N; q++) if (turn_q[q]) used_q[q] <= used + 16'd1;
               state_q <= U_NEXT;
             end else begin
               used_index <= 1'b1;
@@ -294,13 +301,13 @@ module virtio_used
             state_q        <= U_FLUSH;
             used_valid     <= 1'b1;
             used_none      <= 1'b0;
-            if (carry_q) dw_q[63:LB] <= line_1_q;
+            if (carry_q) dw_q[63:LB] <= line_1[63-LB:0];
             carry_q        <= 1'b0;
           end
         end
 
         U_NEXT: begin
-          if (due[q_q] && n_q != ($clog2(BATCH+1))'(BATCH)) begin
+          if (more_q && n_q != ($clog2(BATCH+1))'(BATCH)) begin
             state_q <= U_READ;
           end else begin
             word_q     <= '{index: 1'b1, default: 1'b0};
@@ -333,7 +340,7 @@ module virtio_used
   end
 
   logic unused;
-  assign unused = ^{element[63:62], at.qid, at.slot, at.wfirst, at.has_w};
+  assign unused = ^{element[63:62], line_1[63:64-LB], at.qid, at.slot, at.wfirst, at.has_w};
 
 `ifndef SYNTHESIS
   always_ff @(posedge clk) begin
