@@ -175,13 +175,13 @@ pub(crate) fn once(
 
 /// `ohm ci`: `once`, in a lab of its own, which it powers off after.
 pub(crate) fn ci(kit: &Kit, project: &Project, server_args: &[OsString]) -> Result<bool> {
-    let lab = Lab::at(project.chip.out().join("ci/lab"));
+    let lab = Lab::new(project.chip.out().join("ci/lab"), &project.chip);
     // A lab of its own: none of the last run's.
     lab.down()?;
     if lab.dir.exists() {
         fs::remove_dir_all(&lab.dir)?;
     }
-    let passed = once(kit, project, Lab::at(lab.dir.clone()), server_args, &[]);
+    let passed = once(kit, project, lab.clone(), server_args, &[]);
     ui::status("Stopping", "the lab");
     lab.down()?;
     // Its logs stay; its disks, gigabytes, go.
@@ -251,12 +251,6 @@ impl<'a> Up<'a> {
         checks: bool,
     ) -> Result<(Self, Vec<Resource>)> {
         let chip = &project.chip;
-        if !chip.manifest.link.is_empty() {
-            bail!(
-                "a lab holds one chip on one link, and {} has more",
-                chip.name
-            );
-        }
         let components = [
             Component::Cad,
             Component::Rdl,
@@ -609,7 +603,10 @@ impl<'a> Up<'a> {
         for file in &files {
             let name = file.file_name().context("a guest file's name")?;
             let path = format!("{BIN}/{}", name.to_string_lossy());
-            self.agent.put(&path, 0o755, &fs::read(file)?)?;
+            let bytes = fs::read(file)?;
+            for guest in self.lab.guests() {
+                guest.agent().put(&path, 0o755, &bytes)?;
+            }
         }
         Ok(Went::live(format!("put {} files", files.len())))
     }
@@ -622,7 +619,9 @@ impl<'a> Up<'a> {
             return Ok(Went::same("unchanged"));
         }
         let restarted = self.ripple(|up| {
-            up.agent.load(&driver.name, &module)?;
+            for guest in up.lab.guests() {
+                guest.agent().load(&driver.name, &module)?;
+            }
             up.wait_bound()
         })?;
         fs::write(&live, &module)?;
@@ -754,7 +753,7 @@ impl<'a> Up<'a> {
         Ok(Went::live("installed"))
     }
 
-    /// Waits until the guest has the chip's function in rp0's slot, bound
+    /// Waits until each guest has the chip's function in rp0's slot, bound
     /// to its driver if it has one.
     fn wait_bound(&self) -> Result<()> {
         let bound = if self.project.chip.resources.driver.is_some() {
@@ -763,13 +762,16 @@ impl<'a> Up<'a> {
             ""
         };
         let slot = crate::lab::SLOT;
-        self.agent
-            .run(&format!(
-                "for _ in $(seq 100); do \
-                 d=/sys/bus/pci/devices/$(cat /sys/bus/pci/slots/{slot}/address).0; \
-                 [ -e $d ]{bound} && exit 0; sleep 0.1; done; exit 1"
-            ))
-            .context("the chip did not come back")?;
+        for guest in self.lab.guests() {
+            guest
+                .agent()
+                .run(&format!(
+                    "for _ in $(seq 100); do \
+                     d=/sys/bus/pci/devices/$(cat /sys/bus/pci/slots/{slot}/address).0; \
+                     [ -e $d ]{bound} && exit 0; sleep 0.1; done; exit 1"
+                ))
+                .with_context(|| format!("the chip did not come back to {}", guest.name))?;
+        }
         Ok(())
     }
 }

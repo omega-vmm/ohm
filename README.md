@@ -144,7 +144,8 @@ so a rebuild pulls only the layers that changed.
 ### The lab
 
 `ohm up` boots the same guest and keeps it: a lab, which runs until
-`ohm down`. The lab boots from a disk ohm bakes once from Ubuntu's cloud
+`ohm down`. A chip with links has a guest on each, as a DPU has its own OS
+beside its host's; `host`, link 0's, has Kubernetes. The lab boots from a disk ohm bakes once from Ubuntu's cloud
 image, with k3s and Helm in it, and reaches k3s in about 10 seconds; its
 disks stay in `target/lab/` until `ohm lab reset`.
 
@@ -185,7 +186,15 @@ A check is a command that passes if it exits 0. `sim`, the chip's Rust
 tests, is one; each `[check.NAME]` is another, run in the lab, or on the
 host with `host = true`. In the lab it has `ohm-guest`, omega-vmm's
 `e2e-guest` and the files of `guest/` on its `PATH`, and each `{NAME}` of
-`[chip] params` is the parameter's value. `ohm up` runs each again when something it comes
+`[chip] params` is the parameter's value. A check's `links` run first on
+the guests of other links, and the check once each says `step ready`; then
+each is told `done`, and must pass too:
+
+```toml
+[check.e2e]
+run = "ohm-guest dpu host"
+links = { ecpf = "ohm-guest dpu ecpf" }
+``` `ohm up` runs each again when something it comes
 after goes live, beside what it is doing, so an edit still goes live in a
 second while they run. The host's checks reach the lab through `[lab]
 forward`, ports of the host's that `ohm up` and `ohm forward` join to a
@@ -213,7 +222,8 @@ cluster's warnings and the kernel's.
 
 ```sh
 ohm up                            # in one terminal
-ohm exec mychip-e2e               # a command in the lab, as root
+ohm exec mychip-e2e               # a command in the lab, as root; with
+                                  # --guest LINK, on another link's guest
 ohm kubectl get pods
 ohm forward 9000=pod/mychip-0:9000
 ohm logs check.serve              # a check's output; a failed resource's

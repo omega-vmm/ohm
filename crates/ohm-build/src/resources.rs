@@ -167,6 +167,11 @@ pub struct Check {
     pub host: bool,
     /// How long it has, in seconds: 300 unless set.
     pub timeout: Option<u64>,
+    /// Commands on the guests of the chip's other links, by link, that run
+    /// first: `run` runs once each has said `step ready`, and then each is
+    /// told `done`, and must pass too.
+    #[serde(default)]
+    pub links: BTreeMap<String, String>,
 }
 
 /// `[lab]`: the chip's lab.

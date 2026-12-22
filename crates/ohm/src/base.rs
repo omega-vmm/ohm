@@ -130,6 +130,7 @@ runcmd:
     mkdir -p /run/seed
     mount -o ro LABEL=cidata /run/seed
     install -m 0755 /run/seed/k3s /run/seed/helm /usr/local/bin/
+    DEBIAN_FRONTEND=noninteractive dpkg --install /run/seed/debs/*.deb > /dev/null
     ln -sf k3s /usr/local/bin/kubectl
     printf '%s\n' \
       'LABEL=OHM /run/ohm iso9660 ro,nofail,x-systemd.device-timeout=10s 0 0' \
@@ -157,6 +158,7 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
         cloudimg.display().to_string(),
         toolchain.spec.k3s.pin.sha256.clone(),
         toolchain.spec.helm.sha256.clone(),
+        toolchain.debs().display().to_string(),
         CMDLINE.to_owned(),
         config.clone(),
     ] {
@@ -189,6 +191,13 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
     fs::write(seed.join("meta-data"), "instance-id: ohm-lab\n")?;
     fs::copy(toolchain.k3s(), seed.join("k3s"))?;
     fs::copy(toolchain.helm(), seed.join("helm"))?;
+    // Open vSwitch, for a DPU's guest.
+    let debs = seed.join("debs");
+    fs::create_dir_all(&debs)?;
+    for deb in fs::read_dir(toolchain.debs())? {
+        let deb = deb?.path();
+        fs::copy(&deb, debs.join(deb.file_name().context("a deb's name")?))?;
+    }
     let iso = tmp.join("seed.iso");
     iso9660(&seed, "cidata", &iso)?;
     let console = tmp.join("console.log");

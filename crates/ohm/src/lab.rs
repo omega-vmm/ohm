@@ -1,15 +1,19 @@
-//! A lab: a long-lived guest on Ubuntu with Kubernetes, booted from the
-//! base disk, with the chip's server on the link of its root port rp0. `ohm
-//! up` boots it and keeps the chip live in it; it runs until `ohm down`.
+//! A lab: long-lived guests on Ubuntu, booted from the base disk, one on
+//! each of the chip's links, with the chip's server on the link of each
+//! one's root port rp0. Link 0's guest, `host`, has Kubernetes; the others
+//! have not. `ohm up` boots it and keeps the chip live in it; it runs until
+//! `ohm down`.
 //!
-//! A lab's state is in the chip's `target/lab/`: its disk, a copy of the
-//! base, and containerd's disk of images, which last from boot to boot until
-//! `ohm lab reset`; what is live in it, in `live/`; its sockets, and the
-//! logs of its console, its server and its supervisor. The supervisor is
-//! ohm itself, `ohm lab serve`, in a session of its own: it starts the
-//! server, omega-vmm and the bridge to the registry; swaps the server for a
-//! new build when `ohm up` asks, on its control socket; and once the guest
-//! powers off, stops the server and leaves.
+//! A lab's state is in the chip's `target/lab/`, and each other link's
+//! guest's in a directory of it named for the link: a guest's disk, a copy
+//! of the base, and the host's disk of containerd's images, which last from
+//! boot to boot until `ohm lab reset`; what is live in it, in `live/`; its
+//! sockets, and the logs of the consoles, the server and the supervisor.
+//! The supervisor is ohm itself, `ohm lab serve`, in a session of its own:
+//! it starts the server, a VMM for each guest and the bridge to the
+//! registry; swaps the server for a new build when `ohm up` asks, on its
+//! control socket; and once the guests power off, stops the server and
+//! leaves.
 
 use crate::agent::Agent;
 use crate::base::{self, Base};
@@ -29,13 +33,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long a booting lab's agent has to answer.
+/// How long a booting lab's agents have to answer.
 const BOOT: Duration = Duration::from_mins(3);
 
 /// How long a lab has to power off before it is killed.
 const POWEROFF: Duration = Duration::from_mins(1);
 
-/// How long a server has for its link to listen.
+/// How long a server has for its links to listen.
 const LISTEN: Duration = Duration::from_secs(10);
 
 /// The guest's name of rp0's hot-plug slot, where the chip is: omega-vmm
@@ -43,27 +47,74 @@ const LISTEN: Duration = Duration::from_secs(10);
 /// may be functions of the chip's IDs, are in the slots after it.
 pub(crate) const SLOT: &str = "1";
 
-/// The chip's lab, in `target/lab/`.
+/// The name of link 0's guest.
+pub(crate) const HOST: &str = "host";
+
+/// The chip's lab.
 #[derive(Clone)]
 pub(crate) struct Lab {
     pub(crate) dir: PathBuf,
+    /// The chip's links but link 0, whose guests the lab has too.
+    links: Vec<String>,
+}
+
+/// One of a lab's guests: link 0's, `host`, in the lab's directory, or
+/// another link's, in the directory named for it.
+pub(crate) struct Guest {
+    pub(crate) name: String,
+    dir: PathBuf,
+}
+
+impl Guest {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub(crate) fn agent(&self) -> Agent {
+        Agent::new(&self.path("vsock"))
+    }
+
+    fn is_host(&self) -> bool {
+        self.name == HOST
+    }
 }
 
 impl Lab {
     /// The chip's lab, for `ohm up`.
     pub(crate) fn of(chip: &Chip) -> Self {
-        Self::at(chip.out().join("lab"))
+        Self::new(chip.out().join("lab"), chip)
     }
 
-    /// The lab in `dir`.
-    pub(crate) const fn at(dir: PathBuf) -> Self {
-        Self { dir }
+    /// A lab of `chip`'s in `dir`.
+    pub(crate) fn new(dir: PathBuf, chip: &Chip) -> Self {
+        let links = chip.manifest.link.keys().cloned().collect();
+        Self { dir, links }
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
 
+    /// The lab's guests, link 0's first.
+    pub(crate) fn guests(&self) -> Vec<Guest> {
+        let host = Guest {
+            name: HOST.to_owned(),
+            dir: self.dir.clone(),
+        };
+        let others = (self.links.iter()).map(|link| Guest {
+            name: link.clone(),
+            dir: self.dir.join(link),
+        });
+        std::iter::once(host).chain(others).collect()
+    }
+
+    /// The guest named `name`.
+    pub(crate) fn guest(&self, name: &str) -> Result<Guest> {
+        (self.guests().into_iter().find(|g| g.name == name))
+            .with_context(|| format!("no guest {name}: the lab has {HOST} and one on each link"))
+    }
+
+    /// Link 0's guest's agent.
     pub(crate) fn agent(&self) -> Agent {
         Agent::new(&self.path("vsock"))
     }
@@ -74,16 +125,19 @@ impl Lab {
         let Some(pid) = self.supervisor() else {
             return Ok(());
         };
-        // The agent goes with the guest, before it can answer.
-        drop(
-            self.agent()
-                .exec("systemctl poweroff", None, &mut io::sink()),
-        );
+        for guest in self.guests() {
+            // The agent goes with the guest, before it can answer.
+            drop(
+                guest
+                    .agent()
+                    .exec("systemctl poweroff", None, &mut io::sink()),
+            );
+        }
         let deadline = Instant::now() + POWEROFF;
         while self.supervisor().is_some() {
             if Instant::now() > deadline {
                 // SAFETY: kill takes no pointers; the supervisor leads its
-                // session's process group, which holds omega-vmm and the
+                // session's process group, which holds the VMMs and the
                 // server.
                 unsafe { libc::kill(-pid, libc::SIGKILL) };
                 drop(fs::remove_file(self.path("pid")));
@@ -110,20 +164,23 @@ impl Lab {
         self.supervisor().is_some()
     }
 
-    /// The running lab's agent.
-    pub(crate) fn running(&self) -> Result<Agent> {
+    /// The running lab's guest `name`'s agent.
+    pub(crate) fn running(&self, name: &str) -> Result<Agent> {
         ensure!(self.is_running(), "no lab is running: `ohm up` starts one");
-        Ok(self.agent())
+        Ok(self.guest(name)?.agent())
     }
 
     /// The last lines of the lab's logs, for an error.
     fn tail(&self) -> String {
         let mut tail = Vec::new();
-        for name in ["lab.log", "server.log", "console.log"] {
-            let text = fs::read_to_string(self.path(name)).unwrap_or_default();
+        let consoles = self.guests().into_iter().map(|g| g.path("console.log"));
+        let logs = [self.path("lab.log"), self.path("server.log")];
+        for path in logs.into_iter().chain(consoles) {
+            let text = fs::read_to_string(&path).unwrap_or_default();
             let lines: Vec<_> = text.lines().collect();
             if !lines.is_empty() {
-                tail.push(format!("{name}:"));
+                let name = path.strip_prefix(&self.dir).unwrap_or(&path);
+                tail.push(format!("{}:", name.display()));
                 let last = &lines[lines.len().saturating_sub(15)..];
                 tail.extend(last.iter().map(|l| (*l).to_owned()));
             }
@@ -132,9 +189,10 @@ impl Lab {
     }
 
     /// Boots the lab: starts its supervisor, `ohm lab serve`, in a session
-    /// of its own, on a new disk of `base`'s unless it has one, with
-    /// `programs` in the guest's `/run/ohm` and `program`, with `args`, the
-    /// chip's server; and waits until the guest's agent answers.
+    /// of its own, each guest on a new disk of `base`'s unless it has one,
+    /// with `programs` in the guests' `/run/ohm` and `program`, with
+    /// `args`, the chip's server; and waits until each guest's agent
+    /// answers.
     pub(crate) fn boot(
         &self,
         project: &Project,
@@ -144,9 +202,12 @@ impl Lab {
         registry: &str,
         args: &[OsString],
     ) -> Result<()> {
-        let disk = self.path("disk.raw");
-        if !disk.exists() {
-            base::copy_disk(&base.disk, &disk)?;
+        for guest in self.guests() {
+            let disk = guest.path("disk.raw");
+            if !disk.exists() {
+                fs::create_dir_all(&guest.dir)?;
+                base::copy_disk(&base.disk, &disk)?;
+            }
         }
         let ohm = self.path("ohm");
         drop(fs::remove_dir_all(&ohm));
@@ -180,13 +241,15 @@ impl Lab {
         unsafe { supervisor.pre_exec(new_session) };
         let supervisor = supervisor.spawn().context("ohm lab serve")?;
         fs::write(self.path("pid"), supervisor.id().to_string())?;
-        let agent = self.agent();
         let deadline = Instant::now() + BOOT;
-        while !agent.answers() {
-            if !self.is_running() || Instant::now() > deadline {
-                bail!("the lab did not come up:\n{}", self.tail());
+        for guest in self.guests() {
+            let agent = guest.agent();
+            while !agent.answers() {
+                if !self.is_running() || Instant::now() > deadline {
+                    bail!("the lab's {} did not come up:\n{}", guest.name, self.tail());
+                }
+                thread::sleep(Duration::from_millis(200));
             }
-            thread::sleep(Duration::from_millis(200));
         }
         Ok(())
     }
@@ -213,70 +276,95 @@ struct Slot {
     args: Vec<OsString>,
     log: PathBuf,
     server: Kill,
-    link: PathBuf,
+    /// The guests, each with the server's link on its rp0.
+    guests: Vec<Guest>,
     generation: u32,
 }
 
 impl Slot {
-    /// Starts the server, its link at `link`, its log after `log`'s, unless
-    /// `generation` is the first, and waits until its link listens.
+    /// Starts the server, its link to each of `guests` in its directory, its
+    /// log after `log`'s unless `generation` is the first, and waits until
+    /// its links listen.
     fn start(
         program: &Path,
         args: &[OsString],
         log: &Path,
-        link: &Path,
+        guests: &[Guest],
         generation: u32,
     ) -> Result<Kill> {
-        drop(fs::remove_file(link));
+        let links: Vec<PathBuf> = (guests.iter())
+            .map(|g| g.path(&format!("link-{generation}.sock")))
+            .collect();
         let log = (fs::File::options().create(true).write(true))
             .append(generation > 0)
             .truncate(generation == 0)
             .open(log)?;
-        let mut server = Kill(
-            Command::new(program)
+        let mut server = Command::new(program);
+        for link in &links {
+            drop(fs::remove_file(link));
+            server
                 .arg("--pcie-link")
-                .arg(format!("unix:{}", link.display()))
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(log)
+                .arg(format!("unix:{}", link.display()));
+        }
+        let mut server = Kill(
+            (server.args(args).stdin(Stdio::null()).stderr(log))
                 .spawn()
                 .with_context(|| program.display().to_string())?,
         );
         let deadline = Instant::now() + LISTEN;
-        while !link.exists() {
+        while !links.iter().all(|l| l.exists()) {
             ensure!(
                 server.0.try_wait()?.is_none() && Instant::now() < deadline,
-                "the server's link did not listen"
+                "the server's links did not listen"
             );
             thread::sleep(Duration::from_millis(10));
         }
         Ok(server)
     }
 
+    /// The socket of the server's link to `guest`.
+    fn link(&self, guest: &Guest) -> PathBuf {
+        guest.path(&format!("link-{}.sock", self.generation))
+    }
+
     /// Swaps the server for a new start of its program, plugged into root
-    /// port rp0 of the VMM whose API is at `api`, once the guest's agent,
-    /// at `vsock`, has removed the chip's devices in the old.
-    fn swap(&mut self, omega_vmm: &Path, api: &Path, vsock: &Path) -> Result<()> {
+    /// port rp0 of each guest's VMM, once the guest's agent has removed the
+    /// chip's devices in the old.
+    fn swap(&mut self, omega_vmm: &Path) -> Result<()> {
         let generation = self.generation + 1;
-        let link = self.link.with_file_name(format!("link-{generation}.sock"));
-        let server = Self::start(&self.program, &self.args, &self.log, &link, generation)?;
-        // Without the agent, a driver that lets go of a device gone still
-        // lets go.
-        drop(Agent::new(vsock).unplug(Some(SLOT)));
-        let addr = format!("addr=unix:{}", link.display());
-        remote(omega_vmm, api, &["plug", "rp0", "--pcie-link", &addr])?;
-        drop(fs::remove_file(&self.link));
-        self.server = server;
-        self.link = link;
+        let server = Self::start(
+            &self.program,
+            &self.args,
+            &self.log,
+            &self.guests,
+            generation,
+        )?;
+        let old = std::mem::replace(&mut self.server, server);
+        let olds: Vec<PathBuf> = self.guests.iter().map(|g| self.link(g)).collect();
         self.generation = generation;
+        for guest in &self.guests {
+            // Without the agent, a driver that lets go of a device gone
+            // still lets go.
+            drop(guest.agent().unplug(Some(SLOT)));
+            let addr = format!("addr=unix:{}", self.link(guest).display());
+            remote(
+                omega_vmm,
+                &guest.path("api.sock"),
+                &["plug", "rp0", "--pcie-link", &addr],
+            )?;
+        }
+        drop(old);
+        for link in olds {
+            drop(fs::remove_file(link));
+        }
         Ok(())
     }
 }
 
 /// `ohm lab serve`: the lab's supervisor. Starts `program`, the chip's
-/// server, and omega-vmm, joins the guest's connections to the registry
-/// at `registry`, swaps the server when asked, and once the guest powers
-/// off, stops the server.
+/// server, and a VMM for each guest, joins link 0's guest's connections to
+/// the registry at `registry`, swaps the server when asked, and once the
+/// guests power off, stops the server.
 pub(crate) fn serve(
     kit: &Kit,
     project: &Project,
@@ -287,83 +375,102 @@ pub(crate) fn serve(
 ) -> Result<()> {
     let base = base::ensure(kit)?;
     let omega_vmm = kit.toolchain.omega_vmm()?;
-    let vsock = lab.path("vsock");
-    let api = lab.path("api.sock");
+    let guests = lab.guests();
     let control = lab.path("control.sock");
-    for socket in [&vsock, &api, &control] {
-        drop(fs::remove_file(socket));
+    drop(fs::remove_file(&control));
+    for guest in &guests {
+        for socket in ["vsock", "api.sock"] {
+            drop(fs::remove_file(guest.path(socket)));
+        }
     }
-    let link = lab.path("link-0.sock");
+    let host = &guests[0];
+    join_registry(&host.path("vsock"), registry)?;
+    let mut vmms = Vec::new();
     let log = lab.path("server.log");
+    let server = Slot::start(program, args, &log, &guests, 0)?;
+    for guest in &guests {
+        let link = guest.path("link-0.sock");
+        let mut vmm = Command::new(omega_vmm.join("target/release/omega-vmm"));
+        vmm.arg("--kernel")
+            .arg(&base.kernel)
+            .arg("--initramfs")
+            .arg(&base.initrd)
+            .args(["--iommu", project.iommu(), "--root-port", "id=rp0,iommu=on"])
+            .arg("--pcie-link")
+            .arg(format!("addr=unix:{},bus=rp0", link.display()))
+            .args(["--root-port", "id=rp1", "--root-port", "id=rp2", "--disk"])
+            .arg(format!("path={},bus=rp1", guest.path("disk.raw").display()))
+            .arg("--disk")
+            .arg(format!(
+                "path={},readonly=on,bus=rp2",
+                lab.path("ohm.iso").display()
+            ))
+            .arg("--api-socket")
+            .arg(guest.path("api.sock"))
+            .arg("--vsock")
+            .arg(format!("cid=3,socket={}", guest.path("vsock").display()))
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(guest.path("console.log"))?);
+        if guest.is_host() {
+            vmm.args(["--cmdline", base::CMDLINE, "--cpus", "4", "--memory", "4G"])
+                .args(["--root-port", "id=rp3", "--disk"])
+                .arg(format!(
+                    "path={},bus=rp3",
+                    lab.path("images.ext4").display()
+                ));
+        } else {
+            // Kubernetes is the host's alone.
+            let cmdline = format!(
+                "{} systemd.mask=k3s.service systemd.mask=ohm-registry.service",
+                base::CMDLINE
+            );
+            vmm.args(["--cmdline", &cmdline, "--cpus", "2", "--memory", "2G"]);
+        }
+        vmms.push(Kill(vmm.spawn().context("omega-vmm")?));
+    }
     let slot = Arc::new(Mutex::new(Slot {
-        server: Slot::start(program, args, &log, &link, 0)?,
+        server,
         program: program.to_owned(),
         args: args.to_owned(),
         log,
-        link: link.clone(),
+        guests: lab.guests(),
         generation: 0,
     }));
-    join_registry(&vsock, registry)?;
     let listener = UnixListener::bind(&control).context("the control socket")?;
-    let swaps = (
-        Arc::clone(&slot),
-        omega_vmm.clone(),
-        api.clone(),
-        vsock.clone(),
-    );
-    thread::spawn(move || answer(&listener, &swaps.0, &swaps.1, &swaps.2, &swaps.3));
-    let status = Command::new(omega_vmm.join("target/release/omega-vmm"))
-        .arg("--kernel")
-        .arg(&base.kernel)
-        .arg("--initramfs")
-        .arg(&base.initrd)
-        .args(["--cmdline", base::CMDLINE, "--cpus", "4", "--memory", "4G"])
-        .args(["--iommu", project.iommu(), "--root-port", "id=rp0,iommu=on"])
-        .arg("--pcie-link")
-        .arg(format!("addr=unix:{},bus=rp0", link.display()))
-        .args(["--root-port", "id=rp1", "--root-port", "id=rp2"])
-        .args(["--root-port", "id=rp3", "--disk"])
-        .arg(format!("path={},bus=rp1", lab.path("disk.raw").display()))
-        .arg("--disk")
-        .arg(format!(
-            "path={},readonly=on,bus=rp2",
-            lab.path("ohm.iso").display()
-        ))
-        .arg("--disk")
-        .arg(format!(
-            "path={},bus=rp3",
-            lab.path("images.ext4").display()
-        ))
-        .arg("--api-socket")
-        .arg(&api)
-        .arg("--vsock")
-        .arg(format!("cid=3,socket={}", vsock.display()))
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(lab.path("console.log"))?)
-        .status()
-        .context("omega-vmm")?;
-    let link = {
+    let swaps = Arc::clone(&slot);
+    thread::spawn(move || answer(&listener, &swaps, &omega_vmm));
+    let mut statuses = Vec::new();
+    for mut vmm in vmms {
+        statuses.push(vmm.0.wait()?);
+    }
+    let links: Vec<PathBuf> = {
         let slot = slot.lock().unwrap();
-        slot.link.clone()
+        slot.guests.iter().map(|g| slot.link(g)).collect()
     };
     drop(slot);
-    let mut registry = vsock.as_os_str().to_owned();
+    let mut registry = host.path("vsock").into_os_string();
     registry.push(format!("_{}", ohm_toolchain::REGISTRY_PORT));
-    for path in [link, vsock, api, control, registry.into(), lab.path("pid")] {
+    let mut leftovers = vec![control, registry.into(), lab.path("pid")];
+    for guest in &guests {
+        leftovers.extend([guest.path("vsock"), guest.path("api.sock")]);
+    }
+    for path in links.into_iter().chain(leftovers) {
         drop(fs::remove_file(path));
     }
-    ensure!(status.success(), "omega-vmm: {status}");
+    for (guest, status) in guests.iter().zip(statuses) {
+        ensure!(status.success(), "{}'s omega-vmm: {status}", guest.name);
+    }
     Ok(())
 }
 
 /// Answers each request on the control socket, `listener`: `swap`, which
-/// swaps `slot`'s server in the VMM whose API is at `api`.
-fn answer(listener: &UnixListener, slot: &Mutex<Slot>, omega_vmm: &Path, api: &Path, vsock: &Path) {
+/// swaps `slot`'s server.
+fn answer(listener: &UnixListener, slot: &Mutex<Slot>, omega_vmm: &Path) {
     for mut stream in listener.incoming().flatten() {
         let mut request = String::new();
         drop(BufReader::new(&stream).read_line(&mut request));
         let reply = match request.trim_end() {
-            "swap" => (slot.lock().unwrap()).swap(omega_vmm, api, vsock),
+            "swap" => (slot.lock().unwrap()).swap(omega_vmm),
             other => Err(anyhow!("no request {other:?}")),
         };
         let reply = reply.map_or_else(|e| format!("{e:#}"), |()| "ok".to_owned());
@@ -449,10 +556,10 @@ pub(crate) fn reset(chip: &Chip) -> Result<()> {
     Ok(())
 }
 
-/// `ohm exec`: runs `command` in the running lab, as root, its input this
-/// process's unless that is a terminal.
-pub(crate) fn exec(chip: &Chip, command: &str) -> Result<ExitCode> {
-    let agent = Lab::of(chip).running()?;
+/// `ohm exec`: runs `command` in the running lab's guest `guest`, as root,
+/// its input this process's unless that is a terminal.
+pub(crate) fn exec(chip: &Chip, guest: &str, command: &str) -> Result<ExitCode> {
+    let agent = Lab::of(chip).running(guest)?;
     let input: Option<Box<dyn Read + Send>> = if io::stdin().is_terminal() {
         None
     } else {
@@ -465,9 +572,8 @@ pub(crate) fn exec(chip: &Chip, command: &str) -> Result<ExitCode> {
 /// `ohm kubectl`: kubectl in the running lab, with `args`.
 pub(crate) fn kubectl(chip: &Chip, args: &[String]) -> Result<ExitCode> {
     let words: Vec<String> = args.iter().map(|a| quote(a)).collect();
-    exec(chip, &format!("kubectl {}", words.join(" ")))
+    exec(chip, HOST, &format!("kubectl {}", words.join(" ")))
 }
-
 /// `ohm logs`: why resource `pod` failed, if it is a resource that did,
 /// else the logs of `pod`, or with none named the lab's console; as they
 /// are written, if `follow`.
@@ -490,6 +596,7 @@ pub(crate) fn logs(chip: &Chip, pod: Option<&str>, follow: bool) -> Result<ExitC
         let follow = if follow { " --follow" } else { "" };
         return exec(
             chip,
+            HOST,
             &format!(
                 "kubectl logs {} --all-containers --prefix{follow}",
                 quote(pod)

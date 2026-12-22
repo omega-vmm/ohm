@@ -162,7 +162,8 @@ fn ecpf() -> Result<()> {
         ],
     )?;
     sys::run("systemctl", &["restart", "ovs-vswitchd"])?;
-    let mut bridge = vec!["add-br", "br0"];
+    // A lab's guest may have the bridge of a check before this one.
+    let mut bridge = vec!["--if-exists", "del-br", "br0", "--", "add-br", "br0"];
     for rep in &reps {
         bridge.extend(["--", "add-port", "br0", rep]);
     }

@@ -136,7 +136,7 @@ pub(crate) fn run(chip: &Chip, forwards: &[String]) -> Result<()> {
         .map(|f| f.parse())
         .collect::<Result<Vec<Forward>>>()?;
     let lab = Lab::of(chip);
-    start(&lab.running()?, &forwards)?;
+    start(&lab.running(crate::lab::HOST)?, &forwards)?;
     for forward in &forwards {
         ui::status("Forwarding", &forward.to_string());
     }

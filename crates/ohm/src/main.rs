@@ -111,6 +111,9 @@ enum Cmd {
     Down,
     /// Run a shell command in the lab, as root
     Exec {
+        /// The guest: host, link 0's, or another link's, by its name
+        #[arg(long, default_value = lab::HOST)]
+        guest: String,
         /// The command, its words joined with spaces, as ssh joins them
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
@@ -228,7 +231,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Forward { forwards } => done(forward::run(&chip()?, &forwards)),
         Cmd::Down => done(lab::down(&chip()?)),
-        Cmd::Exec { command } => lab::exec(&chip()?, &command.join(" ")),
+        Cmd::Exec { guest, command } => lab::exec(&chip()?, &guest, &command.join(" ")),
         Cmd::Kubectl { args } => lab::kubectl(&chip()?, &args),
         Cmd::Logs { pod, follow } => lab::logs(&chip()?, pod.as_deref(), follow),
         Cmd::Lab(LabCmd::Reset) => done(lab::reset(&chip()?)),
@@ -237,14 +240,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             registry,
             server,
             args,
-        }) => done(lab::serve(
-            &kit,
-            &project()?,
-            &lab::Lab::at(dir),
-            &server,
-            &registry,
-            &args,
-        )),
+        }) => {
+            let project = project()?;
+            let lab = lab::Lab::new(dir, &project.chip);
+            done(lab::serve(&kit, &project, &lab, &server, &registry, &args))
+        }
         Cmd::New(new) => done(new::run(&kit, &dir, &new)),
         Cmd::Check => done(commands::check(&kit, &project()?)),
         Cmd::Build => done(commands::build(&kit, &project()?)),
