@@ -136,20 +136,21 @@ module virtio_caps #(
 
   // A window read: its address phase, then its response, which loads the
   // data register of function win_fn_q with the lanes be_q took.
-  logic        aw_q, w_q, b_q, ar_q, r_q;
+  logic        aw_q, w_q, b_q, ar_q, r_q, got_q;
+  logic [31:0] rdata_q;  // as it came, a cycle before it is put in its lanes
   logic [3:0]  be_q;
   logic [1:0]  lane_q;
   logic [31:0] mask, ldata;
 
   assign mask  = {{8{be_q[3]}}, {8{be_q[2]}}, {8{be_q[1]}}, {8{be_q[0]}}} >> {lane_q, 3'b0};
-  assign ldata = (data_q[win_fn_q] & ~mask) | (m_axil_rdata >> {lane_q, 3'b0} & mask);
+  assign ldata = (data_q[win_fn_q] & ~mask) | (rdata_q >> {lane_q, 3'b0} & mask);
 
   assign m_axil_awvalid = aw_q;
   assign m_axil_wvalid  = w_q;
   assign m_axil_arvalid = ar_q;
   assign m_axil_bready  = b_q;
   assign m_axil_rready  = r_q;
-  assign busy           = b_q || r_q || rd_q || wr_q;
+  assign busy           = b_q || r_q || got_q || rd_q || wr_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -167,6 +168,7 @@ module virtio_caps #(
       b_q                     <= 1'b0;
       ar_q                    <= 1'b0;
       r_q                     <= 1'b0;
+      got_q                   <= 1'b0;
       cfg_ext_read_data_valid <= 1'b0;
     end else begin
       cfg_ext_read_data_valid <= 1'b0;
@@ -174,8 +176,10 @@ module virtio_caps #(
       if (m_axil_wready) w_q <= 1'b0;
       if (m_axil_arready) ar_q <= 1'b0;
       if (m_axil_bvalid) b_q <= 1'b0;
-      if (r_q && m_axil_rvalid) begin
-        r_q                     <= 1'b0;
+      got_q   <= r_q && m_axil_rvalid;
+      rdata_q <= m_axil_rdata;
+      if (r_q && m_axil_rvalid) r_q <= 1'b0;
+      if (got_q) begin
         data_q[win_fn_q]        <= ldata;
         cfg_ext_read_data       <= ldata;
         cfg_ext_read_data_valid <= 1'b1;

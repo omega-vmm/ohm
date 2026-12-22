@@ -131,6 +131,7 @@ module virtio_ring
   // Each qid: the available index as last read, the next head to read, and
   // the chains used.
   logic [N-1:0] kick_q, flags_q, heads, ready, ready_q, turn, turn_q, off_q;
+  logic [N-1:0] for_heads_q;  // turn_q, if it is heads that are read
   logic [15:0]  avail_q[N], next_q[N], freed_q[N];
 
   for (genvar q = 0; q < N; q++) begin : g_q
@@ -538,6 +539,7 @@ module virtio_ring
           left_q <= avail_at_q - next_at_q;
           room_q <= 16'(CHAINS) - (next_at_q - freed_at_q);
           ring_q <= mask_q - at_q + 16'd1;
+          for_heads_q <= get_q == G_HEADS ? turn_q : '0;
           pick_q <= Q_MIN;
         end
         Q_MIN: begin
@@ -560,7 +562,7 @@ module virtio_ring
             case (get_q)
               G_FLAGS: flags_q <= flags_q & ~turn_q;
               G_AVAIL: kick_q <= kick_q & ~turn_q;
-              default: for (int q = 0; q < N; q++) if (turn_q[q]) next_q[q] <= next_at_q + 16'(n_q);
+              default: ;  // next_q, below
             endcase
           end
         end
@@ -632,6 +634,7 @@ module virtio_ring
       if (ended_q) walked[slot_at_q[SW+:QW]][slot_at_q[SW-1:0]] <= 1'b1;
 
       for (int q = 0; q < N; q++) begin
+        if (take && !take_s && for_heads_q[q]) next_q[q] <= next_at_q + 16'(n_q);
         if (kick[q]) kick_q[q] <= 1'b1;
         if (published[q]) flags_q[q] <= 1'b1;
         if (freed[q]) freed_q[q] <= freed_q[q] + 16'd1;

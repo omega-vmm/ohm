@@ -262,7 +262,6 @@ module virtio_vq
   give_t         give_q;
   logic [SW-1:0] next_q[N];
   logic [N-1:0]  ready, ready_q, due, turn;  // a chain read; and wanted
-  logic          took;
   logic [QW-1:0] took_of_q;
   logic [N-1:0]  off_q;
   logic [NF-1:0] fn_ready, fn_turn;
@@ -298,7 +297,6 @@ module virtio_vq
   end
 
   assign slot_re   = give_q == G_LOAD;
-  assign took      = give_q == G_LOAD && !slot_busy;
   assign slot_addr = {took_of_q, next_q[took_of_q]};
 
   always_ff @(posedge clk) begin
@@ -306,11 +304,9 @@ module virtio_vq
       give_q      <= G_PICK;
       ready_q     <= '0;
       chain_valid <= 1'b0;
-      for (int q = 0; q < N; q++) next_q[q] <= '0;
     end else begin
       chain_valid <= 1'b0;
       ready_q     <= ready;
-      off_q       <= ~on;
       case (give_q)
         G_PICK: if (turn != '0) give_q <= G_LOAD;
         G_LOAD: if (!slot_busy) give_q <= G_GIVE;
@@ -321,11 +317,12 @@ module virtio_vq
         end
         default: give_q <= G_PICK;
       endcase
-      for (int q = 0; q < N; q++) begin
-        if (turn[q]) took_of_q <= QW'(q);
-        if (took && took_of_q == QW'(q)) next_q[q] <= next_q[q] + 1'b1;
-        if (off_q[q]) next_q[q] <= '0;
-      end
+    end
+    off_q <= ~on | {N{!rst_n}};
+    for (int q = 0; q < N; q++) begin
+      if (turn[q]) took_of_q <= QW'(q);
+      if (give_q == G_GIVE && took_of_q == QW'(q)) next_q[q] <= next_q[q] + 1'b1;
+      if (off_q[q]) next_q[q] <= '0;
     end
   end
 
