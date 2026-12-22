@@ -5,15 +5,17 @@
 // interrupts carry its number.
 //
 // A queue's available index is read when it comes up and on each notify
-// pulse; notify_queue holds the queue from the next cycle. Chains are taken
-// from the queues in want, lowest first, and opened with the total lengths of
-// their readable and writable parts. Each operation moves op_len bytes from
-// op_off within one part: taken on op_ready, ended by op_done, with op_err if
-// a read fails or it runs past the part. rs_* and ws_* pack bytes a beat at a
-// time from the low byte, the last beat partial; rs_* has no ready. fin
-// writes the used element (length: bytes written) and used index, then,
-// once every write is answered, reads the avail flags to decide on an
-// interrupt.
+// pulse; notify_queue holds the queue from the next cycle. Functions take
+// turns, and each one's queues theirs, a turn being a chain of a queue in
+// want or, with none known, a read of its index: no function's notifies or
+// chains hold up another's for longer. A chain is opened with the total
+// lengths of its readable and writable parts. Each operation moves op_len
+// bytes from op_off within one part: taken on op_ready, ended by op_done,
+// with op_err if a read fails or it runs past the part. rs_* and ws_* pack
+// bytes a beat at a time from the low byte, the last beat partial; rs_* has
+// no ready. fin writes the used element (length: bytes written) and used
+// index, then, once every write is answered, reads the avail flags to decide
+// on an interrupt.
 //
 // Each ring access is a single beat: an index or flags, a descriptor, a used
 // element's field. A ring read waits for every burst to be answered, so its
@@ -172,17 +174,43 @@ module virtio_vq
     return d << {n, 3'b0} | d >> DATA_W - 8 * int'(n);
   endfunction
 
-  function automatic logic [QW-1:0] lowest(input logic [N-1:0] v);
-    lowest = '0;
-    for (int q = N - 1; q >= 0; q--) if (v[q]) lowest = QW'(q);
+  function automatic logic [QW-1:0] index(input logic [N-1:0] onehot);
+    index = '0;
+    for (int q = 0; q < N; q++) if (onehot[q]) index = QW'(q);
   endfunction
 
-  logic [N-1:0] active, kicked, waiting;
+  logic [N-1:0] active, kicked, waiting, ready, turn;
   for (genvar q = 0; q < N; q++) begin : g_q
     assign kick[q]    = notified_q[q / NQ] && notify_queue[q / NQ] == 16'(q % NQ);
     assign active[q]  = live[q / NQ] && q_enable[q];
     assign kicked[q]  = active[q] && kick_q[q];
     assign waiting[q] = active[q] && want[q] && last_avail_q[q] != avail_idx_q[q];
+  end
+  assign ready = kicked | waiting;
+
+  // The queue whose turn it is, once idle.
+  logic [NF-1:0] fn_ready, fn_turn;
+
+  rr_arb #(
+      .N(NF)
+  ) u_fns (
+      .clk,
+      .rst_n,
+      .req  (fn_ready & {NF{state_q == S_IDLE}}),
+      .grant(fn_turn)
+  );
+
+  for (genvar f = 0; f < NF; f++) begin : g_turn
+    assign fn_ready[f] = ready[f*NQ+:NQ] != '0;
+
+    rr_arb #(
+        .N(NQ)
+    ) u_queues (
+        .clk,
+        .rst_n,
+        .req  (ready[f*NQ+:NQ] & {NQ{fn_turn[f]}}),
+        .grant(turn[f*NQ+:NQ])
+    );
   end
 
   logic [15:0] size, mask, vector, last_avail, used_idx;
@@ -512,15 +540,15 @@ module virtio_vq
               used_idx_q[q]   <= '0;
             end
           end
-          if (kicked != '0) begin
-            cq_q                   <= lowest(kicked);
-            kick_q[lowest(kicked)] <= kick[lowest(kicked)];
-            get_q                  <= G_AVAIL;
-            state_q                <= S_GET;
-          end else if (waiting != '0) begin
-            cq_q    <= lowest(waiting);
-            get_q   <= G_HEAD;
+          if (turn != '0) begin
+            cq_q    <= index(turn);
             state_q <= S_GET;
+            if ((turn & waiting) != '0) begin
+              get_q <= G_HEAD;
+            end else begin
+              get_q               <= G_AVAIL;
+              kick_q[index(turn)] <= kick[index(turn)];
+            end
           end
         end
 
