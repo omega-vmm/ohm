@@ -141,6 +141,19 @@ fn a_doorbell_on_one_link_writes_to_the_other() {
 }
 
 #[test]
+fn a_link_held_in_reset_leaves_the_others_running() {
+    let [mut host, mut arm] = ports();
+    set(&mut host, 0x100, 0xcafe);
+    arm.rc().hold_link();
+    arm.rc().run_for(100);
+    assert_eq!(arm.cfg_read(0), !0, "no completion in reset");
+    assert_eq!(host.mem_read(BAR0 + DATA, 0xf), 0xcafe);
+    arm.rc().release_link();
+    assert_eq!(arm.cfg_read(0), LINK1.id());
+    assert_eq!(arm.cfg_read(4) & 0x6, 0, "its Command, reset");
+}
+
+#[test]
 fn a_link_reset_leaves_the_others() {
     let [mut host, mut arm] = ports();
     set(&mut host, 0x100, 0xcafe);
