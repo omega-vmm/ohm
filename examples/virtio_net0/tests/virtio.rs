@@ -1,12 +1,12 @@
-use ohm_test::rc::RootComplex;
 use ohm_test::function;
+use ohm_test::rc::RootComplex;
 use pci_host::pattern;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
 use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
 use virtio_host::suite::net::{self, FEATURES};
 use virtio_host::{Driver, Virtio};
 use virtio_net0::Top;
-use virtio_net0::params::QSIZE;
+use virtio_net0::params::{QSIZE, RX_FRAMES};
 
 type Chip = RootComplex<Top>;
 
@@ -50,13 +50,16 @@ fn runts_and_giants_are_dropped() {
 }
 
 #[test]
-fn a_frame_waits_for_a_receive_buffer_and_the_next_is_dropped() {
+fn frames_wait_for_receive_buffers_and_those_past_its_room_are_dropped() {
     let mut n = net();
-    let (first, second) = (pattern(5, 100), pattern(6, 100));
-    n.arrive(&first);
-    n.arrive(&second);
-    n.post(2);
-    assert_eq!(n.recv(), Some(first));
+    let frames: Vec<_> = (0..=RX_FRAMES).map(|i| pattern(i, 100)).collect();
+    for f in &frames {
+        n.arrive(f);
+    }
+    n.post(frames.len());
+    for f in &frames[..usize::try_from(RX_FRAMES).unwrap()] {
+        assert_eq!(n.recv().as_ref(), Some(f));
+    }
     assert_eq!(n.recv(), None);
 }
 

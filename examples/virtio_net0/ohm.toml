@@ -4,11 +4,17 @@ version = "0.1.0"
 
 [dependencies]
 spram = "0.2"
-virtio_pci = "0.2"
+virtio_pci = "0.3"
 
 [chip]
 ethernet = true
-params = { QSIZE = 128 }
+# Small, for simulation: the chains each queue has under way, the bursts of
+# each kind, the transmit buffer's beats, and the received frames held.
+params = { QSIZE = 128, CHAINS = 4, READS = 4, TX_BEATS = 64, RX_FRAMES = 2 }
+
+# For 400 Gb/s each way, a memory 500 cycles away.
+[chip.config.400g]
+params = { QSIZE = 256, CHAINS = 128, READS = 64, TX_BEATS = 1024, RX_FRAMES = 4 }
 
 [chip.pcie]
 vendor-id = 0x1af4

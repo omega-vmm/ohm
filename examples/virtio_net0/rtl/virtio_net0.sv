@@ -26,12 +26,13 @@ module virtio_net0
   `VIRTIO_PCI_WIRES;
   `VIRTIO_PCI_REGS(virtio_net0_regs, 0);
 
-  logic              eth_busy, chain, op_ready, op_valid, op_write, fin, op_done;
-  logic              op_err, rs_valid, ws_valid, ws_ready;
-  logic [1:0]        want;
-  logic [15:0]       chain_queue;
-  logic [31:0]       chain_rlen, chain_wlen, op_off, op_len;
-  logic [DATA_W-1:0] rs_data, ws_data;
+  logic                 eth_busy, up, chain_valid, r_op_valid, r_op_ready, w_op_valid;
+  logic                 w_op_ready, rs_valid, rs_end, rs_err, ws_valid, ws_ready, ws_end, ws_err;
+  logic [1:0]           want;
+  logic [15:0]          rs_queue, ws_queue;
+  virtio_pkg::chain_t   chain;
+  virtio_pkg::op_t      r_op, w_op;
+  logic [DATA_W-1:0]    rs_data, ws_data;
 
   virtio_pci #(
       .NF       (NF),
@@ -44,6 +45,8 @@ module virtio_net0
       .VECTORS  (virtio_net0_pcie_pkg::MSIX_VECTORS),
       .NQ       (2),
       .QSIZE    (QSIZE),
+      .CHAINS   (CHAINS),
+      .READS    (READS),
       .FEATURES (FEATURES),
       .DATA_W   (DATA_W)
   ) u_virtio (
@@ -53,9 +56,11 @@ module virtio_net0
   );
 
   virtio_net #(
-      .NP    (1),
-      .TAG   (1'b0),
-      .DATA_W(DATA_W)
+      .NP       (1),
+      .TAG      (1'b0),
+      .DATA_W   (DATA_W),
+      .TX_BEATS (TX_BEATS),
+      .RX_FRAMES(RX_FRAMES)
   ) u_net (
       .*,
       .eth_rx_abort(!rst_n),
@@ -71,6 +76,6 @@ module virtio_net0
   );
 
   logic unused;
-  assign unused = ^fn_active[7:1];
+  assign unused = ^{fn_active[7:1], up, rs_queue, ws_queue, ws_end, ws_err};
 
 endmodule

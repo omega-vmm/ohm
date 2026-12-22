@@ -1,10 +1,10 @@
 [package]
 name = "virtio_pci"
-version = "0.2.0"
+version = "0.3.0"
 description = "virtio over PCI: its capabilities, common configuration and virtqueues"
 
 [dependencies]
 axi = "0.1"
 fifo = "0.1"
 rr_arb = "0.1"
-spram = "0.2"
+sdpram = "0.1"
