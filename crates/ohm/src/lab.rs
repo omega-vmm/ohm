@@ -128,13 +128,13 @@ impl Lab {
 
     /// Boots the lab: starts its supervisor, `ohm lab serve`, in a session
     /// of its own, on a new disk of `base`'s unless it has one, with
-    /// `ohm_guest` in the guest and `program`, with `args`, the chip's
-    /// server; and waits until the guest's agent answers.
+    /// `programs` in the guest's `/run/ohm` and `program`, with `args`, the
+    /// chip's server; and waits until the guest's agent answers.
     pub(crate) fn boot(
         &self,
         project: &Project,
         base: &Base,
-        ohm_guest: &Path,
+        programs: &[PathBuf],
         program: &Path,
         registry: &str,
         args: &[OsString],
@@ -146,7 +146,10 @@ impl Lab {
         let ohm = self.path("ohm");
         drop(fs::remove_dir_all(&ohm));
         fs::create_dir_all(&ohm)?;
-        fs::copy(ohm_guest, ohm.join("ohm-guest"))?;
+        for path in programs {
+            let name = path.file_name().context("a program's name")?;
+            fs::copy(path, ohm.join(name)).with_context(|| path.display().to_string())?;
+        }
         base::iso9660(&ohm, "OHM", &self.path("ohm.iso"))?;
         let mut supervisor = Command::new(std::env::current_exe()?);
         supervisor

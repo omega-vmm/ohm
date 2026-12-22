@@ -222,7 +222,9 @@ pub(crate) struct Up<'a> {
     pub(crate) lab: Lab,
     pub(crate) agent: Agent,
     base: Base,
-    ohm_guest: PathBuf,
+    /// The programs of the guest's `/run/ohm`: `ohm-guest` and
+    /// `e2e-guest`.
+    programs: Vec<PathBuf>,
     registry: String,
     server_args: Vec<OsString>,
     /// When the guest booted, once it is known.
@@ -282,7 +284,13 @@ impl<'a> Up<'a> {
             agent: lab.agent(),
             lab,
             base,
-            ohm_guest: (project.target).join(MUSL).join("release/ohm-guest"),
+            programs: vec![
+                (project.target).join(MUSL).join("release/ohm-guest"),
+                (kit.toolchain.omega_vmm()?)
+                    .join("target")
+                    .join(MUSL)
+                    .join("release/e2e-guest"),
+            ],
             registry,
             server_args: server_args.to_owned(),
             boot: None,
@@ -313,6 +321,9 @@ impl<'a> Up<'a> {
                 .map(|f| f.parse())
                 .collect::<Result<Vec<Forward>>>()?;
             forward::start(&self.agent, &forwards)?;
+            if self.project.chip.manifest.ethernet {
+                forward::echo()?;
+            }
             self.view.event(&format!("ready in {}", ui::since(start)));
         }
         for i in resources..list.len() {
@@ -570,7 +581,7 @@ impl<'a> Up<'a> {
             (self.lab).boot(
                 project,
                 base,
-                &self.ohm_guest,
+                &self.programs,
                 &program,
                 &self.registry,
                 &self.server_args,

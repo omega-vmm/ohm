@@ -55,6 +55,11 @@ const MASKED: &[&str] = &[
 /// files, then the script that installs and turns off what it says.
 const BAKE: &str = r#"#cloud-config
 write_files:
+  - path: /etc/modules-load.d/ohm.conf
+    content: |
+      # A chip's checks drive it through VFIO, by iommufd.
+      iommufd
+      vfio-pci
   - path: /etc/systemd/network/10-ohm0.netdev
     content: |
       # k3s needs a default route, and a lab has no NIC.

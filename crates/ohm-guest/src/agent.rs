@@ -36,9 +36,10 @@ use std::thread;
 /// The guest's port of ohm's agent.
 const PORT: u32 = 5000;
 
-/// The `PATH` of an `exec`'s command: the system's, and `/opt/ohm/bin`,
-/// where ohm puts a chip's guest files.
-const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/ohm/bin";
+/// The `PATH` of an `exec`'s command: the system's; `/opt/ohm/bin`, where
+/// ohm puts a chip's guest files; and `/run/ohm`, ohm's own programs.
+const PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/ohm/bin:/run/ohm";
 
 /// k3s's kubeconfig, for `kubectl` and `helm`.
 const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";

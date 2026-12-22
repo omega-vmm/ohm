@@ -8,10 +8,11 @@ use crate::agent::Agent;
 use crate::lab::Lab;
 use crate::ui;
 use anyhow::{Context, Result, anyhow, bail};
+use e2e_protocol::echo;
 use ohm_build::Chip;
 use std::fmt;
 use std::io;
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream, UdpSocket};
 use std::os::unix::net::UnixStream;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -203,6 +204,39 @@ fn join(host: &TcpStream, lab: &UnixStream) {
         drop(io::copy(&mut &*lab, &mut &*host));
         close();
     });
+}
+
+/// Echoes what comes to `echo::ADDR`, the address on the bridge of
+/// omega-vmm's `tools/tap-pair.sh` that a chip's Ethernet checks talk to,
+/// from threads of its own; unless another process does.
+pub(crate) fn echo() -> Result<()> {
+    let bound = || {
+        format!(
+            "{}, on the bridge of omega-vmm's tools/tap-pair.sh",
+            echo::ADDR
+        )
+    };
+    let socket = match UdpSocket::bind(echo::ADDR) {
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => return Ok(()),
+        socket => socket.with_context(bound)?,
+    };
+    let listener = TcpListener::bind(echo::ADDR).with_context(bound)?;
+    thread::spawn(move || -> io::Result<()> {
+        let mut buf = [0; 1500];
+        loop {
+            let (n, from) = socket.recv_from(&mut buf)?;
+            socket.send_to(&buf[..n], from)?;
+        }
+    });
+    thread::spawn(move || -> io::Result<()> {
+        for stream in listener.incoming() {
+            let stream = stream?;
+            stream.set_nodelay(true)?;
+            io::copy(&mut &stream, &mut &stream)?;
+        }
+        Ok(())
+    });
+    Ok(())
 }
 
 #[cfg(test)]

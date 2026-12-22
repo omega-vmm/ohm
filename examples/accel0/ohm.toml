@@ -12,3 +12,6 @@ revision-id = 0x01
 class-code = 0x120000
 bar0 = 0x1000
 sriov = { total-vfs = 2, vf-device-id = 0xbeef }
+
+[check.e2e]
+run = "ohm-guest accel"

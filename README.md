@@ -183,7 +183,9 @@ trigger = "manual"               # only when asked: a slow build
 
 A check is a command that passes if it exits 0. `sim`, the chip's Rust
 tests, is one; each `[check.NAME]` is another, run in the lab, or on the
-host with `host = true`. `ohm up` runs each again when something it comes
+host with `host = true`. In the lab it has `ohm-guest`, omega-vmm's
+`e2e-guest` and the files of `guest/` on its `PATH`, and each `{NAME}` of
+`[chip] params` is the parameter's value. `ohm up` runs each again when something it comes
 after goes live, beside what it is doing, so an edit still goes live in a
 second while they run. The host's checks reach the lab through `[lab]
 forward`, ports of the host's that `ohm up` and `ohm forward` join to a

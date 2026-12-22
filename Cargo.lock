@@ -620,6 +620,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "e2e-protocol",
  "libc",
  "ohm-build",
  "ohm-cache",

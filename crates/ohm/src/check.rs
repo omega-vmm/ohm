@@ -12,8 +12,9 @@ use crate::agent::Agent;
 use crate::lab::{Lab, quote};
 use crate::project::{self, Project};
 use anyhow::Result;
-use ohm_build::{CheckTable, Kit};
+use ohm_build::{CheckTable, Kit, Param};
 use ohm_toolchain::Component;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -63,16 +64,15 @@ pub(crate) fn lab(
     out: &mut dyn Write,
 ) -> Result<Outcome> {
     let timeout = check.timeout.unwrap_or(TIMEOUT);
+    let command = with_params(&check.run, &project.chip.manifest.params);
     let limited = format!(
         "timeout --kill-after=10 {timeout} sh -c {}",
-        quote(&check.run)
+        quote(&command)
     );
     let outcome = if check.host {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", &limited])
-            .current_dir(&project.chip.dir);
-        run(project, name, &mut command, out)?
+        let mut sh = Command::new("sh");
+        sh.args(["-c", &limited]).current_dir(&project.chip.dir);
+        run(project, name, &mut sh, out)?
     } else {
         let dir = dir(project, name);
         fs::create_dir_all(&dir)?;
@@ -86,6 +86,18 @@ pub(crate) fn lab(
         evidence(project, lab, agent, name);
     }
     Ok(outcome)
+}
+
+/// `run`, with each `{NAME}` of a parameter of the chip's the parameter's
+/// value, quoted for the shell.
+fn with_params(run: &str, params: &BTreeMap<String, Param>) -> String {
+    params.iter().fold(run.to_owned(), |run, (name, value)| {
+        let value = match value {
+            Param::Int(v) => v.to_string(),
+            Param::Str(s) => quote(s),
+        };
+        run.replace(&format!("{{{name}}}"), &value)
+    })
 }
 
 /// Runs `command`, check `name`, on the host, its output to `out` and to
@@ -116,11 +128,15 @@ fn run(
 }
 
 fn outcome(passed: bool, timed_out: bool, said: &str) -> Outcome {
-    let oks = said.lines().filter(|l| l.starts_with("ok ")).count();
-    let fail = said
-        .lines()
-        .find(|l| l.starts_with("FAIL"))
-        .map(str::to_owned);
+    // A line may name what says it first, as `e2e: ok ...`.
+    let lines = || {
+        said.lines().map(|l| match l.split_once(": ") {
+            Some((by, rest)) if !by.contains(' ') && !by.starts_with("FAIL") => rest.trim_start(),
+            _ => l,
+        })
+    };
+    let oks = lines().filter(|l| l.starts_with("ok ")).count();
+    let fail = lines().find(|l| l.starts_with("FAIL")).map(str::to_owned);
     let note = match (passed, fail) {
         (true, _) if oks > 0 => format!("{oks} ok"),
         (true, _) => "passed".to_owned(),
@@ -176,5 +192,24 @@ impl Write for Tee<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.0.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_params;
+    use ohm_build::Param;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn params_are_given_quoted() {
+        let params = BTreeMap::from([
+            ("MODEL".to_owned(), Param::Str("omega nvme0".to_owned())),
+            ("SECTORS".to_owned(), Param::Int(2048)),
+        ]);
+        assert_eq!(
+            with_params("nvme --model {MODEL} --sectors {SECTORS} {OTHER}", &params),
+            "nvme --model 'omega nvme0' --sectors 2048 {OTHER}"
+        );
     }
 }

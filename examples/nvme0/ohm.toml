@@ -20,3 +20,6 @@ bar2 = 0x200000  # the Controller Memory Buffer
 msix = { vectors = 4, table-offset = 0x2000 }
 sriov = { total-vfs = 2, vf-device-id = 0x0e11 }
 ats = true
+
+[check.e2e]
+run = "e2e-guest nvme --model {MODEL} --serial {SERIAL} --sectors {NS_BLOCKS} --vfs 2"
