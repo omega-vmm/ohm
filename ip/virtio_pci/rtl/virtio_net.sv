@@ -121,33 +121,33 @@ module virtio_net
   } asked_t;
 
   typedef struct packed {
-    asked_t      is;
-    logic [31:0] tag;
+    asked_t         is;
+    logic [TAW-1:0] last;  // its last beat's number
+    logic [31:0]    tag;
   } come_t;
 
   localparam int NW = $clog2(TFRAMES + 1);
 
-  logic          tx_room, tx_ok;
+  logic          tx_room, tx_ok, come_v;
   logic [31:0]   tx_len;
   asked_t        tx_new, asked;
   come_t         come;
-  logic [NW-1:0] n_come;
   logic [NW:0]   tx_n_q;
-  logic [TAW:0]  tx_free_q, tx_take, tx_give_q;
+  logic [TAW:0]  tx_free_q, tx_take_q, tx_give_q;
   logic          tx_come, tx_pop;
 
   assign tx_len  = chain.rlen - 32'(HDR_LEN + TAG_LEN);
-  assign tx_ok   = chain.rlen >= 32'(HDR_LEN + TAG_LEN + ETH_HLEN) && tx_len <= 32'(MAX_LEN);
+  assign tx_ok   = chain.rlen >= 32'(HDR_LEN + TAG_LEN + ETH_HLEN) &&
+                   chain.rlen <= 32'(HDR_LEN + TAG_LEN + MAX_LEN);
   assign tx_room = tx_free_q >= (TAW+1)'(TX_WORDS) && tx_n_q != (NW+1)'(TFRAMES) && !r_op_valid;
   assign tx_new = '{
-      words: tx_ok ? (TAW+1)'((tx_len[10:0] + 11'(TAG_LEN + BEAT - 1)) >> LB) : '0,
+      words: tx_ok ? (TAW+1)'((chain.rlen[10:0] + 11'(BEAT - 1 - HDR_LEN)) >> LB) : '0,
       len:   tx_len[10:0],
       pair:  cp,
       ok:    tx_ok
   };
-  assign tx_take = tx_chain ? tx_new.words : '0;
 
-  fifo #(
+  fifo_out #(
       .T    (asked_t),
       .DEPTH(TFRAMES)
   ) u_asked (
@@ -155,10 +155,10 @@ module virtio_net
       .push (tx_chain),
       .wdata(tx_new),
       .pop  (rs_end),
-      .head (asked),
       /* verilator lint_off PINCONNECTEMPTY */
-      .count()
+      .valid(),
       /* verilator lint_on PINCONNECTEMPTY */
+      .head (asked)
   );
 
   logic [TAW-1:0] in_base_q, in_n_q, out_base_q;
@@ -166,17 +166,17 @@ module virtio_net
 
   assign tx_come = rs_end;
 
-  fifo #(
+  fifo_out #(
       .T    (come_t),
       .DEPTH(TFRAMES)
   ) u_come (
       .clk, .rst_n,
       .push (tx_come),
       .wdata({asked.words, asked.len, asked.pair, asked.ok && !rs_err,
-              in_n_q == '0 ? rs_data[31:0] : in_tag_q}),
+              TAW'((asked.len - 11'd1) >> LB), in_n_q == '0 ? rs_data[31:0] : in_tag_q}),
       .pop  (tx_pop),
-      .head (come),
-      .count(n_come)
+      .valid(come_v),
+      .head (come)
   );
 
   always_ff @(posedge clk) begin
@@ -186,6 +186,7 @@ module virtio_net
       in_n_q     <= '0;
       tx_n_q     <= '0;
       tx_free_q  <= (TAW+1)'(TX_BEATS);
+      tx_take_q  <= '0;
       tx_give_q  <= '0;
     end else begin
       if (r_op_ready) r_op_valid <= 1'b0;
@@ -208,23 +209,23 @@ module virtio_net
         in_base_q <= in_base_q + asked.words[TAW-1:0];
       end
       tx_n_q    <= tx_n_q + (NW+1)'(tx_chain) - (NW+1)'(tx_pop);
+      // A chain's words go a cycle late: r_op_valid holds tx_room meanwhile.
+      tx_take_q <= tx_chain ? tx_new.words : '0;
       tx_give_q <= tx_pop ? come.is.words : '0;
-      tx_free_q <= tx_free_q - tx_take + tx_give_q;
+      tx_free_q <= tx_free_q - tx_take_q + tx_give_q;
     end
   end
 
   // A beat goes out once the one before it is taken: the buffer holds what
   // it read.
   logic              tx_send, tx_last, tx_v_q;
-  logic [TAW:0]      out_n_q, tx_beats;
-  logic [TAW-1:0]    out_addr;
+  logic [TAW-1:0]    out_n_q, out_addr;
   logic [DATA_W-1:0] txb_rdata;
 
-  assign tx_beats = (TAW+1)'((come.is.len + 11'(BEAT - 1)) >> LB);
-  assign tx_send  = n_come != '0 && come.is.ok && (!tx_v_q || eth_tx_ready);
-  assign tx_last  = out_n_q == tx_beats - 1'b1;
-  assign tx_pop   = n_come != '0 && (!come.is.ok || (tx_send && tx_last));
-  assign out_addr = out_base_q + out_n_q[TAW-1:0];
+  assign tx_send  = come_v && come.is.ok && (!tx_v_q || eth_tx_ready);
+  assign tx_last  = out_n_q == come.last;
+  assign tx_pop   = come_v && (!come.is.ok || (tx_send && tx_last));
+  assign out_addr = out_base_q + out_n_q;
 
   assign eth_tx_valid = tx_v_q;
 
@@ -275,18 +276,27 @@ module virtio_net
 
   // Receive: each pair's frames, in places in turn; rx_n_q[p] taken up, a
   // frame for a chain at the first of them, rx_new_q[p] still without one.
-  // The frame coming in, in_len_q bytes so far, its beat rx_k_q next, is pair
-  // rx_pair_q's, or dropped.
+  // The frame coming in, rx_bytes_q bytes so far, its beat rx_k_q next, is pair
+  // rx_pair_q's, or dropped: it may have rx_left_q bytes more, and is to have
+  // rx_need_q. Its length and tag are kept the cycle after it is in; no chain
+  // comes for it before then, being three cycles after want, and rx_next_q[p],
+  // the length of p's next with what goes ahead of it, is right by then too.
   logic [FW:0]    rx_n_q[NP], rx_new_q[NP];
   logic [FW-1:0]  rx_put_q[NP], rx_get_q[NP];
   logic [10:0]    rx_len_q[NP*RX_FRAMES];
   logic [31:0]    rx_tag_q[NP*RX_FRAMES];
   logic           rx_mid_q, rx_drop_q, rx_long_q, src_v_q;
   logic [PW-1:0]  rx_pair_q;
-  logic [11:0]    rx_bytes_q;
+  logic [11:0]    rx_bytes_q, rx_left_q;
+  logic [3:0]     rx_need_q;
+  logic           rx_done_q;
+  logic [10:0]    rx_done_len_q, rx_next_q[NP];
+  logic [31:0]    rx_done_tag_q;
   logic [RKW-1:0] rx_k_q;
 
   localparam int IW = NP * RX_FRAMES > 1 ? $clog2(NP * RX_FRAMES) : 1;
+
+  logic [IW-1:0]  rx_done_at_q;
 
   function automatic logic [IW-1:0] place(input logic [PW-1:0] p, input logic [FW-1:0] i);
     return IW'(int'(p) * RX_FRAMES + int'(i));
@@ -300,7 +310,7 @@ module virtio_net
   end
 
   // A frame's pair is decided by its first beat.
-  logic          rx_beat, rx_keep, rx_in, rx_done;
+  logic          rx_beat, rx_keep, rx_fits, rx_in, rx_done;
   logic [PW-1:0] rx_pair;
   logic [11:0]   rx_bytes;
 
@@ -310,8 +320,9 @@ module virtio_net
   assign rx_keep      = rx_mid_q ? !rx_drop_q
                                  : int'(eth_rx_pair) < NP && rx_n_q[rx_pair] < (FW+1)'(RX_FRAMES);
   assign rx_bytes     = rx_bytes_q + 12'(eth_rx_bytes);
-  assign rx_in        = rx_beat && rx_keep && !rx_long_q && rx_bytes <= 12'(MAX_LEN);
-  assign rx_done      = rx_in && eth_rx_last && rx_bytes >= 12'(ETH_HLEN);
+  assign rx_fits      = rx_left_q[11:BW] != '0 || rx_left_q[BW-1:0] >= eth_rx_bytes;
+  assign rx_in        = rx_beat && rx_keep && !rx_long_q && rx_fits;
+  assign rx_done      = rx_in && eth_rx_last && eth_rx_bytes >= BW'(rx_need_q);
 
   // Where in a frame the sender is, which this end's reset leaves.
   always_ff @(posedge clk) begin
@@ -335,15 +346,15 @@ module virtio_net
   src_t              src_new, src_q, now_q;
   logic              now_v_q, now_free, fits, fetch, now_done, first_q;
   logic [IW-1:0]     get;
-  logic [31:0]       rx_len;
+  logic [10:0]       rx_len;
   logic [RKW-1:0]    now_n_q;
   logic [31:0]       tag_q;
   logic [DATA_W-1:0] rxb_rdata;
 
   assign get        = place(cp, rx_get_q[cp]);
-  assign rx_len     = 32'(rx_len_q[get]) + 32'(RX_OFF);
-  assign fits       = chain.wlen >= rx_len;
-  assign src_new    = '{place: get, pair: cp, words: RKW'((rx_len + 32'(BEAT - 1)) >> LB),
+  assign rx_len     = rx_next_q[cp];
+  assign fits       = chain.wlen >= 32'(rx_len);
+  assign src_new    = '{place: get, pair: cp, words: RKW'((rx_len + 11'(BEAT - 1)) >> LB),
                       drop: !fits};
   assign fetch      = now_v_q && !now_q.drop && (!ws_valid || ws_ready);
   assign now_done   = now_v_q && (now_q.drop || (fetch && now_n_q == now_q.words - 1'b1));
@@ -380,8 +391,21 @@ module virtio_net
       .rdata  (rxb_rdata)
   );
 
-  assign busy = tx_n_q != '0 || tx_give_q != '0 || eth_tx_valid || r_op_valid || w_op_valid || rx_beat ||
+  assign busy = tx_n_q != '0 || tx_give_q != '0 || eth_tx_valid || r_op_valid || w_op_valid || rx_beat || rx_done_q ||
                 src_v_q || now_v_q || ws_valid;
+
+  always_ff @(posedge clk) begin
+    rx_done_at_q  <= place(rx_pair, rx_put_q[rx_pair]);
+    rx_done_len_q <= rx_bytes[10:0];
+    rx_done_tag_q <= eth_rx_tag;
+    if (rx_done_q) begin
+      rx_len_q[rx_done_at_q] <= rx_done_len_q;
+      rx_tag_q[rx_done_at_q] <= rx_done_tag_q;
+    end
+    for (int p = 0; p < NP; p++) begin
+      rx_next_q[p] <= rx_len_q[place(PW'(p), rx_get_q[p])] + 11'(RX_OFF);
+    end
+  end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -390,8 +414,11 @@ module virtio_net
       now_v_q    <= 1'b0;
       now_n_q    <= '0;
       ws_valid   <= 1'b0;
+      rx_done_q  <= 1'b0;
       rx_long_q  <= 1'b0;
       rx_bytes_q <= '0;
+      rx_left_q  <= 12'(MAX_LEN);
+      rx_need_q  <= 4'(ETH_HLEN);
       rx_k_q     <= '0;
       for (int p = 0; p < NP; p++) begin
         rx_n_q[p]   <= '0;
@@ -400,20 +427,21 @@ module virtio_net
         rx_get_q[p] <= '0;
       end
     end else begin
+      rx_done_q <= rx_done;
       if (rx_beat) begin
         rx_pair_q  <= rx_pair;
         rx_bytes_q <= rx_bytes;
+        rx_left_q  <= rx_left_q - 12'(eth_rx_bytes);
+        rx_need_q  <= eth_rx_bytes >= BW'(rx_need_q) ? '0 : rx_need_q - eth_rx_bytes[3:0];
         if (rx_in) rx_k_q <= rx_k_q + 1'b1;
-        if (rx_bytes > 12'(MAX_LEN)) rx_long_q <= 1'b1;
+        if (!rx_fits) rx_long_q <= 1'b1;
       end
       if (eth_rx_abort || (rx_beat && eth_rx_last)) begin
         rx_long_q  <= 1'b0;
         rx_bytes_q <= '0;
+        rx_left_q  <= 12'(MAX_LEN);
+        rx_need_q  <= 4'(ETH_HLEN);
         rx_k_q     <= '0;
-      end
-      if (rx_done) begin
-        rx_len_q[place(rx_pair, rx_put_q[rx_pair])] <= rx_bytes[10:0];
-        rx_tag_q[place(rx_pair, rx_put_q[rx_pair])] <= eth_rx_tag;
       end
 
       if (w_op_ready) w_op_valid <= 1'b0;
@@ -422,9 +450,9 @@ module virtio_net
         w_op       <= '{
             at:   chain.at,
             off:  '0,
-            len:  fits ? rx_len : '0,
+            len:  fits ? 32'(rx_len) : '0,
             fin:  1'b1,
-            used: fits ? rx_len : '0
+            used: fits ? 32'(rx_len) : '0
         };
       end
       if (rx_chain) begin

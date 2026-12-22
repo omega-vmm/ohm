@@ -15,7 +15,8 @@
 //
 // A chain read of a queue in want is given out with chain_valid, for a cycle;
 // a queue in want takes it, and no other is given until the cycle after, so
-// that want may follow. What has it makes its operations, readable ones on
+// that want may follow; it comes three cycles after the want it answers, or
+// more. What has it makes its operations, readable ones on
 // r_op and writable ones on w_op, the last with fin, whatever becomes of its
 // function: those of one that is down fail. Operations of a kind are carried
 // out in the order they are given.
