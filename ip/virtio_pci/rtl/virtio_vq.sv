@@ -132,12 +132,13 @@ module virtio_vq
   // enough that all of it is counted.
   localparam int TW = $clog2(N * CHAINS + 4 * READS + 32);
 
+  logic [15:0]          q_mask[N];
   logic [NF-1:0]        up_q, quiet, notified_q;
   logic [N-1:0]         on, on_q, kick;
   logic [NF-1:0]        ring_read, ring_chain, ring_end, ring_drop, given, chain_end;
   logic [NF-1:0]        batch_q;
   logic [NF-1:0]        write_began, write_ended, batch_began, index_out;
-  logic                 r_fin, w_fin;
+  logic                 r_fin, w_fin, w_hold;
   ref_t                 r_fin_at, w_fin_at;
   logic [31:0]          r_fin_used, w_fin_used;
 
@@ -176,6 +177,7 @@ module virtio_vq
       batch_q    <= '0;
       on_q       <= '0;
     end else begin
+      for (int q = 0; q < N; q++) q_mask[q] <= q_size[q] - 16'd1;
       notified_q <= notify;
       batch_q    <= batch_began;
       for (int q = 0; q < N; q++) on_q[q] <= up[q/NQ] && (on_q[q] || q_enable[q]);
@@ -258,7 +260,10 @@ module virtio_vq
 
   give_t         give_q;
   logic [SW-1:0] next_q[N];
-  logic [N-1:0]  ready, turn;
+  logic [N-1:0]  ready, ready_q, due, turn;  // a chain read; and wanted
+  logic          took;
+  logic [QW-1:0] took_of_q;
+  logic [N-1:0]  off_q;
   logic [NF-1:0] fn_ready, fn_turn;
 
   rr_arb #(
@@ -271,7 +276,7 @@ module virtio_vq
   );
 
   for (genvar f = 0; f < NF; f++) begin : g_turn
-    assign fn_ready[f] = ready[f*NQ+:NQ] != '0;
+    assign fn_ready[f] = due[f*NQ+:NQ] != '0;
     assign given[f]    = turn[f*NQ+:NQ] != '0;
 
     rr_arb #(
@@ -279,27 +284,33 @@ module virtio_vq
     ) u_queues (
         .clk,
         .rst_n,
-        .req  (ready[f*NQ+:NQ] & {NQ{fn_turn[f]}}),
+        .req  (due[f*NQ+:NQ] & {NQ{fn_turn[f]}}),
         .grant(turn[f*NQ+:NQ])
     );
   end
 
   always_comb begin
     for (int q = 0; q < N; q++) begin
-      ready[q] = on[q] && want[q] && walked[q][next_q[q]];
-      taken[q] = CHAINS'(turn[q]) << next_q[q];
+      ready[q] = on[q] && walked[q][next_q[q]];
+      due[q]   = ready_q[q] && want[q];
+      taken[q] = CHAINS'(took && took_of_q == QW'(q)) << next_q[q];
     end
   end
 
-  assign slot_re = give_q == G_LOAD;
+  assign slot_re   = give_q == G_LOAD;
+  assign took      = give_q == G_LOAD && !slot_busy;
+  assign slot_addr = {took_of_q, next_q[took_of_q]};
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       give_q      <= G_PICK;
+      ready_q     <= '0;
       chain_valid <= 1'b0;
       for (int q = 0; q < N; q++) next_q[q] <= '0;
     end else begin
       chain_valid <= 1'b0;
+      ready_q     <= ready;
+      off_q       <= ~on;
       case (give_q)
         G_PICK: if (turn != '0) give_q <= G_LOAD;
         G_LOAD: if (!slot_busy) give_q <= G_GIVE;
@@ -311,11 +322,9 @@ module virtio_vq
         default: give_q <= G_PICK;
       endcase
       for (int q = 0; q < N; q++) begin
-        if (turn[q]) begin
-          slot_addr <= {QW'(q), next_q[q]};
-          next_q[q] <= next_q[q] + 1'b1;
-        end
-        if (!on[q]) next_q[q] <= '0;
+        if (turn[q]) took_of_q <= QW'(q);
+        if (took && took_of_q == QW'(q)) next_q[q] <= next_q[q] + 1'b1;
+        if (off_q[q]) next_q[q] <= '0;
       end
     end
   end
@@ -349,7 +358,7 @@ module virtio_vq
       .busy    (read_busy)
   );
 
-  logic                used_valid, used_ready, used_index;
+  logic                used_valid, used_none, used_ready, used_index;
   logic [QW-1:0]       used_queue;
   logic [63:2]         used_addr;
   logic [DATA_W-1:0]   used_data;
@@ -377,6 +386,7 @@ module virtio_vq
       .w_strb  (m_axi_wstrb),
       .w_last  (m_axi_wlast),
       .b_valid (m_axi_bvalid),
+      .hold    (w_hold),
       .fin     (w_fin),
       .fin_at  (w_fin_at),
       .fin_used(w_fin_used),
@@ -401,7 +411,7 @@ module virtio_vq
   logic [NF-1:0] turning;
 
   assign turning = (live ^ up_q) | (~up & ~quiet);
-  assign busy    = turning != '0 || notified_q != '0 || ring_work || ready != '0 ||
+  assign busy    = turning != '0 || notified_q != '0 || ring_work || due != '0 || ready != ready_q ||
                    give_q != G_PICK || r_op_valid || w_op_valid || m_axi_arvalid || read_busy || write_busy || used_busy;
 
   logic unused;

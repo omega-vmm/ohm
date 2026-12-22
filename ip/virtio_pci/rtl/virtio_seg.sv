@@ -41,12 +41,17 @@ module virtio_seg
   /* verilator lint_off UNUSEDSIGNAL */
   op_t           op_q;  // its off and len as they were
   /* verilator lint_on UNUSEDSIGNAL */
-  desc_t         rdata, desc_q;
-  logic          err_q, op_up, more;
+  desc_t         rdata;
+  logic          write_q, more_q;  // of the descriptor
+  logic [CW-1:0] next_q;
+  logic          err_q, op_up_q, more, last_q, ends_q;
   logic [CW-1:0] idx_q, steps_q;
   logic [31:0]   skip_q, left_q, seg_left_q;
-  logic [63:0]   seg_addr_q;
-  logic [12:0]   chunk_q, to_page, chunk;
+  logic [63:0]   seg_addr_q, at;
+  logic [63:12]  page_q;  // the one after
+  logic [32:0]   past_q;  // of a descriptor, negative if within it
+  logic [12:0]   chunk_q, to_page_q;
+  logic          last, ends;
 
   sdpram #(
       .WORDS((1 << QW) * QSIZE),
@@ -61,22 +66,23 @@ module virtio_seg
       .rdata(rdata)
   );
 
-  assign op_up    = up[int'(op_q.at.qid[QW-1:0]) / NQ];
-  assign more     = desc_q.more && steps_q != CW'(QSIZE - 1);
+  virtio_plus u_at (
+      .a  (rdata.addr),
+      .b  (skip_q),
+      .sum(at)
+  );
+
+  assign more     = more_q && steps_q != CW'(QSIZE - 1);
   assign op_ready = state_q == S_IDLE;
 
-  assign to_page = 13'h1000 - {1'b0, seg_addr_q[11:0]};
-  always_comb begin
-    chunk = to_page;
-    if (seg_left_q < 32'(chunk)) chunk = seg_left_q[12:0];
-    if (left_q < 32'(chunk)) chunk = left_q[12:0];
-  end
+  assign last    = left_q <= seg_left_q && left_q <= 32'(to_page_q);
+  assign ends    = seg_left_q <= 32'(to_page_q);
 
-  assign burst_valid = state_q == S_NIL || (state_q == S_REQ && op_up);
+  assign burst_valid = state_q == S_NIL || (state_q == S_REQ && op_up_q);
   assign burst = '{
       addr: seg_addr_q,
       len:  chunk_q,
-      last: state_q == S_NIL || left_q == 32'(chunk_q),
+      last: state_q == S_NIL || last_q,
       nil:  state_q == S_NIL,
       err:  state_q == S_NIL && err_q,
       rest: left_q,
@@ -86,6 +92,7 @@ module virtio_seg
   };
 
   always_ff @(posedge clk) begin
+    op_up_q <= up[int'(op_q.at.qid[QW-1:0]) / NQ];
     if (!rst_n) begin
       state_q <= S_IDLE;
     end else begin
@@ -103,18 +110,22 @@ module virtio_seg
         S_LOAD: state_q <= S_DESC;
 
         S_DESC: begin
-          desc_q  <= rdata;
-          state_q <= S_SEEK;
+          write_q    <= rdata.write;
+          more_q     <= rdata.more;
+          next_q     <= rdata.next[CW-1:0];
+          seg_addr_q <= at;
+          seg_left_q <= rdata.len - skip_q;
+          past_q     <= {1'b0, skip_q} - {1'b0, rdata.len};
+          state_q    <= S_SEEK;
         end
 
         S_SEEK: begin
-          seg_addr_q <= desc_q.addr + 64'(skip_q);
-          seg_left_q <= desc_q.len - skip_q;
-          if (!op_up || desc_q.write != WRITE) begin
+          to_page_q <= 13'h1000 - {1'b0, seg_addr_q[11:0]};
+          if (!op_up_q || write_q != WRITE) begin
             state_q <= S_NIL;
-          end else if (skip_q >= desc_q.len) begin
-            skip_q  <= skip_q - desc_q.len;
-            idx_q   <= desc_q.next[CW-1:0];
+          end else if (!past_q[32]) begin
+            skip_q  <= past_q[31:0];
+            idx_q   <= next_q;
             steps_q <= steps_q + 1'b1;
             state_q <= more ? S_LOAD : S_NIL;
           end else begin
@@ -124,21 +135,25 @@ module virtio_seg
         end
 
         S_CHUNK: begin
-          chunk_q <= chunk;
+          chunk_q <= last ? left_q[12:0] : ends ? seg_left_q[12:0] : to_page_q;
+          last_q  <= last;
+          page_q  <= 52'(inc({12'd0, seg_addr_q[63:12]}));
+          ends_q  <= ends;
           state_q <= S_REQ;
         end
 
         S_REQ: begin
-          if (!op_up) begin
+          if (!op_up_q) begin
             state_q <= S_NIL;
           end else if (burst_ready) begin
-            seg_addr_q <= seg_addr_q + 64'(chunk_q);
+            to_page_q  <= 13'h1000;
+            seg_addr_q <= {page_q, 12'd0};  // as it goes on only past a page's end
             seg_left_q <= seg_left_q - 32'(chunk_q);
             left_q     <= left_q - 32'(chunk_q);
-            if (left_q == 32'(chunk_q)) begin
+            if (last_q) begin
               state_q <= S_IDLE;
-            end else if (seg_left_q == 32'(chunk_q)) begin
-              idx_q   <= desc_q.next[CW-1:0];
+            end else if (ends_q) begin
+              idx_q   <= next_q;
               steps_q <= steps_q + 1'b1;
               state_q <= more ? S_LOAD : S_NIL;
             end else begin

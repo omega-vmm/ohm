@@ -38,6 +38,7 @@ module virtio_ring
     input  logic [NF-1:0]            up,
     input  logic [N-1:0]             on,
     input  logic [15:0]              q_size[N],
+    input  logic [15:0]              q_mask[N],  // its size, less one
     input  logic [15:0]              q_vector[N],
     input  logic [63:4]              q_desc[N],
     input  logic [63:1]              q_driver[N],
@@ -130,7 +131,7 @@ module virtio_ring
 
   // Each qid: the available index as last read, the next head to read, and
   // the chains used.
-  logic [N-1:0] kick_q, flags_q, heads, ready, turn;
+  logic [N-1:0] kick_q, flags_q, heads, ready, ready_q, turn, turn_q, off_q;
   logic [15:0]  avail_q[N], next_q[N], freed_q[N];
 
   for (genvar q = 0; q < N; q++) begin : g_q
@@ -138,16 +139,25 @@ module virtio_ring
     assign ready[q] = on[q] && (kick_q[q] || flags_q[q] || heads[q]);
   end
 
-  // The queues' reads: whose turn it is, then of what, then where.
-  typedef enum logic [1:0] {Q_PICK, Q_CALC, Q_MIN, Q_REQ} pick_t;
+  // The queues' reads: whose turn it is, then what it has, then of what and
+  // where, then of how many heads: the least of those of the beat, those
+  // left, the chains free and those to the ring's end. Q_WAIT is for ready_q
+  // to follow.
+  typedef enum logic [2:0] {Q_PICK, Q_LOAD, Q_CALC, Q_MIN, Q_LEAST, Q_REQ, Q_WAIT} pick_t;
 
   pick_t         pick_q;
-  get_t          get_q, get;
+  get_t          get_q;
+  logic          q_on_q, q_req_q;
+  logic [16:0]   into_q;  // the halfword of the available ring to read
   logic [QW-1:0] q_q;
-  logic [63:1]   q_addr_q;
-  logic [15:0]   left_q, room_q, ring_q, at;
-  logic [HW:0]   n, n_q;
+  logic [63:1]   q_addr_q, driver_q;
+  logic [15:0]   avail_at_q, next_at_q, freed_at_q, mask_q, at_q;
+  logic [15:0]   left_q, room_q, ring_q, beat_n, few_q;
+  logic [HW:0]   some_q, n_q;
   logic [NF-1:0] fn_ready, fn_turn;
+  step_t         t_q;  // a chain's step, and its table
+  logic [63:4]   t_table_q;
+  logic [63:0]   ring_at, step_at;
 
   rr_arb #(
       .N(NF)
@@ -159,34 +169,37 @@ module virtio_ring
   );
 
   for (genvar f = 0; f < NF; f++) begin : g_turn
-    assign fn_ready[f] = ready[f*NQ+:NQ] != '0;
+    assign fn_ready[f] = ready_q[f*NQ+:NQ] != '0;
 
     rr_arb #(
         .N(NQ)
     ) u_queues (
         .clk,
         .rst_n,
-        .req  (ready[f*NQ+:NQ] & {NQ{fn_turn[f]}}),
+        .req  (ready_q[f*NQ+:NQ] & {NQ{fn_turn[f]}}),
         .grant(turn[f*NQ+:NQ])
     );
   end
 
-  assign at  = next_q[q_q] & (q_size[q_q] - 16'd1);
-  assign get = flags_q[q_q] ? G_FLAGS : kick_q[q_q] ? G_AVAIL : G_HEADS;
+  virtio_plus u_ring_at (
+      .a  ({1'b0, driver_q}),
+      .b  (32'(into_q)),
+      .sum(ring_at)
+  );
 
-  always_comb begin
-    logic [15:0] m;
-    m = 16'(B / 2) - 16'(q_addr_q[LB-1:1]);
-    if (left_q < m) m = left_q;
-    if (room_q < m) m = room_q;
-    if (ring_q < m) m = ring_q;
-    n = m[HW:0];
-  end
+  virtio_plus u_step_at (
+      .a  ({4'd0, t_table_q}),
+      .b  (32'(t_q.idx)),
+      .sum(step_at)
+  );
+
+  assign beat_n = 16'(B / 2) - 16'(q_addr_q[LB-1:1]);
 
   // The chains' reads: each step waits its turn in a FIFO that has room for
   // every chain's.
-  logic        step_push, step_some, step_v, step_pop, s_v_q, s_up, s_drop;
-  step_t       step_in, step, s_q;
+  logic        step_push, step_some, step_v, step_pop, s_v_q, s_up_q, s_drop, s_load, t_v_q;
+  step_t       step_in, push_step_q, step, s_q;
+  logic        push_q;  // step_push and step_in, a cycle late
   logic [63:4] s_addr_q;
 
   virtio_fifo #(
@@ -195,8 +208,8 @@ module virtio_ring
   ) u_steps (
       .clk,
       .rst_n,
-      .push (step_push),
-      .wdata(step_in),
+      .push (push_q),
+      .wdata(push_step_q),
       /* verilator lint_off PINCONNECTEMPTY */
       .full (),
       /* verilator lint_on PINCONNECTEMPTY */
@@ -207,8 +220,7 @@ module virtio_ring
   );
 
   // A step of a function that is down has nothing to read.
-  assign s_up   = up[fn(s_q.qid)];
-  assign s_drop = s_v_q && !s_up;
+  assign s_drop = s_v_q && !s_up_q;
 
   // One or the other, in turn, while the FIFO has room for its beat.
   logic                       q_req, take, take_s, last_s_q, room;
@@ -217,20 +229,21 @@ module virtio_ring
   logic                       rd_v, rd_pop, beat_v, beat_err;
   logic [DATA_W-1:0]          beat;
 
-  assign q_req    = pick_q == Q_REQ && on[q_q];
+  assign q_req    = q_req_q;
   assign room     = open_q != ($clog2(READS+1))'(READS);
-  assign ar_valid = room && (q_req || (s_v_q && s_up));
-  assign take_s   = s_v_q && s_up && (!q_req || !last_s_q);
+  assign ar_valid = room && (q_req || (s_v_q && s_up_q));
+  assign take_s   = s_v_q && s_up_q && (!q_req || !last_s_q);
   assign take     = ar_valid && ar_ready;
   assign ar_addr  = take_s ? {s_addr_q, 4'd0} : {q_addr_q[63:2], 2'd0};
   assign ar_fn    = 3'(fn(take_s ? s_q.qid : q_q));
-  assign step_pop = step_v && (!s_v_q || s_drop || (take && take_s));
+  assign s_load   = t_v_q && (!s_v_q || s_drop || (take && take_s));
+  assign step_pop = step_v && !t_v_q;
 
   always_comb begin
     read_in = '{
         get:   get_q,
         qid: q_q,
-        slot:  next_q[q_q][SW-1:0],
+        slot:  next_at_q[SW-1:0],
         idx:   '0,
         first: 1'b0,
         lane:  q_addr_q[LB-1:1],
@@ -290,16 +303,25 @@ module virtio_ring
   logic [SW-1:0]  slot_q;
   logic [CW-1:0]  idx_q;
   logic           load_q;  // the chain so far comes from its slot
+  logic           avail_we_q;  // an available index read
+  logic [QW-1:0]  avail_of_q;
+  logic [15:0]    avail_in_q;
+  logic           first_q;  // it starts here
+  logic           is_heads_q, is_desc_q;  // what the oldest beat is
+  logic           long_q;  // the chain has all its queue may already
   logic [127:0]   item_q;
   walk_t          walk_q, walk, walked_to;
   desc_t          desc;
   logic           indirect;
-  logic [15:0]    size, field, ahead;
+  // What the queue of the oldest beat has, as of a cycle before.
+  logic [15:0]    size, vector, cfg_vector;
+  logic           rd_up_q;
+  walk_t          walk_in, slot_walk;
+  logic [15:0]    field, ahead;
   logic [FW-1:0]  rf;
   logic           doing, good, bad, in_beat, chain_end, chain_on, item_last;
 
   assign rf    = fn(rd.qid);
-  assign size  = q_size[rd.qid];
   assign field = item_q[15:0];
   assign desc = '{
       addr:  item_q[63:0],
@@ -310,6 +332,14 @@ module virtio_ring
   };
   assign indirect = item_q[96 + DESC_F_INDIRECT];
   assign walk     = walk_q;
+
+  // As the item is taken from the beat: a chain's first, one after others, or
+  // another of the same beat.
+  always_comb begin
+    walk_in = walk_q;
+    if (load_q) walk_in = slot_walk;
+    else if (first_q) walk_in = '{head: rd.idx, wfirst: '0, has_w: 1'b0, count: '0, rlen: '0, wlen: '0};
+  end
 
   always_comb begin
     walked_to       = walk;
@@ -327,27 +357,23 @@ module virtio_ring
 
   always_comb begin
     bad = beat_err;
-    case (rd.get)
-      G_HEADS: if (field >= size) bad = 1'b1;
-      G_DESC:
-      if (16'(walk.count) >= size || walk.count == (CW+1)'(QSIZE) || indirect ||
-          (desc.more && desc.next >= size) || (!desc.write && walk.has_w)) bad = 1'b1;
-      default: ;
-    endcase
+    if (is_heads_q && field >= size) bad = 1'b1;
+    if (is_desc_q && (long_q || indirect || (desc.more && desc.next >= size) ||
+                      (!desc.write && walk.has_w))) bad = 1'b1;
   end
 
   // Whether the descriptor after this one came in the same beat.
   assign ahead   = desc.next - 16'(idx_q);
   assign in_beat = desc.next > 16'(idx_q) && ahead < 16'(1 << DW) - 16'(lane_q[HW-1:3]);
 
-  assign good      = doing && up[rf] && !bad;
-  assign chain_end = good && rd.get == G_DESC && !desc.more;
-  assign chain_on  = good && rd.get == G_DESC && desc.more && !in_beat;
-  assign item_last = rd.get == G_HEADS ? n_left_q == (HW+1)'(1)
-                                       : !(good && rd.get == G_DESC && desc.more && in_beat);
+  assign good      = doing && rd_up_q && !bad;
+  assign chain_end = good && is_desc_q && !desc.more;
+  assign chain_on  = good && is_desc_q && desc.more && !in_beat;
+  assign item_last = is_heads_q ? n_left_q == (HW+1)'(1)
+                                       : !(good && is_desc_q && desc.more && in_beat);
   assign rd_pop    = doing && item_last;
 
-  assign step_push = chain_on || (good && rd.get == G_HEADS);
+  assign step_push = chain_on || (good && is_heads_q);
   assign step_in = '{
       qid: rd.qid,
       slot:  slot_q,
@@ -355,12 +381,11 @@ module virtio_ring
       first: rd.get == G_HEADS
   };
 
-  assign store_we   = good && rd.get == G_DESC;
+  assign store_we   = good && is_desc_q;
   assign store_addr = {rd.qid, idx_q};
   assign store_desc = desc;
 
   // Each chain's slot: while it is read, how far; then, for what takes it.
-  walk_t         slot_walk;
   logic          walk_re;
   logic [QW+SW-1:0] taken_q;
 
@@ -394,34 +419,49 @@ module virtio_ring
 
   // One event at most, as one item is taken at a time.
   logic        interrupt, broke;
-  logic [15:0] vector, cfg_vector;
 
-  assign broke      = doing && up[rf] && bad;
+  assign broke      = doing && rd_up_q && bad;
   assign interrupt  = good && rd.get == G_FLAGS && !field[0];  // VRING_AVAIL_F_NO_INTERRUPT
-  assign vector     = q_vector[rd.qid];
-  assign cfg_vector = config_vector[rf];
-  assign fail       = NF'(broke) << rf;
-  assign isr_queue  = NF'(interrupt) << rf;
-  assign irq_valid  = (broke && cfg_vector != NO_VECTOR) || (interrupt && vector != NO_VECTOR);
-  assign irq_fn     = 3'(rf);
-  assign irq_vector = broke ? cfg_vector[4:0] : vector[4:0];
+
+  always_ff @(posedge clk) begin
+    size       <= q_size[rd.qid];
+    vector     <= q_vector[rd.qid];
+    cfg_vector <= config_vector[rf];
+    rd_up_q    <= up[rf] && !fail[rf];
+    irq_fn     <= 3'(rf);
+    irq_vector <= broke ? cfg_vector[4:0] : vector[4:0];
+    if (!rst_n) begin
+      fail      <= '0;
+      isr_queue <= '0;
+      irq_valid <= 1'b0;
+    end else begin
+      fail      <= NF'(broke) << rf;
+      isr_queue <= NF'(interrupt) << rf;
+      irq_valid <= (broke && cfg_vector != NO_VECTOR) || (interrupt && vector != NO_VECTOR);
+    end
+  end
 
   // A read of a queue counts from its request until its beat is taken, and a
   // chain from its head until it is read or dropped.
   always_comb begin
     began_read  = NF'(take && !take_s) << fn(q_q);
-    began_chain = NF'(good && rd.get == G_HEADS) << rf;
+    began_chain = NF'(good && is_heads_q) << rf;
     ended       = NF'(rd_pop && !chain_on) << rf;
     dropped     = NF'(s_drop) << fn(s_q.qid);
   end
 
-  assign work = ready != '0 || pick_q != Q_PICK || step_some || s_v_q || open_q != '0;
+  assign work = ready != '0 || pick_q != Q_PICK || step_some || push_q || avail_we_q || t_v_q || s_v_q || open_q != '0 ||
+                fail != '0 || isr_queue != '0 || irq_valid;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       pick_q   <= Q_PICK;
       take_q   <= P_IDLE;
+      q_req_q  <= 1'b0;
+      push_q   <= 1'b0;
+      avail_we_q <= 1'b0;
       s_v_q    <= 1'b0;
+      t_v_q    <= 1'b0;
       last_s_q <= 1'b0;
       open_q   <= '0;
       walked   <= '0;
@@ -435,50 +475,76 @@ module virtio_ring
     end else begin
       open_q <= open_q + ($clog2(READS+1))'(take) - ($clog2(READS+1))'(rd_pop);
       walked <= walked & ~taken;
+      ready_q <= ready;
+      q_on_q <= on[q_q];
+      off_q  <= ~on;
+      s_up_q <= s_load ? up[fn(t_q.qid)] : up[fn(s_q.qid)];
       if (slot_re && !walk_re) taken_q <= slot_addr;
 
       // The queues' reads.
       case (pick_q)
         Q_PICK: begin
-          q_q <= index(turn);
-          if (turn != '0) pick_q <= Q_CALC;
+          q_q    <= index(turn);
+          turn_q <= turn;
+          if (turn != '0) pick_q <= Q_LOAD;
+        end
+        Q_LOAD: begin
+          get_q      <= flags_q[q_q] ? G_FLAGS : kick_q[q_q] ? G_AVAIL : G_HEADS;
+          avail_at_q <= avail_q[q_q];
+          next_at_q  <= next_q[q_q];
+          freed_at_q <= freed_q[q_q];
+          mask_q     <= q_mask[q_q];
+          at_q       <= next_q[q_q] & q_mask[q_q];
+          into_q     <= flags_q[q_q] ? '0 : kick_q[q_q] ? 17'd1 : 17'(next_q[q_q] & q_mask[q_q]) + 17'd2;
+          driver_q   <= q_driver[q_q];
+          pick_q     <= Q_CALC;
         end
         Q_CALC: begin
-          get_q  <= get;
-          left_q <= avail_q[q_q] - next_q[q_q];
-          room_q <= 16'(CHAINS) - (next_q[q_q] - freed_q[q_q]);
-          ring_q <= q_size[q_q] - at;
-          case (get)
-            G_FLAGS: q_addr_q <= q_driver[q_q];
-            G_AVAIL: q_addr_q <= q_driver[q_q] + 63'd1;
-            default: q_addr_q <= q_driver[q_q] + 63'd2 + 63'(at);
-          endcase
+          left_q <= avail_at_q - next_at_q;
+          room_q <= 16'(CHAINS) - (next_at_q - freed_at_q);
+          ring_q <= mask_q - at_q + 16'd1;
+          q_addr_q <= ring_at[62:0];
           pick_q <= Q_MIN;
         end
         Q_MIN: begin
-          n_q    <= n;
-          pick_q <= Q_REQ;
+          some_q <= left_q < beat_n ? left_q[HW:0] : beat_n[HW:0];
+          few_q  <= room_q < ring_q ? room_q : ring_q;
+          pick_q <= Q_LEAST;
+        end
+        Q_LEAST: begin
+          n_q     <= few_q < 16'(some_q) ? few_q[HW:0] : some_q;
+          q_req_q <= q_on_q;
+          pick_q  <= Q_REQ;
         end
         Q_REQ: begin
-          if (!on[q_q]) begin
-            pick_q <= Q_PICK;
-          end else if (take && !take_s) begin
-            pick_q <= Q_PICK;
+          if (!q_on_q || (take && !take_s)) begin
+            pick_q  <= Q_WAIT;
+            q_req_q <= 1'b0;
+          end
+          if (take && !take_s) begin
             case (get_q)
-              G_FLAGS: flags_q[q_q] <= 1'b0;
-              G_AVAIL: kick_q[q_q] <= 1'b0;
-              default: next_q[q_q] <= next_q[q_q] + 16'(n_q);
+              G_FLAGS: flags_q <= flags_q & ~turn_q;
+              G_AVAIL: kick_q <= kick_q & ~turn_q;
+              default: for (int q = 0; q < N; q++) if (turn_q[q]) next_q[q] <= next_at_q + 16'(n_q);
             endcase
           end
         end
+        default: pick_q <= Q_PICK;
       endcase
 
       // The chains' reads.
       if (take) last_s_q <= take_s;
       if (step_pop) begin
+        t_v_q     <= 1'b1;
+        t_q       <= step;
+        t_table_q <= q_desc[step.qid];
+      end else if (s_load) begin
+        t_v_q <= 1'b0;
+      end
+      if (s_load) begin
         s_v_q    <= 1'b1;
-        s_q      <= step;
-        s_addr_q <= q_desc[step.qid] + 60'(step.idx);
+        s_q      <= t_q;
+        s_addr_q <= step_at[59:0];
       end else if (s_drop || (take && take_s)) begin
         s_v_q <= 1'b0;
       end
@@ -491,20 +557,23 @@ module virtio_ring
           slot_q   <= rd.slot;
           idx_q    <= rd.idx;
           load_q   <= !rd.first;
+          first_q  <= rd.first;
+          is_heads_q <= rd.get == G_HEADS;
+          is_desc_q  <= rd.get == G_DESC;
           if (rd_v && beat_v) take_q <= P_ITEM;
         end
         P_ITEM: begin
           item_q <= 128'(beat >> {lane_q, 4'd0});
-          load_q <= 1'b0;
-          if (load_q) walk_q <= slot_walk;
-          else if (rd.first && idx_q == rd.idx && lane_q == rd.lane)
-            walk_q <= '{head: rd.idx, wfirst: '0, has_w: 1'b0, count: '0, rlen: '0, wlen: '0};
+          load_q  <= 1'b0;
+          first_q <= 1'b0;
+          walk_q <= walk_in;
+          long_q <= 16'(walk_in.count) >= size || walk_in.count == (CW+1)'(QSIZE);
           take_q <= P_DO;
         end
         default: begin
           walk_q   <= walked_to;
           n_left_q <= n_left_q - 1'b1;
-          if (rd.get == G_HEADS) begin
+          if (is_heads_q) begin
             slot_q <= slot_q + 1'b1;
             lane_q <= lane_q + 1'b1;
           end else begin
@@ -514,14 +583,19 @@ module virtio_ring
           take_q <= item_last ? P_IDLE : P_ITEM;
         end
       endcase
-      if (good && rd.get == G_AVAIL) avail_q[rd.qid] <= field;
+      push_q      <= step_push;
+      push_step_q <= step_in;
+      avail_we_q  <= good && rd.get == G_AVAIL;
+      avail_of_q <= rd.qid;
+      avail_in_q  <= field;
+      if (avail_we_q) avail_q[avail_of_q] <= avail_in_q;
       if (chain_end) walked[rd.qid][slot_q] <= 1'b1;
 
       for (int q = 0; q < N; q++) begin
         if (kick[q]) kick_q[q] <= 1'b1;
         if (published[q]) flags_q[q] <= 1'b1;
         if (freed[q]) freed_q[q] <= freed_q[q] + 16'd1;
-        if (!on[q]) begin
+        if (off_q[q]) begin
           kick_q[q]  <= 1'b1;
           flags_q[q] <= 1'b0;
           walked[q]  <= '0;
@@ -532,5 +606,8 @@ module virtio_ring
       end
     end
   end
+
+  logic unused;
+  assign unused = ^{ring_at[63], step_at[63:60]};
 
 endmodule

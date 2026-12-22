@@ -70,3 +70,75 @@ fn frames_flow_each_way_at_once() {
         "{half} frames sent in {took} cycles, not {most}"
     );
 }
+
+/// Frames of a beat, whose chains end one right after another, both ways at
+/// once: none is lost, sent or received.
+#[test]
+fn short_frames_flow_each_way_at_once() {
+    const LEN: usize = 60;
+    let pace = 12.max(6 * LATENCY / CHAINS);
+    let mut net = Net::<Chip>::new(function());
+    net.post(QSIZE as usize);
+    let frames: Vec<_> = (0..QSIZE).map(|i| pattern(i, LEN)).collect();
+    for f in &frames {
+        let buf = net.d.data(&[&[0; HDR_LEN][..], f].concat(), 0);
+        net.d.add(TXQ, &[buf]);
+    }
+    let kick = doorbell(&mut net, TXQ);
+    let sent = wide::run(&mut net.d.dev, LATENCY, |rc| {
+        rc.queue(&kick);
+        let mut sent = Vec::new();
+        let mut cycle = 0;
+        let mut coming = frames.iter();
+        while coming.len() > 0 || rc.busy() {
+            if cycle % pace == 0
+                && let Some(f) = coming.next()
+            {
+                rc.eth().push(f.clone());
+            }
+            rc.run_for(1);
+            cycle += 1;
+            sent.extend(rc.eth().take());
+        }
+        sent
+    });
+    assert_eq!(sent, frames);
+    let got: Vec<_> = std::iter::from_fn(|| net.recv()).collect();
+    assert_eq!(got, frames);
+}
+
+/// A used ring is at any DW (virtio 1.4, 2.7), so its elements end and begin
+/// at any of a beat's: the used elements of frames sent together are each
+/// where they should be, wherever it is.
+#[test]
+fn a_used_ring_at_any_dw_has_its_elements() {
+    let mut net = Net::<Chip>::new(function());
+    for dw in 0..16 {
+        net.d.reset();
+        for q in 0..net.d.vqs.len() {
+            net.d.vqs[q] = net.d.ring(net.d.vqs[q].size);
+            net.d.vqs[q].used += 4 * dw;
+        }
+        net.d.start(net.d.features);
+        let frames: Vec<_> = (0..40).map(|i| pattern(i, 60 + i as usize)).collect();
+        let heads: Vec<_> = frames
+            .iter()
+            .map(|f| {
+                let buf = net.d.data(&[&[0; HDR_LEN][..], f].concat(), 0);
+                (u32::from(net.d.add(TXQ, &[buf])), 0)
+            })
+            .collect();
+        let kick = doorbell(&mut net, TXQ);
+        let sent = wide::run(&mut net.d.dev, LATENCY, |rc| {
+            rc.queue(&kick);
+            rc.run_for(1);
+            while rc.busy() {
+                rc.run_for(1);
+            }
+            rc.eth().take()
+        });
+        assert_eq!(sent, frames, "used ring at DW {dw}");
+        let used: Vec<_> = std::iter::from_fn(|| net.d.take_used(TXQ)).collect();
+        assert_eq!(used, heads, "used ring at DW {dw}");
+    }
+}
