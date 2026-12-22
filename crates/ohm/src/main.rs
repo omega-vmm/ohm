@@ -5,6 +5,7 @@
 
 mod agent;
 mod base;
+mod causes;
 mod check;
 mod commands;
 mod deps;
@@ -16,9 +17,12 @@ mod image;
 mod kit;
 mod kube;
 mod lab;
+mod netlist;
 mod new;
 mod project;
 mod terminal;
+mod timing;
+mod trace;
 mod ui;
 mod up;
 mod watch;
@@ -129,6 +133,9 @@ enum Cmd {
     Lab(LabCmd),
     /// Synthesize the chip to generic gates, and report its size
     Synth,
+    /// Estimate the chip's timing before layout, with `OpenSTA`, `sta` on the
+    /// PATH
+    Timing(timing::Args),
     /// Write HTML documentation of the chip's registers
     Docs,
     /// Build a static release binary of the chip's server, in Docker
@@ -233,6 +240,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::Check => done(commands::check(&kit, &project()?)),
         Cmd::Build => done(commands::build(&kit, &project()?)),
         Cmd::Synth => done(commands::synth(&kit, &project()?)),
+        Cmd::Timing(args) => Ok(passed(timing::run(&kit, &project()?, &args)?)),
         Cmd::Docs => done(commands::docs(&kit, &project()?)),
         Cmd::Dist => done(commands::dist(&kit, &project()?)),
         Cmd::Add(add) => done(deps::add(&kit, &dir, &add)),

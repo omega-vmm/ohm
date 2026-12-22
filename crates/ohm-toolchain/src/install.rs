@@ -119,6 +119,25 @@ impl Toolchain {
         mark(&dir)
     }
 
+    /// ASAP7's Liberty files of threshold `vt`, as `RVT`, and `corner`, as
+    /// `TT`, downloaded unless they are there: combinational cells' and, the
+    /// last, flip-flops'.
+    pub fn asap7(&self, vt: &str, corner: &str, report: Report<'_>) -> Result<Vec<PathBuf>, Error> {
+        let asap7 = &self.spec.asap7;
+        let of = format!("_{vt}_{corner}_");
+        (asap7.libs.iter())
+            .filter(|lib| lib.path.contains(&of))
+            .map(|lib| {
+                let pin = Pin {
+                    version: String::new(),
+                    url: format!("{}/{}", asap7.pool, lib.path),
+                    sha256: lib.sha256.clone(),
+                };
+                self.download(&pin, &lib.path, report)
+            })
+            .collect()
+    }
+
     /// `pin`, downloaded into the cache and checked, unless it is there.
     fn download(&self, pin: &Pin, name: &str, report: Report<'_>) -> Result<PathBuf, Error> {
         let file = (self.cache.join("downloads")).join(format!(

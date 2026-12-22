@@ -13,11 +13,13 @@ path = "src/main.rs"
 anyhow.workspace = true
 e2e-protocol.workspace = true
 clap.workspace = true
+flate2.workspace = true
 libc.workspace = true
 ohm-build.workspace = true
 ohm-cache.workspace = true
 ohm-package.workspace = true
 ohm-toolchain = { workspace = true, features = ["install"] }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
