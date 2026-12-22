@@ -9,6 +9,8 @@
 //! - `hw`, the chip's server, from its packages' RTL, Rust and registers:
 //!   it boots the lab, or is swapped into rp0 in place of the last build.
 //! - `guest`, the files of `guest/`, put in the guest's `/opt/ohm/bin`.
+//! - `device-plugin`, ohm's device plugin, as `[device-plugin]` configures
+//!   it, installed or upgraded.
 //! - `driver`, the module of `driver/`, loaded in place of the last build.
 //! - `image.NAME`, each image, built and pushed to ohm's registry; the pods
 //!   that ran its last build start again, and pull it. A change to only the
@@ -20,8 +22,9 @@
 //! or one before that, goes live again.
 //!
 //! A swap of `hw` or `driver` takes the devices from under the pods that
-//! hold them, as `[chip] resource` names them: ohm cordons the node,
-//! deletes those pods, swaps, and lets their controllers start them again.
+//! hold them, as `[device-plugin]` names them: ohm marks the devices
+//! unhealthy, cordons the node and deletes those pods, swaps, and once the
+//! node offers the devices again lets their controllers start them again.
 //! A build that fails leaves the last good one live, and its errors in
 //! `target/lab/log/<resource>.log`.
 
@@ -29,6 +32,7 @@ use crate::agent::Agent;
 use crate::base::Base;
 use crate::check::{self, Outcome};
 use crate::console;
+use crate::device_plugin;
 use crate::driver::Driver;
 use crate::forward::{self, Forward};
 use crate::image;
@@ -38,7 +42,7 @@ use crate::project::{self, Project};
 use crate::ui;
 use crate::watch::{Files, changes, tree};
 use anyhow::{Context, Result, bail};
-use ohm_build::{Chart, CheckTable, Fetch, Image, Kit, Trigger};
+use ohm_build::{Chart, CheckTable, DevicePluginTable, Fetch, Image, Kit, Trigger};
 use ohm_toolchain::Component;
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -65,6 +69,7 @@ const MUSL: &str = "x86_64-unknown-linux-musl";
 enum Kind {
     Hw,
     Guest,
+    DevicePlugin(DevicePluginTable),
     Driver(Driver),
     Image(String, Image),
     Chart(Chart),
@@ -120,7 +125,12 @@ impl Resource {
             Kind::Sim => Some(0),
             Kind::Check(check) if check.host => Some(2),
             Kind::Check(_) => Some(1),
-            Kind::Hw | Kind::Guest | Kind::Driver(_) | Kind::Image(..) | Kind::Chart(_) => None,
+            Kind::Hw
+            | Kind::Guest
+            | Kind::DevicePlugin(_)
+            | Kind::Driver(_)
+            | Kind::Image(..)
+            | Kind::Chart(_) => None,
         }
     }
 }
@@ -217,6 +227,8 @@ pub(crate) struct Up<'a> {
     server_args: Vec<OsString>,
     /// When the guest booted, once it is known.
     boot: Option<String>,
+    /// Whether the device plugin runs in the lab, and can be told of swaps.
+    plugin_live: bool,
     view: View,
     /// Whether checks' output goes to stderr as well as to their logs.
     stream: bool,
@@ -274,6 +286,7 @@ impl<'a> Up<'a> {
             registry,
             server_args: server_args.to_owned(),
             boot: None,
+            plugin_live: false,
             view: View::new(&chip.name),
             stream: false,
             test_args: Vec::new(),
@@ -415,6 +428,7 @@ impl<'a> Up<'a> {
         let result = match &list[i].kind {
             Kind::Hw => self.hw(),
             Kind::Guest => self.guest(),
+            Kind::DevicePlugin(table) => self.device_plugin(table),
             Kind::Driver(driver) => self.driver(driver),
             Kind::Image(name, image) => self.image(name, image, changed),
             Kind::Chart(chart) => self.chart(chart),
@@ -510,6 +524,7 @@ impl<'a> Up<'a> {
                     tree(&file, &mut files)?;
                 }
             }
+            Kind::DevicePlugin(_) => tree(&device_plugin::source(self.kit), &mut files)?,
             Kind::Driver(driver) => files = driver.inputs()?,
             Kind::Image(_, image) => {
                 let inputs = image
@@ -683,23 +698,49 @@ impl<'a> Up<'a> {
     /// their controllers start them again, and waits until they are ready.
     /// Returns how many pods started again.
     fn ripple(&self, swap: impl FnOnce(&Self) -> Result<()>) -> Result<usize> {
-        let holders = match &self.project.chip.manifest.resource {
-            Some(resource) => kube::holders(&self.agent, resource)?,
-            None => Vec::new(),
+        let Some(plugin) = &self.project.chip.resources.device_plugin else {
+            swap(self)?;
+            return Ok(0);
         };
+        // Until the plugin is live, as on a lab's first update, nothing
+        // holds a device, and nothing is to be told.
+        let live = self.plugin_live;
+        let holders = kube::holders(&self.agent, &plugin.resource)?;
+        if live {
+            device_plugin::set_healthy(&self.agent, false)?;
+        }
         if !holders.is_empty() {
             kube::cordon(&self.agent, true)?;
             kube::delete(&self.agent, &holders)?;
         }
-        let swapped = swap(self);
+        let swapped = swap(self).and_then(|()| {
+            if live {
+                let n = device_plugin::set_healthy(&self.agent, true)?;
+                device_plugin::wait_shown(&self.agent, &plugin.resource, n)?;
+            }
+            Ok(())
+        });
         if !holders.is_empty() {
             kube::cordon(&self.agent, false)?;
         }
         swapped?;
         kube::wait_ready(&self.agent, self.boot.as_deref().unwrap_or_default())?;
-        // Pods its device plugin turned away, until it saw the device back.
-        kube::sweep(&self.agent)?;
         Ok(holders.len())
+    }
+
+    /// Builds the device plugin, and installs or upgrades its DaemonSet.
+    fn device_plugin(&mut self, table: &DevicePluginTable) -> Result<Went> {
+        let id = device_plugin::build(self.kit, &self.registry)?;
+        let manifest = device_plugin::manifest(table, &id);
+        let live = self.lab.path("live/device-plugin");
+        if fs::read_to_string(&live).is_ok_and(|l| l == manifest) {
+            self.plugin_live = true;
+            return Ok(Went::same("unchanged"));
+        }
+        device_plugin::install(&self.agent, &manifest)?;
+        fs::write(&live, &manifest)?;
+        self.plugin_live = true;
+        Ok(Went::live("installed"))
     }
 
     /// Waits until the guest has the chip's function, bound to its driver
@@ -743,6 +784,7 @@ impl Job {
                 Kind::Check(table) => Some(table.clone()),
                 Kind::Hw
                 | Kind::Guest
+                | Kind::DevicePlugin(_)
                 | Kind::Driver(_)
                 | Kind::Image(..)
                 | Kind::Chart(_)
@@ -820,6 +862,10 @@ fn resources(kit: &Kit, project: &Project, checks: bool) -> Result<Vec<Resource>
     };
     if !chip.guest_files()?.is_empty() {
         add(&mut list, "guest", Kind::Guest, Trigger::Auto);
+    }
+    if let Some(table) = &resources.device_plugin {
+        let kind = Kind::DevicePlugin(table.clone());
+        add(&mut list, "device-plugin", kind, table.trigger);
     }
     if let (Some(table), Some(driver)) = (
         &resources.driver,

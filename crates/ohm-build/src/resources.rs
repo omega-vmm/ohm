@@ -7,6 +7,10 @@
 //! [hw]
 //! trigger = "manual"              # only when asked: a slow build
 //!
+//! [device-plugin]                 # each /dev/tensorN is one
+//! resource = "tensor0.dev/matmul"
+//! devices = "/dev/tensor[0-9]*"
+//!
 //! [image.tensor0]                 # ./Dockerfile, pushed as ohm.local/tensor0
 //! inputs = ["pytorch/", "driver/tensor0.h", "guest/", "mnist/"]
 //! # Changes to only these are copied into the running containers.
@@ -109,6 +113,23 @@ impl Live {
     }
 }
 
+/// `[device-plugin]`: ohm's Kubernetes device plugin, a DaemonSet that
+/// offers each device node of `devices` as one `resource`.
+///
+/// A container that asks for one gets its node. The pods that hold one
+/// start again when the chip or its driver is swapped, and the devices are
+/// unhealthy meanwhile, so that no pod is started on one.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DevicePlugin {
+    /// The resource, as `tensor0.dev/matmul`.
+    pub resource: String,
+    /// The device nodes, a pattern: `/dev/tensor[0-9]*`.
+    pub devices: String,
+    #[serde(default)]
+    pub trigger: Trigger,
+}
+
 /// `[chart]`: a Helm chart, installed as the release the chip's name names.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +187,7 @@ pub struct Resources {
     pub hw: Hw,
     /// Its driver's table, if it has a driver.
     pub driver: Option<Driver>,
+    pub device_plugin: Option<DevicePlugin>,
     pub images: BTreeMap<String, Image>,
     pub chart: Option<Chart>,
     pub checks: BTreeMap<String, Check>,
@@ -187,6 +209,7 @@ impl Resources {
         let hw = table(tables, "hw")?.unwrap_or_default();
         let driver = (table(tables, "driver")?)
             .or_else(|| dir.join("driver/Kbuild").is_file().then(Driver::default));
+        let device_plugin = table(tables, "device-plugin")?;
         let mut images: BTreeMap<String, Image> = table(tables, "image")?.unwrap_or_default();
         if images.is_empty() && dir.join("Dockerfile").is_file() {
             let image = Image {
@@ -209,6 +232,7 @@ impl Resources {
         Ok(Self {
             hw,
             driver,
+            device_plugin,
             images,
             chart,
             checks,

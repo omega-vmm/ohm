@@ -151,19 +151,27 @@ disks stay in `target/lab/` until `ohm lab reset`.
 Each part of the chip is a resource that `ohm up` builds and makes live in
 the lab, then watches and updates as you edit it: `hw`, the server, swapped
 into its slot; `guest`, the files of `guest/`, on the guest's `PATH`;
-`driver`, loaded in place of the last build; each image, pushed and its pods
-started again; and `chart`, upgraded. A swap of the chip or its driver
-deletes the pods that hold the chip's device, `[chip] resource`, and their
-controllers start them again. A build that fails leaves the last good one
-live. Keys 1–9 update a resource now; `q` leaves the lab running.
+`device-plugin`, ohm's Kubernetes device plugin; `driver`, loaded in place
+of the last build; each image, pushed and its pods started again; and
+`chart`, upgraded. A build that fails leaves the last good one live. Keys
+1–9 update a resource now; `q` leaves the lab running.
+
+The device plugin, a DaemonSet ohm builds from
+[`device-plugin/`](device-plugin), offers each of the node's device nodes
+that `[device-plugin]` names as one of its resource, so a pod asks for the
+chip as it would for a GPU, and gets its device node. A swap of the chip or
+its driver marks the devices unhealthy, deletes the pods that hold one, and
+once the node offers them again lets their controllers start them again;
+no pod starts on a device that is not there.
 
 Tables in `ohm.toml` tune them. An image names the files it is built from,
 and may copy changes to some of them into its running containers instead of
 building, which takes about a second:
 
 ```toml
-[chip]
-resource = "mychip.dev/engine"  # what the device plugin offers
+[device-plugin]                  # each /dev/mychipN is one mychip.dev/engine
+resource = "mychip.dev/engine"
+devices = "/dev/mychip[0-9]*"
 
 [image.mychip]                   # ./Dockerfile, pushed as ohm.local/mychip
 inputs = ["Dockerfile", "python/", "driver/mychip.h"]

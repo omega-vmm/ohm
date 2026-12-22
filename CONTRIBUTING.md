@@ -28,6 +28,7 @@ images.
 | [`crates/ohm-test`](crates/ohm-test) | The simulated root complex, and the conformance tests every chip passes |
 | [`crates/ohm-server`](crates/ohm-server) | Serves a chip to omega-vmm on its PCI Express links |
 | [`crates/ohm-e2e`](crates/ohm-e2e), [`ohm-guest`](crates/ohm-guest) | Guests with chips behind switches, and the guest's side of each check |
+| [`device-plugin`](device-plugin) | The Kubernetes device plugin a lab offers a chip's devices by, in Go |
 | [`ip`](ip) | The standard IP |
 | [`examples`](examples) | The example chips |
 

@@ -10,6 +10,7 @@ mod commands;
 mod console;
 mod deps;
 mod dev;
+mod device_plugin;
 mod driver;
 mod forward;
 mod glue;
