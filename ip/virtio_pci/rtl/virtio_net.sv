@@ -8,8 +8,10 @@
 // Each pair holds one received frame, and has eth_rx_room while it holds
 // none: one that comes while it does is dropped, as are frames shorter than
 // an Ethernet header, longer than 1514 bytes, or too long for their receive
-// chain. With TAG, a frame each way has a DW ahead of it, a switch's tag,
-// on eth_*_tag throughout, which these lengths leave out.
+// chain. eth_rx_abort, the reset of what sends on eth_rx_*, drops the frame
+// coming in, whose end will not come. With TAG, a frame each way has a DW
+// ahead of it, a switch's tag, on eth_*_tag throughout, which these lengths
+// leave out.
 //
 // The transmit buffer and each pair's receive buffer are a beat to a word,
 // a bank of spram for each DW lane. A frame starts DWs into its buffer,
@@ -43,6 +45,7 @@ module virtio_net #(
     input  logic                         ws_ready,
     output logic [DATA_W-1:0]            ws_data,
 
+    input  logic                         eth_rx_abort,
     input  logic                         eth_rx_valid,
     input  logic                         eth_rx_last,
     input  logic [$clog2(DATA_W/8):0]    eth_rx_bytes,
@@ -193,7 +196,7 @@ module virtio_net #(
   logic [11:0]   rx_n;
 
   assign eth_rx_ready = 1'b1;
-  assign rx_beat      = eth_rx_valid;
+  assign rx_beat      = eth_rx_valid && !eth_rx_abort;
   assign rx_pair      = rx_mid_q ? rx_pair_q : PW'(eth_rx_pair);
   assign rx_keep      = rx_mid_q ? !rx_drop_q : !rx_full_q[rx_pair] && int'(eth_rx_pair) < NP;
   assign rx_n         = rx_n_q + 12'(eth_rx_bytes);
@@ -270,6 +273,12 @@ module virtio_net #(
       end
       if (eth_tx_valid && eth_tx_ready && eth_tx_last) tx_full_q <= 1'b0;
 
+      if (eth_rx_abort) begin
+        rx_mid_q  <= 1'b0;
+        rx_long_q <= 1'b0;
+        rx_n_q    <= '0;
+        rx_k_q    <= '0;
+      end
       if (rx_beat) begin
         rx_mid_q  <= !eth_rx_last;
         rx_pair_q <= rx_pair;
