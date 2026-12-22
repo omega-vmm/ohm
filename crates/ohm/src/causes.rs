@@ -86,19 +86,18 @@ pub(crate) fn causes(paths: &[Path], limit: f64) -> Vec<Cause> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Verdict {
-    /// By every recipe, and by more than chance could take away.
+    /// By more than chance could take away.
     Passes,
-    /// By the best recipe, but not to be counted on.
+    /// But not to be counted on.
     Borderline,
     Fails,
 }
 
 impl Verdict {
-    pub(crate) fn of(longest: &[f64], limit: f64) -> Self {
-        let best = longest.iter().copied().fold(f64::INFINITY, f64::min);
-        if best > limit {
+    pub(crate) fn of(longest: f64, limit: f64) -> Self {
+        if longest > limit {
             Self::Fails
-        } else if best * (1.0 + NOISE) > limit || longest.iter().any(|ps| *ps > limit) {
+        } else if longest * (1.0 + NOISE) > limit {
             Self::Borderline
         } else {
             Self::Passes
@@ -195,10 +194,9 @@ mod tests {
 
     #[test]
     fn a_block_that_chance_could_make_late_is_borderline() {
-        assert_eq!(Verdict::of(&[700.0, 800.0], 900.0), Verdict::Passes);
-        assert_eq!(Verdict::of(&[700.0, 901.0], 900.0), Verdict::Borderline);
-        assert_eq!(Verdict::of(&[850.0, 860.0], 900.0), Verdict::Borderline);
-        assert_eq!(Verdict::of(&[950.0, 901.0], 900.0), Verdict::Fails);
+        assert_eq!(Verdict::of(800.0, 900.0), Verdict::Passes);
+        assert_eq!(Verdict::of(850.0, 900.0), Verdict::Borderline);
+        assert_eq!(Verdict::of(901.0, 900.0), Verdict::Fails);
     }
 
     #[test]

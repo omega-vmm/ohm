@@ -99,9 +99,8 @@ u_core is 430 ps too slow
 ```
 
 The same RTL comes out some 10% apart as Yosys happens to order its work, so a
-block is `close` if it is in time by less than that, or by only one of the two
-ways it is mapped, and `within noise` of its last run if that is all it moved. The
-RTL is the likeliest route between the two registers, as gates do not say
+block is `close` if it is in time by less than that, and `within noise` of its
+last run if that is all it moved. The RTL is the likeliest route between the two registers, as gates do not say
 which they were. A block is timed again only when it, or a tool, has changed.
 `--json` has every path that is late, for a script or an agent.
 

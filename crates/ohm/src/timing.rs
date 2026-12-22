@@ -6,9 +6,8 @@
 //! `OpenSTA` finds the longest paths. A path between two blocks is in neither
 //! whole: the chip as one, which takes some minutes, has those.
 //!
-//! How Yosys maps a block changes its longest path by a tenth and more,
-//! either way. So it is mapped by each of `RECIPES`, the best is reported, and
-//! one that only just makes it is said to be close.
+//! The order Yosys happens to do its work in changes a block's longest path by
+//! a tenth, either way. So one that only just makes it is said to be close.
 //!
 //! Of a block that is late it says why: the registers its long paths share,
 //! and the operators of the RTL between them. A block that has not changed
@@ -90,12 +89,9 @@ enum Threshold {
     Slvt,
 }
 
-/// abc's, by name: restructured and mapped for depth, then sized for its
+/// abc's script: restructured and mapped for depth, then sized for its
 /// loads. Its own buffering makes chains of them, so `netlist` does that.
-const RECIPES: [(&str, &str); 2] = [
-    ("dch", "&get,-n;&st;&dch;&nf;&put"),
-    ("if-synch2", "&get,-n;&st;&if,-g,-K,6;&synch2;&nf;&put"),
-];
+const MAP: &str = "&get,-n;&st;&if,-g,-K,6;&synch2;&nf;&put";
 
 /// A block to time: its instance, or the chip; its module; and the modules
 /// of the blocks within it, left out.
@@ -118,10 +114,9 @@ struct Tools {
     seed: Option<PathBuf>,
 }
 
-/// A block mapped by a recipe, and timed.
+/// A block mapped, and timed.
 #[derive(Clone, Deserialize, Serialize)]
 struct Timed {
-    recipe: String,
     /// The longest first.
     paths: Vec<TimingPath>,
     /// The ends of paths too long, and by how much in all.
@@ -139,8 +134,7 @@ struct Saved {
     settings: String,
     /// The hash of the block and all that its timing depends on.
     key: String,
-    /// The best first.
-    timed: Vec<Timed>,
+    timed: Timed,
 }
 
 /// A block as it is reported.
@@ -148,7 +142,6 @@ struct Saved {
 struct Report {
     block: String,
     verdict: Verdict,
-    recipe: String,
     longest_ps: f64,
     /// The worst slack, and that of every end in all, as `OpenSTA`'s WNS and
     /// TNS but against the clock less its margin.
@@ -157,8 +150,6 @@ struct Report {
     failing_endpoints: usize,
     failing_pairs: usize,
     pairs: usize,
-    /// The longest path by each other recipe.
-    others: Vec<(String, f64)>,
     before: Option<Before>,
     size: Size,
     causes: Vec<Cause>,
@@ -412,33 +403,28 @@ fn report_all(tools: &Tools, blocks: &[Block], settings: &str, out: &Path) -> Re
     let jobs: Vec<_> = (blocks.iter().zip(&before))
         .enumerate()
         .filter(|(_, (_, (_, _, key, saved)))| saved.as_ref().is_none_or(|s| s.key != *key))
-        .flat_map(|(b, (block, (dir, ..)))| RECIPES.map(|recipe| (b, block, dir, recipe)))
+        .map(|(b, (block, (dir, ..)))| (b, block, dir))
         .collect();
-    let mut timed: HashMap<usize, Vec<Timed>> = HashMap::new();
-    let results = each(&jobs, |(_, block, dir, recipe)| {
-        tools.time(block, *recipe, dir)
-    });
+    let mut timed: HashMap<usize, Timed> = HashMap::new();
+    let results = each(&jobs, |(_, block, dir)| tools.time(block, dir));
     for ((b, block, ..), result) in jobs.iter().zip(results) {
         let result = result.with_context(|| block.name.clone())?;
-        timed.entry(*b).or_default().push(result);
+        timed.insert(*b, result);
     }
     let mut reports = Vec::new();
     for (b, (block, (dir, rtl, key, saved))) in blocks.iter().zip(before).enumerate() {
         let (timed, before) = match (timed.remove(&b), saved) {
-            (Some(mut timed), saved) => {
-                timed.sort_by(|a, b| a.longest().total_cmp(&b.longest()));
-                (timed, saved.map(|s| (false, s)))
-            }
+            (Some(timed), saved) => (timed, saved.map(|s| (false, s))),
             (None, Some(saved)) => (saved.timed.clone(), Some((true, saved))),
             (None, None) => bail!("{} was not timed", block.name),
         };
         reports.push(Report::new(
             &block.name,
             &timed,
-            before.and_then(|(same, s)| Before::new(same, &s, timed.first()?)),
+            before.map(|(same, s)| Before::new(same, &s.timed, &timed)),
             tools.limit(),
             &rtl,
-        )?);
+        ));
         let saved = Saved {
             settings: settings.to_owned(),
             key,
@@ -548,11 +534,9 @@ impl Tools {
         format!("{:x?}", hasher.finalize())
     }
 
-    fn time(&self, block: &Block, (recipe, map): (&str, &str), dir: &Path) -> Result<Timed> {
-        let dir = dir.join(recipe);
-        fs::create_dir_all(&dir)?;
+    fn time(&self, block: &Block, dir: &Path) -> Result<Timed> {
         let json = dir.join("mapped.json");
-        self.map(block, map, &json, &dir.join("yosys.log"))?;
+        self.map(block, &json, &dir.join("mapped.log"))?;
         let netlist = Netlist::new(
             &fs::read_to_string(&json)?,
             &block.module,
@@ -560,11 +544,10 @@ impl Tools {
             self.buffer,
         )?;
         fs::remove_file(&json)?;
-        let (ends, report) = self.sta(&netlist, &dir)?;
+        let (ends, report) = self.sta(&netlist, dir)?;
         let paths = self.paths(&ends, &netlist)?;
         let over = |p: &&TimingPath| p.ps > self.limit();
         Ok(Timed {
-            recipe: recipe.to_owned(),
             failing_endpoints: paths.iter().filter(over).count(),
             late_ps: (paths.iter().filter(over))
                 .map(|p| p.ps - self.limit())
@@ -576,7 +559,7 @@ impl Tools {
     }
 
     /// The block, of the library's cells, in Yosys's JSON.
-    fn map(&self, block: &Block, recipe: &str, json: &Path, log: &Path) -> Result<()> {
+    fn map(&self, block: &Block, json: &Path, log: &Path) -> Result<()> {
         let (flops, others): (Vec<_>, Vec<_>) = (self.libs.iter())
             .map(|p| p.display().to_string())
             .partition(|p| p.contains("_SEQ_"));
@@ -597,7 +580,7 @@ impl Tools {
             // Not the drives too weak to route, as OpenROAD-flow-scripts.
             format!(
                 "abc -liberty {others} -dont_use *x1p* -dont_use *xp* \
-                 -script +{recipe};topo;upsize,-D,{clock};dnsize,-D,{clock}"
+                 -script +{MAP};topo;upsize,-D,{clock};dnsize,-D,{clock}"
             ),
             "setundef -zero".into(),
             "opt_clean -purge".into(),
@@ -768,9 +751,8 @@ impl Timed {
 }
 
 impl Before {
-    fn new(same: bool, saved: &Saved, now: &Timed) -> Option<Self> {
-        let before = saved.timed.first()?;
-        Some(Self {
+    fn new(same: bool, before: &Timed, now: &Timed) -> Self {
+        Self {
             change: if same {
                 Change::None
             } else {
@@ -778,54 +760,39 @@ impl Before {
             },
             longest_ps: before.longest(),
             failing_endpoints: before.failing_endpoints,
-        })
+        }
     }
 }
 
 impl Report {
-    /// Of `timed`, the best first.
-    fn new(
-        block: &str,
-        timed: &[Timed],
-        before: Option<Before>,
-        limit: f64,
-        rtl: &Rtl,
-    ) -> Result<Self> {
-        let [best, others @ ..] = timed else {
-            bail!("{block} was not timed");
-        };
+    fn new(block: &str, timed: &Timed, before: Option<Before>, limit: f64, rtl: &Rtl) -> Self {
         let mut files: HashMap<String, Option<String>> = HashMap::new();
         let mut source = |file: &str| {
             (files.entry(file.to_owned()))
                 .or_insert_with(|| fs::read_to_string(file).ok())
                 .clone()
         };
-        let mut causes = causes::causes(&best.paths, limit);
+        let mut causes = causes::causes(&timed.paths, limit);
         for cause in &mut causes {
             cause.rtl = rtl.path(&cause.longest.from, &cause.longest.to, &mut source);
         }
-        let late = best.paths.iter().take_while(|p| p.ps > limit);
+        let late = timed.paths.iter().take_while(|p| p.ps > limit);
         let failing_paths: Vec<_> = late.cloned().collect();
-        let longest: Vec<_> = timed.iter().map(Timed::longest).collect();
-        Ok(Self {
+        Self {
             block: block.to_owned(),
-            verdict: Verdict::of(&longest, limit),
-            recipe: best.recipe.clone(),
-            longest_ps: best.longest(),
-            wns_ps: limit - best.longest(),
-            tns_ps: -best.late_ps,
-            failing_endpoints: best.failing_endpoints,
+            verdict: Verdict::of(timed.longest(), limit),
+            longest_ps: timed.longest(),
+            wns_ps: limit - timed.longest(),
+            tns_ps: -timed.late_ps,
+            failing_endpoints: timed.failing_endpoints,
             failing_pairs: failing_paths.len(),
-            pairs: best.paths.len(),
-            others: (others.iter())
-                .map(|t| (t.recipe.clone(), t.longest()))
-                .collect(),
+            pairs: timed.paths.len(),
             before,
-            size: best.size.clone(),
+            size: timed.size.clone(),
             causes,
             failing_paths,
-            text: best.report.clone(),
-        })
+            text: timed.report.clone(),
+        }
     }
 
     /// Its row of the summary: whether it is in time, its longest path, how
@@ -839,13 +806,6 @@ impl Report {
         let mut notes = Vec::new();
         if self.failing_endpoints > 0 {
             notes.push(format!("{} endpoints", self.failing_endpoints));
-        }
-        if self.verdict == Verdict::Borderline {
-            let late = (self.others.iter()).find(|(_, ps)| *ps > self.longest_ps + self.wns_ps);
-            notes.push(late.map_or_else(
-                || "could be late by chance".into(),
-                |(_, ps)| format!("{ps:.0} mapped another way"),
-            ));
         }
         if let Some(before) = &self.before {
             match before.change {
