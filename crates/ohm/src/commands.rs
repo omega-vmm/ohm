@@ -81,6 +81,17 @@ fn verilator_args(sources: &Sources) -> Vec<String> {
     configs.chain(include_dirs).chain(files).collect()
 }
 
+/// Yosys's command that reads the design.
+pub(crate) fn read_slang(sources: &Sources, top: &str) -> String {
+    let includes = (sources.include_dirs.iter()).map(|d| format!("-I {}", d.display()));
+    let files = sources.files.iter().map(|f| f.display().to_string());
+    std::iter::once(format!("read_slang --top {top}"))
+        .chain(includes)
+        .chain(files)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Synthesizes the chip to generic gates with Yosys, and fails on code it
 /// cannot synthesize, latches, or problems its `check` finds. RAMs marked
 /// `(* ram_block *)` stay memories, as macros would.
@@ -102,15 +113,8 @@ pub(crate) fn synth(kit: &Kit, project: &Project) -> Result<()> {
         out.join("ltp.txt"),
         out.join("yosys.log"),
     );
-    let includes = (sources.include_dirs.iter()).map(|d| format!("-I {}", d.display()));
-    let files = sources.files.iter().map(|f| f.display().to_string());
-    let read = std::iter::once(format!("read_slang --top {top}"))
-        .chain(includes)
-        .chain(files)
-        .collect::<Vec<_>>()
-        .join(" ");
     let script = [
-        read,
+        read_slang(&sources, top),
         format!("synth -flatten -top {top} -run :fine"),
         "opt -fast -full".into(),
         "memory_map -attr !ram_block".into(),

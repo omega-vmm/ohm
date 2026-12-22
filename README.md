@@ -66,6 +66,18 @@ class-code = 0xff0000
 bar0 = 0x1000
 ```
 
+`ohm timing` maps the chip to ASAP7, a predictive 7 nm library, and has
+[OpenSTA](https://github.com/parallaxsw/OpenSTA) find its longest paths. It
+finds logic too deep for the clock; it signs nothing off. `[chip.timing]` has
+the clock, and the instances to time each by itself, which is faster:
+
+```toml
+[chip.timing]
+clock-ps = 1000                   # the default
+margin-ps = 100                   # kept back for what layout adds
+blocks = ["u_core", "u_core.u_table"]
+```
+
 `regs.rdl` describes the registers in SystemRDL:
 
 ```
@@ -248,6 +260,7 @@ ohm down
 | `ohm lab reset` | Power the lab off and throw its disks away |
 | `ohm build` | Build the chip's server, and its driver |
 | `ohm synth` | Synthesize with Yosys; fail on latches; report cells and logic depth |
+| `ohm timing` | Estimate the timing before layout, with Yosys, ASAP7 and OpenSTA, `sta` on the `PATH` |
 | `ohm docs` | Write HTML documentation of the registers |
 | `ohm dist` | Build a static release binary of the chip's server, in Docker |
 | `ohm add`, `remove`, `tree`, `update` | Manage dependencies |

@@ -22,7 +22,7 @@ mod resources;
 mod rust;
 mod sv;
 
-pub use manifest::{Config, Link, Manifest, Msix, Param, Pcie, Sriov};
+pub use manifest::{Config, Link, Manifest, Msix, Param, Pcie, Sriov, Timing};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 pub use resources::{

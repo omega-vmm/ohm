@@ -19,6 +19,9 @@ pub struct Manifest {
     /// is to be made at.
     #[serde(default)]
     pub config: BTreeMap<String, Config>,
+    /// What `ohm timing` holds the chip to.
+    #[serde(default)]
+    pub timing: Timing,
     /// Link 0's function.
     pub pcie: Pcie,
     /// The chip's other links, 1 and on in order of name, each a function
@@ -32,6 +35,30 @@ pub struct Manifest {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Link {
     pub pcie: Pcie,
+}
+
+/// The chip's timing, as `ohm timing` estimates it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Timing {
+    /// Its clock's period, in ps.
+    pub clock_ps: u32,
+    /// How much of it is kept back, for the clock's skew, variation and what
+    /// is not known before layout.
+    pub margin_ps: u32,
+    /// The instances timed each by itself, as `u_esw.u_table`: without those
+    /// within it that are listed too. None is the chip as one.
+    pub blocks: Vec<String>,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            clock_ps: 1000,
+            margin_ps: 100,
+            blocks: Vec::new(),
+        }
+    }
 }
 
 /// A configuration of the chip: the parameters it has other values of.

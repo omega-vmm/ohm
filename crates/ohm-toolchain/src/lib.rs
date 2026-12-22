@@ -132,8 +132,9 @@ pub struct Pin {
     pub sha256: String,
 }
 
+/// A file of a pool, pinned.
 #[derive(Clone, Debug, Deserialize)]
-pub struct Deb {
+pub struct Item {
     pub path: String,
     pub sha256: String,
 }
@@ -141,7 +142,7 @@ pub struct Deb {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Ubuntu {
     pub pool: String,
-    pub debs: Vec<Deb>,
+    pub debs: Vec<Item>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -154,6 +155,13 @@ pub struct K3s {
     pub images: Vec<String>,
 }
 
+/// A standard-cell library's Liberty files, of each threshold and corner.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Asap7 {
+    pub pool: String,
+    pub libs: Vec<Item>,
+}
+
 /// `toolchain.toml`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -163,6 +171,7 @@ pub struct Spec {
     pub ubuntu: Ubuntu,
     pub k3s: K3s,
     pub helm: Pin,
+    pub asap7: Asap7,
 }
 
 /// A kit's tools, in a cache.
