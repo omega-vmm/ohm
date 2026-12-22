@@ -60,7 +60,14 @@ module virtio_used
     logic [31:0] len;
   } done_t;
 
-  typedef enum logic [3:0] {U_PICK, U_LOAD, U_ADD, U_READ, U_ID, U_LEN, U_NEXT, U_FLUSH, U_INDEX} state_t;
+  typedef enum logic [2:0] {U_PICK, U_LOAD, U_ADD, U_READ, U_WORD, U_NEXT, U_FLUSH} state_t;
+
+  // The word to write next: a chain's head, its bytes, or the used index.
+  typedef struct packed {
+    logic id;
+    logic len;
+    logic index;
+  } word_t;
 
   function automatic int fn(input logic [QW-1:0] q);
     return int'(q) / NQ;
@@ -192,14 +199,14 @@ module virtio_used
   logic [63:2]                dw_q;
   logic [31:0]                dw;
   logic [$clog2(BATCH+1)-1:0] n_q;
-  state_t                     back_q;
+  word_t                      word_q;
+  logic [63:LB]               line_1_q;  // the beat after dw_q's, a cycle behind it
 
   assign same = !any_q || !split_q;
-  assign dw   = state_q == U_ID ? {16'd0, done.head} :
-                state_q == U_LEN ? done.len : {used, 16'd0};
+  assign dw   = {32{word_q.id}} & {16'd0, done.head} | {32{word_q.len}} & done.len |
+                {32{word_q.index}} & {used, 16'd0};
 
   assign used_queue = q_q;
-  assign used_index = back_q == U_PICK;
   assign used_addr  = {line_q, (LB-2)'(0)};
   assign used_data  = data_q;
   assign used_strb  = strb_q;
@@ -212,7 +219,8 @@ module virtio_used
   end
 
   always_ff @(posedge clk) begin
-    off_q <= ~on;
+    off_q    <= ~on;
+    line_1_q <= (64-LB)'(inc(64'(dw_q[63:LB])));
     if (!rst_n) begin
       state_q <= U_PICK;
       used_valid <= 1'b0;
@@ -229,6 +237,7 @@ module virtio_used
       case (state_q)
         U_PICK: begin
           any_q  <= 1'b0;
+          used_index <= 1'b0;
           n_q    <= '0;
           turn_q <= turn;
           for (int q = 0; q < N; q++) begin
@@ -255,39 +264,37 @@ module virtio_used
           dw_q              <= element[61:0];
           carry_q           <= 1'b0;
           if (place == '0) split_q <= 1'b1;
-          state_q           <= U_ID;
+          word_q            <= '{id: 1'b1, default: 1'b0};
+          state_q           <= U_WORD;
         end
 
-        U_ID, U_LEN, U_INDEX: begin
+        U_WORD: begin
           if (same) begin
             any_q  <= 1'b1;
             line_q <= dw_q[63:LB];
             data_q[{dw_q[LB-1:2], 5'd0}+:32] <= dw;
             strb_q <= (any_q ? strb_q : '0) |
-                      B'(state_q == U_INDEX ? 4'b1100 : 4'b1111) << {dw_q[LB-1:2], 2'd0};
+                      B'(word_q.index ? 4'b1100 : 4'b1111) << {dw_q[LB-1:2], 2'd0};
             dw_q[LB-1:2] <= dw_q[LB-1:2] + 1'b1;
             split_q      <= dw_q[LB-1:2] == '1;
             carry_q      <= dw_q[LB-1:2] == '1;
-            case (state_q)
-              U_ID:  state_q <= U_LEN;
-              U_LEN: begin
-                used        <= used + 16'd1;
-                for (int q = 0; q < N; q++) if (turn_q[q]) used_q[q] <= used + 16'd1;
-                state_q     <= U_NEXT;
-              end
-              default: begin
-                back_q     <= U_PICK;
-                state_q    <= U_FLUSH;
-                used_valid <= 1'b1;
-                used_none  <= 1'b0;
-              end
-            endcase
+            if (word_q.id) begin
+              word_q <= '{len: 1'b1, default: 1'b0};
+            end else if (word_q.len) begin
+              used    <= used + 16'd1;
+              for (int q = 0; q < N; q++) if (turn_q[q]) used_q[q] <= used + 16'd1;
+              state_q <= U_NEXT;
+            end else begin
+              used_index <= 1'b1;
+              state_q    <= U_FLUSH;
+              used_valid <= 1'b1;
+              used_none  <= 1'b0;
+            end
           end else begin
-            back_q         <= state_q;
             state_q        <= U_FLUSH;
             used_valid     <= 1'b1;
             used_none      <= 1'b0;
-            dw_q[63:LB]    <= carry_q ? (64-LB)'(inc(64'(dw_q[63:LB]))) : dw_q[63:LB];
+            if (carry_q) dw_q[63:LB] <= line_1_q;
             carry_q        <= 1'b0;
           end
         end
@@ -296,19 +303,19 @@ module virtio_used
           if (due[q_q] && n_q != ($clog2(BATCH+1))'(BATCH)) begin
             state_q <= U_READ;
           end else begin
-            back_q  <= U_INDEX;
-            state_q <= U_FLUSH;
+            word_q     <= '{index: 1'b1, default: 1'b0};
+            state_q    <= U_FLUSH;
             used_valid <= 1'b1;
             used_none  <= 1'b0;
-            carry_q <= 1'b0;
-            dw_q    <= ring_q;
+            carry_q    <= 1'b0;
+            dw_q       <= ring_q;
           end
         end
 
         default: begin  // U_FLUSH
           any_q <= 1'b0;
           if (used_ready) begin
-            state_q    <= back_q;
+            state_q    <= used_index ? U_PICK : U_WORD;
             used_valid <= 1'b0;
             used_none  <= 1'b1;
           end

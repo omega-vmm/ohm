@@ -44,7 +44,7 @@ module virtio_fifo #(
   );
 
   always_ff @(posedge clk) begin
-    if (move) head <= next;
+    if (!valid || pop) head <= next;
     if (!rst_n) begin
       wr_q     <= '0;
       rd_q     <= '0;

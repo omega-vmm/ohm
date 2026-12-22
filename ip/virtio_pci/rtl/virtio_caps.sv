@@ -73,6 +73,8 @@ module virtio_caps #(
   // with its registers, whether it is in BAR0, by each, and its length is of
   // 1, 2 or 4 bytes.
   logic [FW-1:0] fn, win_fn_q;
+  logic [NF-1:0] hit_q;  // fn's bit, if it is ours
+  logic          at_bar_q, at_off_q, at_len_q, at_data_q;
   logic [3:0]  be;
   logic        bar0_q[NF], near_q[NF];
   logic [2:0]  kind_q[NF];
@@ -87,26 +89,41 @@ module virtio_caps #(
     ours     <= cfg_ext_function_number < 8'(NF);
     fn       <= cfg_ext_function_number[FW-1:0];
     dw_q     <= cfg_ext_register_number;
+    for (int f = 0; f < NF; f++) hit_q[f] <= cfg_ext_function_number == 8'(f);
+    at_bar_q  <= cfg_ext_register_number == R_BAR;
+    at_off_q  <= cfg_ext_register_number == R_OFF;
+    at_len_q  <= cfg_ext_register_number == R_LEN;
+    at_data_q <= cfg_ext_register_number == R_DATA;
     wdata_q  <= cfg_ext_write_data;
     wbe_q    <= cfg_ext_write_byte_enable;
   end
 
-  assign be   = lanes(bar0_q[fn] && near_q[fn], off_q[fn][1:0], kind_q[fn]);
+  always_comb begin
+    be   = '0;
+    bar  = '0;
+    off  = '0;
+    len  = '0;
+    data = '0;
+    for (int f = 0; f < NF; f++) begin
+      if (hit_q[f]) begin
+        be   |= lanes(bar0_q[f] && near_q[f], off_q[f][1:0], kind_q[f]);
+        bar  |= bar_q[f];
+        off  |= off_q[f];
+        len  |= len_q[f];
+        data |= data_q[f];
+      end
+    end
+  end
 
   // The registers as a write leaves them.
   logic [7:0]  bar_new;
   logic [31:0] off_new, len_new;
 
-  assign bar_new = dw_q == R_BAR && wbe_q[0] ? wdata_q[7:0] : bar;
-  assign off_new = dw_q == R_OFF ? merge(off, wdata_q, wbe_q) : off;
-  assign len_new = dw_q == R_LEN ? merge(len, wdata_q, wbe_q) : len;
+  assign bar_new = at_bar_q && wbe_q[0] ? wdata_q[7:0] : bar;
+  assign off_new = at_off_q ? merge(off, wdata_q, wbe_q) : off;
+  assign len_new = at_len_q ? merge(len, wdata_q, wbe_q) : len;
 
-  assign bar  = ours ? bar_q[fn] : '0;
-  assign off  = ours ? off_q[fn] : '0;
-  assign len  = ours ? len_q[fn] : '0;
-  assign data = ours ? data_q[fn] : '0;
-
-  assign win = ours && dw_q == R_DATA && be != 4'b0000;
+  assign win = ours && at_data_q && be != 4'b0000;
 
   logic [9:0]  caps_dw;
   logic [31:0] caps, regs;
@@ -114,15 +131,8 @@ module virtio_caps #(
   assign caps_dw = dw_q - 10'(CAPS_DW);
   assign caps    = caps_dw < 10'(CAPS_DWS) ? CAPS[caps_dw[$clog2(CAPS_DWS)-1:0]] : '0;
 
-  always_comb begin
-    case (dw_q)
-      R_BAR:   regs = {24'h0, bar};
-      R_OFF:   regs = off;
-      R_LEN:   regs = len;
-      R_DATA:  regs = data;
-      default: regs = '0;
-    endcase
-  end
+  assign regs = {32{at_bar_q}} & {24'h0, bar} | {32{at_off_q}} & off | {32{at_len_q}} & len |
+                {32{at_data_q}} & data;
 
   // A window read: its address phase, then its response, which loads the
   // data register of function win_fn_q with the lanes be_q took.

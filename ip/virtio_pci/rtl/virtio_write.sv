@@ -84,7 +84,7 @@ module virtio_write
     logic        used;
     lane_t       lane;
     logic [13:0] upto;  // lane, and the burst's bytes
-    logic        one;   // which are of a beat
+    logic        one;   // which are of a beat, or it is no operation's
     logic        last;
     logic        nil;
     logic        err;
@@ -147,7 +147,7 @@ module virtio_write
         used:  1'b0,
         lane:  seg.addr[LB-1:0],
         upto:  upto,
-        one:   upto <= 14'(B),
+        one:   seg.nil || upto <= 14'(B),
         last:  seg.last,
         nil:   seg.nil,
         err:   seg.err,
@@ -159,6 +159,7 @@ module virtio_write
     if (used_valid) begin
       put_in      = '0;
       put_in.used = 1'b1;
+      put_in.one  = 1'b1;
     end
   end
 
@@ -266,7 +267,7 @@ module virtio_write
   assign lane    = first_q ? put.lane : '0;
   assign rest    = first_q ? put.upto : rest_q;
   assign few     = first_q ? put.one : few_q;
-  assign last    = put.used || put.nil || few;
+  assign last    = few;
   assign ends    = few ? count_t'(rest) : count_t'(B);
   assign put_pop = plan && last;
 

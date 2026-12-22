@@ -233,7 +233,6 @@ module virtio_ring
   logic [DATA_W-1:0]          beat;
 
   assign q_req    = q_req_q;
-  assign room     = open_q != ($clog2(READS+1))'(READS);
   assign ar_valid = room && (q_req || (s_v_q && s_up_q));
   assign take_s   = s_v_q && s_up_q && (!q_req || !last_s_q);
   assign take     = ar_valid && ar_ready;
@@ -320,7 +319,10 @@ module virtio_ring
   logic [15:0]    size, vector, cfg_vector;
   logic           rd_up_q;
   walk_t          walk_in, slot_walk;
-  logic [15:0]    field, ahead;
+  logic [15:0]    field;
+  logic [15:0]    near_q[1<<DW];  // the index so many after idx_q
+  logic [(1<<DW)-1:0] hit;
+  logic [DW-1:0]  ahead;
   logic [FW-1:0]  rf;
   logic           doing, good, bad, in_beat, chain_end, chain_on, item_last;
 
@@ -366,8 +368,16 @@ module virtio_ring
   end
 
   // Whether the descriptor after this one came in the same beat.
-  assign ahead   = desc.next - 16'(idx_q);
-  assign in_beat = desc.next > 16'(idx_q) && ahead < 16'(1 << DW) - 16'(lane_q[HW-1:3]);
+  always_comb begin
+    hit   = '0;
+    ahead = '0;
+    for (int i = 1; i < 1 << DW; i++) begin
+      hit[i] = desc.next == near_q[i] && i + int'(lane_q[HW-1:3]) < 1 << DW;
+      if (hit[i]) ahead |= DW'(i);
+    end
+  end
+
+  assign in_beat = hit != '0;
 
   assign good      = doing && rd_up_q && !bad;
   assign chain_end = good && is_desc_q && !desc.more;
@@ -483,6 +493,7 @@ module virtio_ring
       t_sum_q  <= 1'b0;
       last_s_q <= 1'b0;
       open_q   <= '0;
+      room     <= 1'b0;
       walked   <= '0;
       kick_q   <= '1;
       flags_q  <= '0;
@@ -492,6 +503,8 @@ module virtio_ring
         freed_q[q] <= '0;
       end
     end else begin
+      room   <= open_q < ($clog2(READS+1))'(READS - 1) ||
+                (open_q == ($clog2(READS+1))'(READS - 1) && !take);
       open_q <= open_q + ($clog2(READS+1))'(take) - ($clog2(READS+1))'(rd_pop);
       walked <= walked & ~taken;
       ready_q <= ready;
@@ -584,6 +597,7 @@ module virtio_ring
         end
         P_ITEM: begin
           item_q <= 128'(beat >> {lane_q, 4'd0});
+          for (int i = 0; i < 1 << DW; i++) near_q[i] <= 16'(idx_q) + 16'(i);
           load_q  <= 1'b0;
           first_q <= 1'b0;
           walk_q <= walk_in;
@@ -598,7 +612,7 @@ module virtio_ring
             lane_q <= lane_q + 1'b1;
           end else begin
             idx_q  <= desc.next[CW-1:0];
-            lane_q <= lane_q + {ahead[DW-1:0], 3'd0};
+            lane_q <= lane_q + {ahead, 3'd0};
           end
           take_q <= item_last ? P_IDLE : P_ITEM;
         end
