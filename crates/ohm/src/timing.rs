@@ -7,9 +7,13 @@
 //! whole: the chip as one, which takes some minutes, has those.
 //!
 //! How Yosys maps a block changes its longest path by a tenth and more,
-//! either way. So it is mapped by each of `RECIPES`, the best is reported,
-//! and beside it what the other came to: a block that only one of them has in
-//! time is not to be counted on.
+//! either way. So it is mapped by each of `RECIPES`, the best is reported, and
+//! one that only just makes it is said to be close.
+//!
+//! Of a block that is late it says why: the registers its long paths share,
+//! and the operators of the RTL between them. A block that has not changed
+//! since it was last timed is not timed again, and one that has is compared
+//! with how it was.
 //!
 //! ASAP7 is a predictive 7 nm library, for research, that no foundry makes.
 //! And what is left out makes the chip look faster than it is: wires'
@@ -17,23 +21,28 @@
 //! crosstalk. So this finds the paths that cannot work, and does not sign off
 //! those that do.
 
+use crate::causes::{self, Cause, Change, Path as TimingPath, Spent, Verdict};
 use crate::commands::read_slang;
-use crate::netlist::{Library, Netlist, PORT_FF, SLEW};
+use crate::netlist::{Library, Netlist, PORT_FF, SLEW, Size};
 use crate::project::{self, Project};
+use crate::trace::Rtl;
 use crate::ui;
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use ohm_build::{Kit, Tool};
 use ohm_toolchain::Component;
-use std::collections::{BTreeSet, HashSet};
+use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 #[derive(clap::Args)]
+#[expect(clippy::struct_excessive_bools, reason = "they are flags")]
 pub(crate) struct Args {
     /// The instances to time, as `u_esw.u_table` [default: those of
     /// `[chip.timing]`, or the chip as one if it has none]
@@ -47,9 +56,17 @@ pub(crate) struct Args {
     /// The cells' threshold: a lower is faster, and leaks more
     #[arg(long, value_enum, default_value = "rvt")]
     vt: Threshold,
-    /// The paths to list of each block
-    #[arg(long, default_value_t = 12)]
-    paths: usize,
+    /// How many causes to show of each block that is late, each a register
+    /// that long paths share [default: 1, or 3 of a block by itself]
+    #[arg(long, value_name = "N")]
+    causes: Option<usize>,
+    /// Print it all as JSON: every cause, and every path too long
+    #[arg(long, conflicts_with = "report")]
+    json: bool,
+    /// Give Yosys its work in another order, which no result should depend
+    /// on, to see how much one does
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    seed: u32,
     /// Show `OpenSTA`'s report of each block's longest path, cell by cell
     #[arg(long)]
     report: bool,
@@ -58,13 +75,15 @@ pub(crate) struct Args {
     check: bool,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Corner {
     Tt,
     Ss,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Threshold {
     Rvt,
     Lvt,
@@ -95,23 +114,65 @@ struct Tools {
     library: Library,
     buffer: &'static str,
     clock: f64,
+    margin: f64,
+    seed: Option<PathBuf>,
 }
 
 /// A block mapped by a recipe, and timed.
+#[derive(Clone, Deserialize, Serialize)]
 struct Timed {
-    recipe: &'static str,
-    /// One for each pair of registers, whatever their bits, the longest
-    /// first.
-    paths: Vec<Timing>,
+    recipe: String,
+    /// The longest first.
+    paths: Vec<TimingPath>,
+    /// The ends of paths too long, and by how much in all.
+    failing_endpoints: usize,
+    late_ps: f64,
+    /// `OpenSTA`'s, of the longest.
     report: String,
-    netlist: Netlist,
+    size: Size,
 }
 
-struct Timing {
-    ps: f64,
-    gates: usize,
-    from: String,
-    to: String,
+/// A block's timing, kept for the next run.
+#[derive(Deserialize, Serialize)]
+struct Saved {
+    /// The clock, corner and such: only runs of the same are compared.
+    settings: String,
+    /// The hash of the block and all that its timing depends on.
+    key: String,
+    /// The best first.
+    timed: Vec<Timed>,
+}
+
+/// A block as it is reported.
+#[derive(Serialize)]
+struct Report {
+    block: String,
+    verdict: Verdict,
+    recipe: String,
+    longest_ps: f64,
+    /// The worst slack, and that of every end in all, as `OpenSTA`'s WNS and
+    /// TNS but against the clock less its margin.
+    wns_ps: f64,
+    tns_ps: f64,
+    failing_endpoints: usize,
+    failing_pairs: usize,
+    pairs: usize,
+    /// The longest path by each other recipe.
+    others: Vec<(String, f64)>,
+    before: Option<Before>,
+    size: Size,
+    causes: Vec<Cause>,
+    failing_paths: Vec<TimingPath>,
+    #[serde(skip)]
+    text: String,
+}
+
+/// How the block was when it was last timed.
+#[derive(Serialize)]
+struct Before {
+    change: Change,
+    longest_ps: f64,
+    failing_endpoints: usize,
 }
 
 /// Estimates the chip's timing; whether it is in time, or was not to be
@@ -156,6 +217,8 @@ pub(crate) fn run(kit: &Kit, project: &Project, args: &Args) -> Result<bool> {
         library,
         buffer: vt.1,
         clock: budget.clock_ps.into(),
+        margin: budget.margin_ps.into(),
+        seed: seed(args.seed, &out)?,
     };
     let modules = tools.elaborate(&read_slang(&project.sources(kit)?, project.name()), &out)?;
     let names = match args.blocks.as_slice() {
@@ -164,26 +227,82 @@ pub(crate) fn run(kit: &Kit, project: &Project, args: &Args) -> Result<bool> {
         some => some,
     };
     let blocks = blocks(project.name(), names, &budget.blocks, &modules)?;
-    let timed = time_all(&tools, &blocks, &out);
+    let settings = format!(
+        "{} {} {corner} {} {}",
+        budget.clock_ps, budget.margin_ps, vt.0, args.seed
+    );
+    let reports = report_all(&tools, &blocks, &settings, &out)?;
     drop(fs::remove_file(&tools.design));
 
-    let limit = f64::from(budget.clock_ps) - f64::from(budget.margin_ps);
-    let mut late = 0;
-    for (block, timed) in blocks.iter().zip(timed) {
-        let mut timed = timed.with_context(|| block.name.clone())?;
-        timed.sort_by(|a, b| a.longest().total_cmp(&b.longest()));
-        late += usize::from(timed.first().is_some_and(|t| t.longest() > limit));
-        print(&block.name, &timed, limit, budget.margin_ps.into(), args);
+    let limit = tools.limit();
+    if args.json {
+        let all = serde_json::json!({
+            "chip": project.name(),
+            "config": project.chip.config,
+            "clock_ps": budget.clock_ps,
+            "margin_ps": budget.margin_ps,
+            "limit_ps": limit,
+            "corner": args.corner,
+            "vt": args.vt,
+            "blocks": reports,
+        });
+        println!("{}", serde_json::to_string_pretty(&all)?);
+    } else {
+        print(&reports, limit, budget.clock_ps, args);
     }
-    let what = match late {
-        0 => format!("each path in {limit} ps"),
-        _ => format!("{late} of {} with a path over {limit} ps", blocks.len()),
-    };
+    let count = |v| reports.iter().filter(|r| r.verdict == v).count();
+    let (late, borderline) = (count(Verdict::Fails), count(Verdict::Borderline));
     ui::status(
         "Finished",
-        &format!("{}: {what} ({})", project.name(), ui::since(began)),
+        &format!(
+            "{}: of {}, {late} over {limit} ps and {borderline} borderline ({})",
+            project.name(),
+            reports.len(),
+            ui::since(began)
+        ),
     );
     Ok(late == 0 || !args.check)
+}
+
+/// Prints a row for each block, the slowest first, then why each is late: one
+/// cause of each, or of one block by itself, three.
+fn print(reports: &[Report], limit: f64, clock: u32, args: &Args) {
+    let mut sorted: Vec<_> = reports.iter().collect();
+    sorted.sort_by(|a, b| a.wns_ps.total_cmp(&b.wns_ps));
+    println!(
+        "\n{:.2} GHz leaves a path {limit:.0} ps\n",
+        1e3 / f64::from(clock)
+    );
+    let width = sorted.iter().map(|r| r.block.len()).max().unwrap_or(0);
+    for report in &sorted {
+        report.row(width);
+    }
+    let most = args
+        .causes
+        .unwrap_or(if reports.len() == 1 { 3 } else { 1 });
+    for report in &sorted {
+        if !report.causes.is_empty() && most > 0 {
+            report.explain(most);
+        }
+        if args.report {
+            println!("\n{}", report.text);
+        }
+    }
+    println!();
+}
+
+/// RTLIL of modules nothing uses, `n` of them, read before the design: Yosys
+/// then has other numbers for the design's names, and so another order.
+fn seed(n: u32, out: &Path) -> Result<Option<PathBuf>> {
+    if n == 0 {
+        return Ok(None);
+    }
+    let file = out.join("seed.il");
+    let modules: Vec<_> = (0..n)
+        .map(|i| format!("module \\seed_{n}_{i}\nend\n"))
+        .collect();
+    fs::write(&file, modules.concat())?;
+    Ok(Some(file))
 }
 
 /// `name` in a directory of the PATH.
@@ -251,35 +370,91 @@ fn blocks(top: &str, names: &[String], known: &[String], modules: &[String]) -> 
         .collect()
 }
 
-/// Times each block by each recipe, as many at once as half the processors:
-/// abc's runs of large ones take memory.
-fn time_all(tools: &Tools, blocks: &[Block], out: &Path) -> Vec<Result<Vec<Timed>>> {
-    let jobs: Vec<_> = (0..blocks.len())
-        .flat_map(|b| RECIPES.map(|recipe| (b, recipe)))
-        .collect();
-    let done: Mutex<Vec<Result<Vec<Timed>>>> =
-        Mutex::new(blocks.iter().map(|_| Ok(Vec::new())).collect());
+/// Calls `f` with each of `items`, as many at once as half the processors:
+/// abc's runs of large blocks take memory.
+fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let done = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
-        for _ in 0..workers.min(jobs.len()) {
+        for _ in 0..workers.min(items.len()) {
             scope.spawn(|| {
-                while let Some(&(b, recipe)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let timed = tools.time(&blocks[b], recipe, out);
-                    let mut done = done
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    match (&mut done[b], timed) {
-                        (Ok(all), Ok(timed)) => all.push(timed),
-                        (all @ Ok(_), Err(e)) => *all = Err(e),
-                        (Err(_), _) => {}
-                    }
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let result = f(item);
+                    (done.lock().unwrap_or_else(PoisonError::into_inner)).push((i, result));
                 }
             });
         }
     });
-    done.into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// Times each block, unless it is as it was, and finds its causes.
+fn report_all(tools: &Tools, blocks: &[Block], settings: &str, out: &Path) -> Result<Vec<Report>> {
+    let before = each(blocks, |block| {
+        let dir = out.join(file_name(&block.name));
+        fs::create_dir_all(&dir)?;
+        let coarse = tools.coarse(block, &dir)?;
+        let key = tools.key(&coarse, settings);
+        let saved = (fs::read_to_string(dir.join(SAVED)).ok())
+            .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
+            .filter(|s| s.settings == settings);
+        let rtl = Rtl::new(&coarse, &block.module)?;
+        anyhow::Ok((dir, rtl, key, saved))
+    });
+    let before = (before.into_iter().zip(blocks))
+        .map(|(b, block)| b.with_context(|| block.name.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    let jobs: Vec<_> = (blocks.iter().zip(&before))
+        .enumerate()
+        .filter(|(_, (_, (_, _, key, saved)))| saved.as_ref().is_none_or(|s| s.key != *key))
+        .flat_map(|(b, (block, (dir, ..)))| RECIPES.map(|recipe| (b, block, dir, recipe)))
+        .collect();
+    let mut timed: HashMap<usize, Vec<Timed>> = HashMap::new();
+    let results = each(&jobs, |(_, block, dir, recipe)| {
+        tools.time(block, *recipe, dir)
+    });
+    for ((b, block, ..), result) in jobs.iter().zip(results) {
+        let result = result.with_context(|| block.name.clone())?;
+        timed.entry(*b).or_default().push(result);
+    }
+    let mut reports = Vec::new();
+    for (b, (block, (dir, rtl, key, saved))) in blocks.iter().zip(before).enumerate() {
+        let (timed, before) = match (timed.remove(&b), saved) {
+            (Some(mut timed), saved) => {
+                timed.sort_by(|a, b| a.longest().total_cmp(&b.longest()));
+                (timed, saved.map(|s| (false, s)))
+            }
+            (None, Some(saved)) => (saved.timed.clone(), Some((true, saved))),
+            (None, None) => bail!("{} was not timed", block.name),
+        };
+        reports.push(Report::new(
+            &block.name,
+            &timed,
+            before.and_then(|(same, s)| Before::new(same, &s, timed.first()?)),
+            tools.limit(),
+            &rtl,
+        )?);
+        let saved = Saved {
+            settings: settings.to_owned(),
+            key,
+            timed,
+        };
+        fs::write(dir.join(SAVED), serde_json::to_string(&saved)?)?;
+    }
+    Ok(reports)
+}
+
+const SAVED: &str = "timing.json";
+
+/// `name`, as a file's.
+fn file_name(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._".contains(c);
+    name.replace(|c| !plain(c), "_")
 }
 
 impl Tools {
@@ -314,23 +489,67 @@ impl Tools {
         Ok(list.lines().map(|l| l.trim().to_owned()).collect())
     }
 
-    fn time(
-        &self,
-        block: &Block,
-        (recipe, map): (&'static str, &str),
-        out: &Path,
-    ) -> Result<Timed> {
-        let plain = |c: char| {
-            if c.is_ascii_alphanumeric() || "._".contains(c) {
-                c
-            } else {
-                '_'
+    /// The longest a path may be.
+    fn limit(&self) -> f64 {
+        self.clock - self.margin
+    }
+
+    /// The commands that read the block, and make its processes and memories
+    /// of Yosys's own cells.
+    fn read_block(&self, block: &Block) -> Vec<String> {
+        let seed = self.seed.iter().chain([&self.design]);
+        let read = seed.map(|p| format!("read_rtlil {}", p.display()));
+        let within = block.within.iter().map(|m| format!("blackbox {m}"));
+        read.chain(within)
+            .chain([
+                format!("hierarchy -top {}", block.module),
+                "synth -flatten -run :fine".into(),
+            ])
+            .collect()
+    }
+
+    /// The block before it is mapped, in Yosys's JSON.
+    fn coarse(&self, block: &Block, dir: &Path) -> Result<String> {
+        let json = dir.join("coarse.json");
+        let mut script = self.read_block(block);
+        script.push(format!("write_json {}", json.display()));
+        self.yosys(&dir.join("coarse.log"), &script)?;
+        let text = fs::read_to_string(&json)?;
+        fs::remove_file(&json)?;
+        Ok(text)
+    }
+
+    /// The hash of a block, `coarse`, and what else its timing depends on:
+    /// this code, the tools and the library. It is not of the lines its cells
+    /// are at, nor the numbers in the names Yosys gives them, which change
+    /// with what is before the block.
+    fn key(&self, coarse: &str, settings: &str) -> String {
+        let mut hasher = sha2::Sha256::new();
+        let sta = fs::metadata(&self.sta).and_then(|m| m.modified()).ok();
+        let tools = format!("{sta:?} {:?}", (&self.sta, &self.yosys, &self.libs));
+        for part in [
+            include_str!("timing.rs"),
+            include_str!("netlist.rs"),
+            &tools,
+            settings,
+        ] {
+            hasher.update((part.len() as u64).to_le_bytes());
+            hasher.update(part);
+        }
+        for line in coarse.lines().filter(|l| !l.contains("\"src\": ")) {
+            let mut parts = line.split('$');
+            hasher.update(parts.next().unwrap_or_default());
+            for part in parts {
+                hasher.update("$");
+                hasher.update(part.trim_start_matches(|c: char| c.is_ascii_digit()));
             }
-        };
-        let dir = out.join(format!(
-            "{}.{recipe}",
-            block.name.replace(|c| plain(c) != c, "_")
-        ));
+            hasher.update("\n");
+        }
+        format!("{:x?}", hasher.finalize())
+    }
+
+    fn time(&self, block: &Block, (recipe, map): (&str, &str), dir: &Path) -> Result<Timed> {
+        let dir = dir.join(recipe);
         fs::create_dir_all(&dir)?;
         let json = dir.join("mapped.json");
         self.map(block, map, &json, &dir.join("yosys.log"))?;
@@ -341,12 +560,18 @@ impl Tools {
             self.buffer,
         )?;
         fs::remove_file(&json)?;
-        let (paths, report) = self.sta(&netlist, &dir)?;
+        let (ends, report) = self.sta(&netlist, &dir)?;
+        let paths = self.paths(&ends, &netlist)?;
+        let over = |p: &&TimingPath| p.ps > self.limit();
         Ok(Timed {
-            recipe,
-            paths,
+            recipe: recipe.to_owned(),
+            failing_endpoints: paths.iter().filter(over).count(),
+            late_ps: (paths.iter().filter(over))
+                .map(|p| p.ps - self.limit())
+                .sum(),
+            paths: causes::pairs(paths),
             report,
-            netlist,
+            size: netlist.size,
         })
     }
 
@@ -358,11 +583,8 @@ impl Tools {
         let flops = flops.first().context("no flip-flops in the library")?;
         let others = others.join(" -liberty ");
         let clock = self.clock;
-        let mut script = vec![format!("read_rtlil {}", self.design.display())];
-        script.extend(block.within.iter().map(|m| format!("blackbox {m}")));
+        let mut script = self.read_block(block);
         script.extend([
-            format!("hierarchy -top {}", block.module),
-            "synth -flatten -run :fine".into(),
             "opt -fast -full".into(),
             "memory_map -attr !ram_block".into(),
             "opt -full".into(),
@@ -384,8 +606,11 @@ impl Tools {
         self.yosys(log, &script)
     }
 
-    /// `OpenSTA`'s paths, and its report of the longest.
-    fn sta(&self, netlist: &Netlist, dir: &Path) -> Result<(Vec<Timing>, String)> {
+    /// `OpenSTA`'s longest path to each end, and its report of the longest.
+    ///
+    /// A path is a line: its slack, start, end and pins. That of one too long
+    /// goes on with each pin and when the signal comes to it.
+    fn sta(&self, netlist: &Netlist, dir: &Path) -> Result<(String, String)> {
         let file = |name: &str| dir.join(name).display().to_string();
         let (verilog, liberty) = (file("netlist.v"), file("macros.lib"));
         let (ends, longest) = (file("ends.txt"), file("longest.rpt"));
@@ -396,7 +621,7 @@ impl Tools {
             .map(|p| format!("read_liberty {{{}}}", p.display()))
             .collect::<Vec<_>>()
             .join("\n");
-        let clock = self.clock;
+        let (clock, margin) = (self.clock, self.margin);
         let script = format!(
             "{libs}
 read_liberty {{{liberty}}}
@@ -417,9 +642,17 @@ if {{[llength $out]}} {{
   set_load {PORT_FF} $out
 }}
 set f [open {{{ends}}} w]
+set late 0
 foreach p [find_timing_paths -path_delay max -group_path_count 10000000 -endpoint_path_count 1] {{
-  puts $f \"[get_property $p slack] [get_full_name [get_property $p startpoint]] \
-[get_full_name [get_property $p endpoint]] [llength [get_property $p points]]\"
+  set line [list [get_property $p slack] [get_full_name [get_property $p startpoint]] \
+    [get_full_name [get_property $p endpoint]] [llength [get_property $p points]]]
+  if {{[get_property $p slack] < {margin} && $late < {MOST}}} {{
+    incr late
+    foreach q [get_property $p points] {{
+      lappend line [get_full_name [get_property $q pin]] [get_property $q arrival]
+    }}
+  }}
+  puts $f $line
 }}
 close $f
 report_checks -path_delay max -format full -fields {{slew capacitance fanout}} > {{{longest}}}
@@ -443,56 +676,76 @@ exit
                 dir.join("sta.log").display()
             );
         }
-        let paths = paths(&fs::read_to_string(&ends)?, clock, netlist)?;
-        ensure!(!paths.is_empty(), "OpenSTA found no paths");
         let report = named(&fs::read_to_string(&longest)?, netlist);
         fs::write(&longest, &report)?;
-        Ok((paths, report))
+        Ok((fs::read_to_string(&ends)?, report))
+    }
+
+    /// The paths of `ends`, as `sta` has them.
+    fn paths(&self, ends: &str, netlist: &Netlist) -> Result<Vec<TimingPath>> {
+        let paths = (ends.lines())
+            .map(|line| {
+                let words: Vec<_> = line.split(' ').collect();
+                let [slack, from, to, pins, points @ ..] = words.as_slice() else {
+                    bail!("OpenSTA's {line:?}");
+                };
+                let name = |pin: &str| {
+                    (netlist.name(pin))
+                        .with_context(|| format!("OpenSTA's {pin} is not in the netlist"))
+                };
+                let ps = self.clock - slack.parse::<f64>()?;
+                let mut path = TimingPath {
+                    from: name(from)?,
+                    to: name(to)?,
+                    ps,
+                    levels: (pins.parse::<usize>()? / 2).saturating_sub(1),
+                    spent: None,
+                };
+                if !points.is_empty() {
+                    let (gates, spent) = spent(ps, points, netlist)?;
+                    (path.levels, path.spent) = (gates, Some(spent));
+                }
+                Ok(path)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!paths.is_empty(), "OpenSTA found no paths");
+        Ok(paths)
     }
 }
 
-/// The longest path of each pair of registers, of `ends`: a line for each
-/// end, of its slack, start, end and pins.
-fn paths(ends: &str, clock: f64, netlist: &Netlist) -> Result<Vec<Timing>> {
-    let mut all = (ends.lines())
-        .map(|line| {
-            let mut words = line.split(' ');
-            let mut word = || words.next().with_context(|| format!("OpenSTA's {line:?}"));
-            let slack: f64 = word()?.parse()?;
-            let (from, to) = (word()?, word()?);
-            let pins: usize = word()?.parse()?;
-            Ok((clock - slack, from, to, pins))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut seen = HashSet::new();
-    let mut paths = Vec::new();
-    for (ps, from, to, pins) in all {
-        let name = |pin: &str| {
-            (netlist.name(pin)).ok_or_else(|| anyhow!("OpenSTA's {pin} is not in the netlist"))
-        };
-        let (from, to) = (name(from)?, name(to)?);
-        if seen.insert((without_bits(&from), without_bits(&to))) {
-            paths.push(Timing {
-                ps,
-                gates: (pins / 2).saturating_sub(1),
-                from,
-                to,
-            });
+/// How many of a block's paths too long are gone into, the longest.
+const MOST: usize = 1000;
+
+/// The gates of a path of `ps`, and where its time goes; `points` are its pins
+/// and when the signal comes to each.
+fn spent(ps: f64, points: &[&str], netlist: &Netlist) -> Result<(usize, Spent)> {
+    let (mut gates, mut spent, mut last) = (0, Spent::default(), 0.0);
+    // A wire takes no time, so a cell's is from its input's to its output's.
+    let mut within = None;
+    for (i, point) in points.chunks_exact(2).enumerate() {
+        let (pin, at) = (point[0], point[1].parse::<f64>()?);
+        let cell = pin.split_once('/').map(|p| p.0);
+        let gate = netlist.gate_of(pin);
+        let out = i == 0 || (within.is_some() && within == cell);
+        within = cell;
+        if let Some(gate) = gate.filter(|_| out) {
+            if i == 0 {
+                spent.start += at - last;
+            } else if gate.buffer {
+                spent.buffers += at - last;
+            } else {
+                spent.gates += at - last;
+                gates += 1;
+            }
+            if !gate.buffer && gate.fanout > spent.widest.1 {
+                spent.widest = (gate.name.to_owned(), gate.fanout);
+            }
         }
+        last = at;
     }
-    Ok(paths)
-}
-
-/// `name` without the numbers in brackets.
-fn without_bits(name: &str) -> String {
-    let mut parts = name.split('[');
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        out.push('[');
-        out.push_str(part.trim_start_matches(|c: char| c.is_ascii_digit()));
-    }
-    out
+    // Of a port's there is none, but for the rounding.
+    spent.setup = (ps - last).max(0.0);
+    Ok((gates, spent))
 }
 
 /// `OpenSTA`'s report, with each cell's kind and what it is in the RTL for
@@ -514,46 +767,221 @@ impl Timed {
     }
 }
 
-/// Prints what `timed`, the best first, came to.
-fn print(name: &str, timed: &[Timed], limit: f64, margin: f64, args: &Args) {
-    let [best, others @ ..] = timed else { return };
-    let longest = best.longest();
-    let others = (others.iter())
-        .map(|t| format!(", {:.0} by {}", t.longest(), t.recipe))
-        .collect::<Vec<_>>()
-        .concat();
-    let over = best.paths.iter().filter(|p| p.ps > limit).count();
-    let size = &best.netlist.size;
-    println!(
-        "\n{name}: {longest:.0} ps by {}{others}; {:.2} GHz with {margin} ps of margin; \
-         {over} of {} register pairs over {limit} ps",
-        best.recipe,
-        1e3 / (longest + margin),
-        best.paths.len(),
-    );
-    println!(
-        "  {} gates, {} buffers, {} flip-flops, {:.0} um2 without buffers, {} RAMs of {} KiB",
-        size.gates,
-        size.buffers,
-        size.flops,
-        size.area,
-        size.rams,
-        size.ram_bits.div_ceil(8192),
-    );
-    for p in best.paths.iter().take(args.paths) {
-        println!(
-            "  {:6.0} ps {:3} gates  {}  ->  {}",
-            p.ps, p.gates, p.from, p.to
+impl Before {
+    fn new(same: bool, saved: &Saved, now: &Timed) -> Option<Self> {
+        let before = saved.timed.first()?;
+        Some(Self {
+            change: if same {
+                Change::None
+            } else {
+                Change::of(before.longest(), now.longest())
+            },
+            longest_ps: before.longest(),
+            failing_endpoints: before.failing_endpoints,
+        })
+    }
+}
+
+impl Report {
+    /// Of `timed`, the best first.
+    fn new(
+        block: &str,
+        timed: &[Timed],
+        before: Option<Before>,
+        limit: f64,
+        rtl: &Rtl,
+    ) -> Result<Self> {
+        let [best, others @ ..] = timed else {
+            bail!("{block} was not timed");
+        };
+        let mut files: HashMap<String, Option<String>> = HashMap::new();
+        let mut source = |file: &str| {
+            (files.entry(file.to_owned()))
+                .or_insert_with(|| fs::read_to_string(file).ok())
+                .clone()
+        };
+        let mut causes = causes::causes(&best.paths, limit);
+        for cause in &mut causes {
+            cause.rtl = rtl.path(&cause.longest.from, &cause.longest.to, &mut source);
+        }
+        let late = best.paths.iter().take_while(|p| p.ps > limit);
+        let failing_paths: Vec<_> = late.cloned().collect();
+        let longest: Vec<_> = timed.iter().map(Timed::longest).collect();
+        Ok(Self {
+            block: block.to_owned(),
+            verdict: Verdict::of(&longest, limit),
+            recipe: best.recipe.clone(),
+            longest_ps: best.longest(),
+            wns_ps: limit - best.longest(),
+            tns_ps: -best.late_ps,
+            failing_endpoints: best.failing_endpoints,
+            failing_pairs: failing_paths.len(),
+            pairs: best.paths.len(),
+            others: (others.iter())
+                .map(|t| (t.recipe.clone(), t.longest()))
+                .collect(),
+            before,
+            size: best.size.clone(),
+            causes,
+            failing_paths,
+            text: best.report.clone(),
+        })
+    }
+
+    /// Its row of the summary: whether it is in time, its longest path, how
+    /// much that has to spare, and what else there is to know.
+    fn row(&self, width: usize) {
+        let (mark, color) = match self.verdict {
+            Verdict::Passes => ("pass", 32),
+            Verdict::Borderline => ("close", 33),
+            Verdict::Fails => ("fail", 31),
+        };
+        let mut notes = Vec::new();
+        if self.failing_endpoints > 0 {
+            notes.push(format!("{} endpoints", self.failing_endpoints));
+        }
+        if self.verdict == Verdict::Borderline {
+            let late = (self.others.iter()).find(|(_, ps)| *ps > self.longest_ps + self.wns_ps);
+            notes.push(late.map_or_else(
+                || "could be late by chance".into(),
+                |(_, ps)| format!("{ps:.0} mapped another way"),
+            ));
+        }
+        if let Some(before) = &self.before {
+            match before.change {
+                Change::None => {}
+                Change::Noise => {
+                    notes.push(format!("was {:.0}, within noise", before.longest_ps));
+                }
+                Change::Shorter | Change::Longer => {
+                    notes.push(format!("was {:.0}", before.longest_ps));
+                }
+            }
+        }
+        let line = format!(
+            "  {}  {:width$}  {:>5.0} ps  {:>+5.0}   {}",
+            ui::paint(&format!("{mark:<5}"), color),
+            self.block,
+            self.longest_ps,
+            self.wns_ps,
+            notes.join(", "),
         );
+        println!("{}", line.trim_end());
     }
-    if args.report {
-        println!("\n{}", best.report);
+
+    /// Its causes, the first `most`, each with the RTL of its longest path.
+    fn explain(&self, most: usize) {
+        println!(
+            "\n{}",
+            ui::paint(
+                &format!("{} is {:.0} ps too slow", self.block, -self.wns_ps),
+                1
+            )
+        );
+        for (i, cause) in self.causes.iter().take(most).enumerate() {
+            cause.print(i == 0, self.failing_pairs);
+        }
+        let more = self.causes.len().saturating_sub(most);
+        if more > 0 {
+            println!("\n  {more} more to fix: --causes {}", self.causes.len());
+        }
     }
+}
+
+impl Cause {
+    fn print(&self, first: bool, of: usize) {
+        let path = &self.longest;
+        println!(
+            "\n  {} -> {}   {:.0} ps, {} levels of logic",
+            plain(&path.from),
+            plain(&path.to),
+            path.ps,
+            path.levels,
+        );
+        let rows: Vec<_> = (self.rtl.iter())
+            .map(|step| {
+                let at = step.at.rsplit('/').next().unwrap_or_default();
+                let text = if step.text.is_empty() {
+                    &step.ops
+                } else {
+                    &step.text
+                };
+                (at, shorten(text, 52), step.signal.as_deref())
+            })
+            .collect();
+        let at = rows.iter().map(|r| r.0.len()).max().unwrap_or(0);
+        let text = (rows.iter().map(|r| r.1.chars().count()).max()).unwrap_or(0);
+        println!();
+        if rows.is_empty() {
+            println!("    The RTL between them was not found.");
+        }
+        for (place, code, signal) in &rows {
+            let signal = signal.map_or_else(String::new, |s| format!("  {s}"));
+            let line = format!(
+                "    {}  {code:text$}{signal}",
+                ui::paint(&format!("{place:at$}"), 34)
+            );
+            println!("{}", line.trim_end());
+        }
+        println!();
+        // A net of many pins is worth telling only if its buffers cost much.
+        if let Some(s) = path.spent.as_ref().filter(|s| s.buffers > path.ps / 8.0) {
+            println!(
+                "    {:.0} ps of it is fanout: {} drives {} pins.",
+                s.buffers,
+                plain(&s.widest.0),
+                s.widest.1
+            );
+        }
+        let share = match self.pairs {
+            1 => "Only this path is".to_owned(),
+            n if first => format!("{n} of the {of} slow paths {}", self.shared()),
+            n => format!("{n} more {}", self.shared()),
+        };
+        println!("    {share}; the next is {:.0} ps.", self.then_ps);
+    }
+
+    fn shared(&self) -> String {
+        let verb = if self.begins { "start" } else { "end" };
+        format!("{verb} at {}", plain(&self.register))
+    }
+}
+
+/// A register's name for a person: without its bits, or how Yosys says that
+/// it is a memory's.
+fn plain(name: &str) -> String {
+    let name = name.split("$rdreg[").next().unwrap_or(name);
+    let name = name.split(" (RAM)").next().unwrap_or(name);
+    let name = name.strip_prefix("$\\").unwrap_or(name);
+    if name.starts_with("$abc$") || name.starts_with("$auto$") {
+        return "one net".into();
+    }
+    let (name, port) = (name.strip_suffix(" (port)")).map_or((name, ""), |n| (n, " (port)"));
+    let bare = (name.strip_suffix(']').and_then(|n| n.rsplit_once('['))).map_or(name, |n| n.0);
+    format!("{bare}{port}")
+}
+
+/// `text`, cut to `most` characters.
+fn shorten(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(most - 3).collect();
+    format!("{}...", cut.trim_end())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registers_name_is_the_rtls() {
+        assert_eq!(plain("$\\u_a.mem_q$rdreg[0]$q[3]"), "u_a.mem_q");
+        assert_eq!(plain("u_a.mem (RAM) RD_DATA[98]"), "u_a.mem");
+        assert_eq!(plain("g[1].a_q[2][7]"), "g[1].a_q[2]");
+        assert_eq!(plain("chain[34] (port)"), "chain (port)");
+        assert_eq!(plain("$abc$12$new_n4[0]"), "one net");
+    }
 
     fn strings(of: &[&str]) -> Vec<String> {
         of.iter().map(|&s| s.to_owned()).collect()
@@ -586,12 +1014,5 @@ mod tests {
             error.err().unwrap().to_string(),
             "no instance u_no in c; there is u_sw"
         );
-    }
-
-    #[test]
-    fn registers_are_told_apart_without_their_bits() {
-        assert_eq!(without_bits("g[2].a_q[13]"), "g[].a_q[]");
-        assert_eq!(without_bits("m (RAM) D[1]"), "m (RAM) D[]");
-        assert_eq!(without_bits("a"), "a");
     }
 }

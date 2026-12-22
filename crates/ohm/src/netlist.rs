@@ -6,7 +6,7 @@
 //! goes to, and its resistance is left out.
 
 use anyhow::{Context as _, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -25,14 +25,14 @@ const RAM_ACCESS: f64 = 227.0;
 const RAM_SETUP: f64 = 13.0;
 const RAM_PIN_FF: f64 = 2.0;
 
-const RAM: &str = "$mem_v2";
+pub(crate) const RAM: &str = "$mem_v2";
 
 /// The library's cells: each one's area and outputs.
 #[derive(Debug, Default)]
 pub(crate) struct Library(HashMap<String, LibCell>);
 
 #[derive(Debug, Default)]
-struct LibCell {
+pub(crate) struct LibCell {
     area: f64,
     outputs: BTreeSet<String>,
 }
@@ -76,46 +76,48 @@ struct Design {
 }
 
 #[derive(Deserialize)]
-struct Module {
-    ports: BTreeMap<String, Port>,
-    cells: BTreeMap<String, Cell>,
-    netnames: BTreeMap<String, Name>,
+pub(crate) struct Module {
+    pub(crate) ports: BTreeMap<String, Port>,
+    pub(crate) cells: BTreeMap<String, Cell>,
+    pub(crate) netnames: BTreeMap<String, Name>,
 }
 
 #[derive(Deserialize)]
-struct Port {
+pub(crate) struct Port {
     direction: String,
-    bits: Vec<Bit>,
+    pub(crate) bits: Vec<Bit>,
 }
 
-#[derive(Deserialize)]
-struct Cell {
+#[derive(Default, Deserialize)]
+pub(crate) struct Cell {
     #[serde(rename = "type")]
-    kind: String,
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) attributes: HashMap<String, serde_json::Value>,
     #[serde(default)]
     parameters: HashMap<String, serde_json::Value>,
     #[serde(default)]
     port_directions: HashMap<String, String>,
-    connections: BTreeMap<String, Vec<Bit>>,
+    pub(crate) connections: BTreeMap<String, Vec<Bit>>,
 }
 
 #[derive(Deserialize)]
-struct Name {
+pub(crate) struct Name {
     #[serde(default)]
-    hide_name: u8,
-    bits: Vec<Bit>,
+    pub(crate) hide_name: u8,
+    pub(crate) bits: Vec<Bit>,
 }
 
 /// A net, or a constant: `0`, `1`, `x` or `z`.
 #[derive(Clone, Deserialize)]
 #[serde(untagged)]
-enum Bit {
+pub(crate) enum Bit {
     Net(usize),
     Constant(String),
 }
 
 impl Bit {
-    const fn net(&self) -> Option<usize> {
+    pub(crate) const fn net(&self) -> Option<usize> {
         match self {
             Self::Net(net) => Some(*net),
             Self::Constant(_) => None,
@@ -129,6 +131,12 @@ impl Bit {
             Self::Constant(_) => "1'b0".into(),
         }
     }
+}
+
+/// Module `top` of `json`, Yosys's.
+pub(crate) fn module(json: &str, top: &str) -> Result<Module> {
+    let mut design: Design = serde_json::from_str(json).context("Yosys's netlist")?;
+    (design.modules.remove(top)).with_context(|| format!("no module {top}"))
 }
 
 /// How good a net's name is, the least the best: one of the RTL's, high in
@@ -145,11 +153,30 @@ pub(crate) struct Netlist {
     pub(crate) liberty: String,
     pub(crate) size: Size,
     ports: Vec<String>,
-    cells: Vec<(String, Vec<String>)>,
+    cells: Vec<Placed>,
+}
+
+/// A cell of the netlist as written.
+#[derive(Debug)]
+struct Placed {
+    name: String,
+    /// A RAM's or a block's pins.
+    of: Vec<String>,
+    /// The pins its output goes to, by buffers or not.
+    fanout: usize,
+    /// It is a buffer put on a net of many pins.
+    buffer: bool,
+}
+
+/// A cell of a path.
+pub(crate) struct Gate<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) fanout: usize,
+    pub(crate) buffer: bool,
 }
 
 /// What is in a netlist.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Size {
     pub(crate) gates: usize,
     pub(crate) flops: usize,
@@ -164,8 +191,7 @@ impl Netlist {
     /// Module `top` of `json`, Yosys's, of `library`'s cells; `buffer` is
     /// the cell its buffers are.
     pub(crate) fn new(json: &str, top: &str, library: &Library, buffer: &str) -> Result<Self> {
-        let mut design: Design = serde_json::from_str(json).context("Yosys's netlist")?;
-        let module = (design.modules.remove(top)).with_context(|| format!("no module {top}"))?;
+        let module = module(json, top)?;
         let mut names = names(&module);
         let mut cells: Vec<_> = module.cells.into_iter().collect();
         let mut size = Size::default();
@@ -191,7 +217,7 @@ impl Netlist {
             })
             .collect();
         let before = cells.len();
-        add_buffers(&mut cells, &mut names, &ports, &clocks, library, buffer);
+        let fanout = add_buffers(&mut cells, &mut names, &ports, &clocks, library, buffer);
         size.buffers = cells.len() - before;
         let mut inverses: HashMap<usize, Vec<usize>> = HashMap::new();
         for (_, cell) in cells.iter().filter(|(_, c)| c.kind.starts_with("INV")) {
@@ -220,9 +246,14 @@ impl Netlist {
             }
             out.ports.push(name);
         }
-        for (name, cell) in &cells {
+        for (i, (name, cell)) in cells.iter().enumerate() {
             if let Some(lib) = library.0.get(&cell.kind) {
                 out.gate(cell, lib, &clocks, &names, &inverses)?;
+                if let Some(placed) = out.cells.last_mut() {
+                    placed.buffer = i >= before;
+                    let output = lib.outputs.iter().find_map(|pin| cell.net(pin));
+                    placed.fanout = output.and_then(|n| fanout.get(&n).copied()).unwrap_or(0);
+                }
             } else {
                 out.macro_(name, cell, &clocks)?;
             }
@@ -262,7 +293,12 @@ impl Netlist {
             .map_or_else(String::new, |(.., name)| name.clone());
         let (kind, n) = (&cell.kind, self.cells.len());
         writeln!(self.verilog, "{kind} c{n} ({});", pins.join(", "))?;
-        self.cells.push((name, Vec::new()));
+        self.cells.push(Placed {
+            name,
+            of: Vec::new(),
+            fanout: 0,
+            buffer: false,
+        });
         Ok(())
     }
 
@@ -316,7 +352,12 @@ impl Netlist {
         lib.push_str("}\n");
         writeln!(self.verilog, "macro{n} c{n} ({wires});")?;
         let what = if ram { "RAM" } else { "block" };
-        self.cells.push((format!("{name} ({what})"), of));
+        self.cells.push(Placed {
+            name: format!("{name} ({what})"),
+            of,
+            fanout: 0,
+            buffer: false,
+        });
         Ok(())
     }
 
@@ -326,9 +367,19 @@ impl Netlist {
         let Some((cell, pin)) = pin.split_once('/') else {
             return self.ports.get(index(pin, 'p')?).cloned();
         };
-        let (name, of) = self.cells.get(index(cell, 'c')?)?;
+        let Placed { name, of, .. } = self.cells.get(index(cell, 'c')?)?;
         let bit = index(pin, 'x').and_then(|x| of.get(x));
         Some(format!("{name}{}", bit.map_or("", String::as_str)))
+    }
+
+    /// The cell that `pin`, as `c7/Y`, is of.
+    pub(crate) fn gate_of(&self, pin: &str) -> Option<Gate<'_>> {
+        let placed = self.cells.get(index(pin.split_once('/')?.0, 'c')?)?;
+        Some(Gate {
+            name: &placed.name,
+            fanout: placed.fanout,
+            buffer: placed.buffer,
+        })
     }
 }
 
@@ -342,14 +393,21 @@ impl Cell {
     }
 
     /// A number of a memory's, which Yosys writes in binary.
-    fn parameter(&self, name: &str) -> u64 {
+    pub(crate) fn parameter(&self, name: &str) -> u64 {
         (self.parameters.get(name))
             .and_then(serde_json::Value::as_str)
             .and_then(|v| u64::from_str_radix(v, 2).ok())
             .unwrap_or(0)
     }
 
-    fn is_output(&self, pin: &str, lib: Option<&LibCell>) -> bool {
+    /// Bit `bit` of parameter `name`, of any width.
+    pub(crate) fn bit(&self, name: &str, bit: usize) -> bool {
+        (self.parameters.get(name))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| v.bytes().rev().nth(bit) == Some(b'1'))
+    }
+
+    pub(crate) fn is_output(&self, pin: &str, lib: Option<&LibCell>) -> bool {
         match lib {
             Some(lib) => lib.outputs.contains(pin),
             None if self.kind == RAM => pin == "RD_DATA",
@@ -397,7 +455,8 @@ fn names(module: &Module) -> HashMap<usize, Rank> {
     names
 }
 
-/// Puts a tree of buffers, each of `FAN` pins, on each net of more.
+/// Puts a tree of buffers, each of `FAN` pins, on each net of more; the pins
+/// each net had.
 fn add_buffers(
     cells: &mut Vec<(String, Cell)>,
     names: &mut HashMap<usize, Rank>,
@@ -405,7 +464,7 @@ fn add_buffers(
     clocks: &HashSet<usize>,
     library: &Library,
     buffer: &str,
-) {
+) -> HashMap<usize, usize> {
     // Each net's pins: a cell, a pin of it and a bit of that.
     let mut pins: BTreeMap<usize, Vec<(usize, String, usize)>> = BTreeMap::new();
     let mut last = ports.iter().map(|p| p.1).max().unwrap_or(0);
@@ -421,6 +480,7 @@ fn add_buffers(
             }
         }
     }
+    let fanout = pins.iter().map(|(net, to)| (*net, to.len())).collect();
     for (net, mut to) in pins {
         while to.len() > FAN {
             let mut above = Vec::new();
@@ -441,17 +501,17 @@ fn add_buffers(
                     String::new(),
                     Cell {
                         kind: buffer.to_owned(),
-                        parameters: HashMap::new(),
-                        port_directions: HashMap::new(),
                         connections: connections
                             .map(|(p, n)| (p.into(), vec![Bit::Net(n)]))
                             .into(),
+                        ..Cell::default()
                     },
                 ));
             }
             to = above;
         }
     }
+    fanout
 }
 
 fn tables(values: &[(&str, f64)]) -> String {

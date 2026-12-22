@@ -5,6 +5,7 @@
 
 mod agent;
 mod base;
+mod causes;
 mod check;
 mod commands;
 mod deps;
@@ -21,6 +22,7 @@ mod new;
 mod project;
 mod terminal;
 mod timing;
+mod trace;
 mod ui;
 mod up;
 mod watch;

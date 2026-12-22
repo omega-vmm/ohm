@@ -46,6 +46,15 @@ fn duration(d: Duration) -> String {
     }
 }
 
+/// `text` for stdout, in ANSI style `style` if that is a terminal.
+pub(crate) fn paint(text: &str, style: u8) -> String {
+    if std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal() {
+        format!("\x1b[{style}m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
 fn color() -> bool {
     std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal()
 }
