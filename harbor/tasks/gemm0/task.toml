@@ -6,12 +6,16 @@ artifacts = [
 
 [task]
 name = "ohm/gemm0"
-version = "2.0.0"
+version = "3.0.0"
 description = "Make a matrix multiply engine, its compiler and its driver faster and smaller"
 keywords = ["hardware", "rtl", "optimization"]
 
+# It reaches its model and nothing else: the solution and the grader's shapes
+# are public. For another model's host, `harbor run --allow-agent-host`.
 [agent]
 timeout_sec = 3600.0
+network_mode = "allowlist"
+allowed_hosts = ["api.anthropic.com"]
 
 [environment]
 network_mode = "public"

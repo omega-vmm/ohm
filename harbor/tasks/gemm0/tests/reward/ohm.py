@@ -1,3 +1,3 @@
 import rewardkit as rk
 
-rk.ohm("reward")
+rk.log_gain()

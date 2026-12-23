@@ -146,16 +146,18 @@ def generation(args, archive, n):
     passed = failed = errors = 0
     for result in sorted((out / "job").glob("*/result.json")):
         trial = json.loads(result.read_text())
-        score = (trial.get("verifier_result") or {}).get("rewards")
-        if not score:
-            # Not a score of 0: the grader or the agent did not run.
-            errors += 1
-        elif score["reward"] <= 0:
-            failed += 1
+        rewards = (trial.get("verifier_result") or {}).get("rewards")
+        # What the rewards were made of.
+        score = json.loads((result.parent / "verifier/ohm.json").read_text()) if rewards else {"reward": 0}
+        if score["reward"] <= 0:
+            # Not a score of 0 if the grader did not run, or something but the
+            # agent cut it short.
+            if trial["reward_valid"]:
+                failed += 1
+            else:
+                errors += 1
         else:
             passed += 1
-            # What the rewards were made of.
-            score = json.loads((result.parent / "verifier/ohm.json").read_text()) | score
             parent, direction = of[Path(trial["config"]["task"]["path"]).name]
             entry = {"generation": n, "parent": parent, "direction": direction, "trial": trial["trial_name"], "score": score}
             archive.add(entry, result.parent / "artifacts" / work, edited(args.chip))

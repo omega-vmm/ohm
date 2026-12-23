@@ -91,8 +91,12 @@ these, and checks that each scores 0. Add one there when you find another.
   of a rate and a latency, and `period_ps()` is what `ohm grade` measured. With
   a host that answers at once and without end, agents took all the memory out of
   gemm0 and read its matrices again and again, for nothing.
-- Test more shapes than you need, and odd ones. With two, agents made an engine
-  for those two.
+- Reset it in every cycle of a short run, and look at what goes out after. Read
+  its status all the while, and not only at the end.
+- Grade on inputs the candidate was not shown, and say what may come. Of six
+  engines that agents made for eight shapes they knew, each some 250 times
+  better than gemm0, one was right for eight others. gemm0's are in
+  `tests/shapes.txt`, for a grader to have its own.
 - Run once with `jitter`, which has reads come in another order, and on a slow
   link, which has writes wait.
 - Fix the interface, and leave what is behind it free. gemm0's tests know its
@@ -111,15 +115,26 @@ task. The agent has the chip and ohm in a container and can grade itself as it
 goes. The verifier is another container, with no network, which gets only the
 agent's files.
 
+The verifier has a gemm0 of its own, with other shapes in `tests/shapes.txt`. It
+first runs the candidate's `sw/compile.py` for those, as a user who can write
+nothing else. `ohm grade` runs nothing of a candidate's.
+
 There `ohm grade` measures, and [Reward
-Kit](https://docs.harborframework.com/rewardkit/quick-start) makes the rewards:
-each directory of `tests/` is one, `reward` and each metric's gain. To score
-something else of a candidate, as by a judge, add a directory, and a
-`reward.toml` if it is to count in `reward`.
+Kit](https://docs.harborframework.com/rewardkit/quick-start) makes the rewards,
+each a directory of `tests/`. `reward` is the logarithm of the gain, as a part of
+the solution's: 0 for a chip that fails or is no better, 1 for one as good as the
+solution, and more for a better one. `gain`, `time_ns_gain`, `area_um2_gain` and
+`passed` are there too. To score something else of a candidate, as by a judge,
+add a directory, and a `reward.toml` if it is to count in `reward`.
+
+The agent reaches its model's API and nothing else, as the solution and the
+grader's shapes are in this repository. `harbor run --allow-agent-host` adds the
+host of another model. The driver is not graded there: `ohm grade --lab` does
+that, with `/dev/kvm`.
 
 ```sh
 make harbor-image    # once, and when ohm changes
-make harbor          # its solution scores 6.6, and doing nothing 1
+make harbor          # its solution scores 1, and doing nothing 0
 harbor run -p harbor/tasks/gemm0 -a claude-code -m anthropic/claude-opus-5-6 -k 4
 ```
 
@@ -157,8 +172,8 @@ built. What others have found, in training models on RTL:
   [Alpha-RTL](https://arxiv.org/pdf/2606.05253) both give nothing for area or
   speed until a design works. If a model seldom passes, `gates_passed` is a
   denser signal to begin with.
-- **The reward has no upper bound.** Take its logarithm, or clip it, if one
-  lucky sample should not outweigh a batch.
+- **The reward of `ohm grade` has no upper bound.** Take its logarithm, as the
+  Harbor task does, if one lucky sample should not outweigh a batch.
 - **Average ratios by their harmonic mean** over chips, as
   [SWE-fficiency](https://arxiv.org/pdf/2511.06090) does.
 
@@ -174,5 +189,4 @@ built. What others have found, in training models on RTL:
   what they miss. Read the winners.
 - **That a lab is a score.** A candidate's driver is in the guest's kernel, and
   could make a check there say anything. So `lab` is a gate and no metric comes
-  from it. It also needs `/dev/kvm`, which the Harbor task does not use, so
-  there the driver is not run.
+  from it.
