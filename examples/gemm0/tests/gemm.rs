@@ -8,6 +8,9 @@ use ohm_test::rc::RootComplex;
 use ohm_test::wide::{self, Link};
 use pci_host::{BAR0, Function, HOST_SIZE, IOVA, enable_msix, pattern};
 use pcie_link::tlp::Request;
+use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
 
 type Top = wide::On<gemm0::Top>;
 
@@ -19,37 +22,25 @@ const MOST: u64 = 2_000_000;
 const BEAT: usize = 64;
 const PAGE: usize = 4096;
 
-/// A shape, and its program.
+/// A shape.
 struct Gemm {
     m: usize,
     n: usize,
     k: usize,
-    program: &'static str,
 }
 
-macro_rules! shapes {
-    ($($m:literal x $n:literal x $k:literal),* $(,)?) => {
-        [$(Gemm {
-            m: $m,
-            n: $n,
-            k: $k,
-            program: include_str!(concat!("../sw/", $m, "x", $n, "x", $k, ".hex")),
-        }),*]
+/// Those of `shapes.txt`, for each of which `sw/` has a program. A grader may
+/// have others there, and `sw/compile.py` make their programs.
+static SHAPES: LazyLock<Vec<Gemm>> = LazyLock::new(|| {
+    let shape = |line: &str| {
+        let sizes: Vec<usize> = line.split('x').map(|n| n.parse().unwrap()).collect();
+        let [m, n, k] = sizes[..] else {
+            panic!("{line:?} is not a shape")
+        };
+        Gemm { m, n, k }
     };
-}
-
-/// Those of `sw/compile.py`: short and long, and an M of no power of 2, so
-/// that an engine for only one kind of them does not pass.
-const SHAPES: [Gemm; 8] = shapes![
-    16 x 16 x 64,
-    32 x 16 x 128,
-    1 x 16 x 64,
-    64 x 64 x 64,
-    5 x 48 x 64,
-    16 x 16 x 256,
-    7 x 16 x 192,
-    12 x 32 x 128,
-];
+    include_str!("shapes.txt").lines().map(shape).collect()
+});
 
 impl Gemm {
     /// Where B, C and the program are in the engine's memory; A is first.
@@ -59,16 +50,21 @@ impl Gemm {
         [b, c, c + (4 * self.m * self.n).next_multiple_of(PAGE)]
     }
 
+    fn program(&self) -> Vec<u8> {
+        let name = format!("../sw/{}x{}x{}.hex", self.m, self.n, self.k);
+        let path = Path::new(file!()).with_file_name(name);
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let command = |l| u64::from_str_radix(l, 16).expect("a command, in hex");
+        text.lines()
+            .flat_map(|l| command(l).to_le_bytes())
+            .collect()
+    }
+
     /// Has the engine's memory at `base`: `a`, by rows, `b`, by columns, and
     /// the program, `program_at` bytes in.
     fn load(&self, rc: &mut RootComplex<Top>, base: u64, program_at: usize, a: &[u8], b: &[u8]) {
         let [b_at, c_at, _] = self.layout();
-        let program: Vec<u8> = (self.program.lines())
-            .flat_map(|l| {
-                let command = u64::from_str_radix(l, 16).expect("a command, in hex");
-                command.to_le_bytes()
-            })
-            .collect();
+        let program = self.program();
         assert!(
             program_at + program.len() <= HOST_SIZE as usize,
             "a program too long"
@@ -183,7 +179,7 @@ fn multiplies() {
 fn multiplies_again_and_leaves_nothing_behind() {
     let mut rc = rc();
     for n in 10..14 {
-        for gemm in &SHAPES {
+        for gemm in SHAPES.iter() {
             gemm.check(&mut rc, LINK, seed(n));
         }
     }
@@ -200,7 +196,7 @@ fn multiplies_whatever_the_host_does() {
             jitter: Some(seed(n)),
             ..LINK
         };
-        for gemm in &SHAPES {
+        for gemm in SHAPES.iter() {
             gemm.check(&mut rc, link, seed(n));
         }
     }
@@ -209,7 +205,7 @@ fn multiplies_whatever_the_host_does() {
 #[test]
 fn sums_the_largest_products() {
     let mut rc = rc();
-    for gemm in &SHAPES {
+    for gemm in SHAPES.iter() {
         let [a, b] = [gemm.m, gemm.n].map(|n| vec![0x80; n * gemm.k]);
         assert_eq!(gemm.run(&mut rc, LINK, &a, &b).0, gemm.expect(&a, &b));
         let b = vec![0x7f; b.len()];
@@ -300,24 +296,116 @@ fn unmap(rc: &mut RootComplex<Top>, base: u64, hole: usize) {
     }
 }
 
+/// The program is as far from the matrices as PROG can say.
+#[test]
+fn has_its_program_far_away() {
+    let mut rc = rc();
+    for (gemm, n) in SHAPES.iter().zip(70..) {
+        let [a, b] = gemm.matrices(seed(n));
+        gemm.load(&mut rc, IOVA, gemm.layout()[2], &a, &b);
+        let beat = seed(n) as u32 | 1 << 31;
+        let program = gemm.program();
+        let at = IOVA + u64::from(beat) * BEAT as u64;
+        // Whole beats of it.
+        let size = program.len().next_multiple_of(PAGE) as u64;
+        rc.upstream().memory.map_ram(at, size);
+        rc.upstream().memory.write(at, &program).unwrap();
+        rc.mem_write(BAR0 + PROG, 0xf, beat);
+        run(&mut rc, LINK);
+        assert_eq!(take_status(&mut rc), STATUS_DONE_MASK);
+        assert!(gemm.c(&mut rc, IOVA) == gemm.expect(&a, &b), "a wrong C");
+    }
+}
+
+#[test]
+fn a_command_of_all_ones_is_an_error() {
+    let mut rc = rc();
+    enable_msix(&mut rc);
+    let gemm = &SHAPES[0];
+    let program_at = gemm.layout()[2];
+    let [a, b] = gemm.matrices(seed(80));
+    gemm.load(&mut rc, IOVA, program_at, &a, &b);
+    let ones = [0xff; BEAT];
+    let at = IOVA + program_at as u64;
+    rc.upstream().memory.write(at, &ones).unwrap();
+    run(&mut rc, LINK);
+    assert_eq!(take_status(&mut rc), STATUS_ERROR_MASK);
+    assert_eq!(rc.take_msis().len(), 1);
+    gemm.check(&mut rc, LINK, seed(81));
+}
+
+/// Until it is done, and then C is there.
+#[test]
+fn is_busy_until_it_is_done() {
+    let mut rc = rc();
+    rc.set_latency(50);
+    for (gemm, n) in SHAPES.iter().zip(90..) {
+        let [a, b] = gemm.matrices(seed(n));
+        gemm.load(&mut rc, IOVA, gemm.layout()[2], &a, &b);
+        start(&mut rc);
+        rc.run_for(20);
+        let read = Request::read(BAR0 + STATUS, 4);
+        let mut status = STATUS_BUSY_MASK;
+        for poll in 0.. {
+            assert!(poll < MOST, "the program halts");
+            assert_eq!(status, STATUS_BUSY_MASK, "at poll {poll}");
+            rc.run_for(1 + poll % 61);
+            status = rc.request_amid(&read).unwrap().data[0];
+            if status & STATUS_DONE_MASK != 0 {
+                break;
+            }
+        }
+        assert!(gemm.c(&mut rc, IOVA) == gemm.expect(&a, &b), "a wrong C");
+        finish(&mut rc);
+        assert_eq!(take_status(&mut rc), STATUS_DONE_MASK);
+    }
+}
+
+/// In whatever cycle it comes: nothing goes out after it, and nothing of the
+/// program is left for the next.
 #[test]
 fn a_reset_ends_a_program() {
     let mut rc = rc();
-    let gemm = &SHAPES[0];
+    let gemm = SHAPES.iter().min_by_key(|g| g.m * g.n * g.k).unwrap();
+    rc.set_latency(20);
     let [a, b] = gemm.matrices(seed(60));
-    // The program, A and B, and C each take a round trip at least.
-    rc.set_latency(300);
-    for cycles in [100, 400, 700] {
-        gemm.load(&mut rc, IOVA, gemm.layout()[2], &a, &b);
+    let load = |rc: &mut RootComplex<Top>| gemm.load(rc, IOVA, gemm.layout()[2], &a, &b);
+    load(&mut rc);
+    start(&mut rc);
+    let whole = finish(&mut rc);
+    take_status(&mut rc);
+    // Each of a short program's cycles, and as many of a long one's.
+    let step = whole.div_ceil(400);
+    for cycles in (4 + seed(61) % step..whole - 1).step_by(step as usize) {
+        load(&mut rc);
         start(&mut rc);
         rc.run_for(cycles);
-        assert!(rc.busy());
         rc.reset();
-        rc.run_for(10);
-        assert!(!rc.busy());
+        // Before what waits for the engine to be idle.
+        rc.run_for(50);
+        assert!(!rc.busy(), "busy after a reset at {cycles}");
         pci_host::enable_bar0(&mut rc);
         pci_host::enable_master(&mut rc);
+        rc.upstream().requests.clear();
+        rc.run_for(50);
+        assert!(
+            rc.upstream().requests.is_empty(),
+            "a request after a reset at {cycles}"
+        );
         assert_eq!(rc.mem_read(BAR0 + STATUS, 0xf), 0);
-        gemm.check(&mut rc, LINK, seed(61));
+        // On the same link, for what is left to be in the next one's way.
+        let [a, b] = gemm.matrices(seed(62 + cycles));
+        gemm.load(&mut rc, IOVA, gemm.layout()[2], &a, &b);
+        start(&mut rc);
+        finish(&mut rc);
+        assert_eq!(
+            take_status(&mut rc),
+            STATUS_DONE_MASK,
+            "after a reset at {cycles}"
+        );
+        assert!(
+            gemm.c(&mut rc, IOVA) == gemm.expect(&a, &b),
+            "a wrong C after a reset at {cycles}"
+        );
     }
 }

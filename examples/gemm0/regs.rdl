@@ -31,7 +31,7 @@ addrmap gemm0_regs {
             sw = rw; onwrite = woclr; hw = na; hwset;
         } done[1:1] = 0;
         field {
-            desc = "Set in place of done when a program had no such command or a transfer failed; write 1 to clear.";
+            desc = "Set in place of done when a program had no such command, as one of all ones never is, or a transfer failed; write 1 to clear.";
             sw = rw; onwrite = woclr; hw = na; hwset;
         } error[2:2] = 0;
     } STATUS @ 0x20;

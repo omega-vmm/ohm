@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
-"""gemm0's compiler: writes a program for each shape, sw/MxNxK.hex, of a
-64-bit command a line. rtl/gemm0.sv says what each command does.
+"""gemm0's compiler: writes a program for each shape of tests/shapes.txt,
+sw/MxNxK.hex, of a 64-bit command a line. rtl/gemm0.sv says what each command does.
 
 The programs are what is run and graded, so run this again after a change.
 
 C = A B, of int8 A (M x K) and B (K x N) into int32 C (M x N). In the engine's
 memory, each at the next multiple of 4096 bytes: A by rows, B by columns, then
-C by rows. K is a multiple of 64 and N of 16. A beat is 64 bytes."""
+C by rows. M is up to 64, N 16, 32, 48 or 64, K 64, 128, 192 or 256, and A
+and B are 4096 bytes each at the most. A beat is 64 bytes."""
 
 from pathlib import Path
 
-SHAPES = [
-    (16, 16, 64),
-    (32, 16, 128),
-    (1, 16, 64),
-    (64, 64, 64),
-    (5, 48, 64),
-    (16, 16, 256),
-    (7, 16, 192),
-    (12, 32, 128),
-]
 PAD = 256  # beats of scratchpad
 SUMS = 16
 HALT, LOAD, MAC, STORE = range(4)
@@ -62,9 +53,10 @@ def compile(m, n, k):
 
 
 def main():
-    for shape in SHAPES:
-        path = Path(__file__).with_name("x".join(map(str, shape)) + ".hex")
-        path.write_text("".join(f"{command:016x}\n" for command in compile(*shape)))
+    sw = Path(__file__).resolve().parent
+    for shape in (sw.parent / "tests/shapes.txt").read_text().split():
+        program = compile(*map(int, shape.split("x")))
+        (sw / f"{shape}.hex").write_text("".join(f"{command:016x}\n" for command in program))
 
 
 if __name__ == "__main__":
