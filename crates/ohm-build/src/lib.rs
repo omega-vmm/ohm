@@ -16,18 +16,20 @@
 //! is Verilated.
 
 mod core;
+mod grade;
 mod manifest;
 mod rdl;
 mod resources;
 mod rust;
 mod sv;
 
+pub use grade::{Goal, Grade, Metric, SYNTH_METRICS, TIMING_METRICS, runs};
 pub use manifest::{Config, Link, Manifest, Msix, Param, Pcie, Sriov, Timing};
 pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 pub use resources::{
-    Chart, Check as CheckTable, DevicePlugin as DevicePluginTable, Driver as DriverTable, Hw,
-    Image, Lab as LabTable, Live, Resources, Trigger,
+    Chart, Check as CheckTable, DevicePlugin as DevicePluginTable, Driver as DriverTable,
+    Guest as GuestTable, Hw, Image, Lab as LabTable, Live, Resources, Trigger,
 };
 
 use ohm_cache::{CommandError, run};
@@ -236,20 +238,21 @@ impl Chip {
 
     /// The files of its `guest/`, which each guest has in its `PATH`.
     pub fn guest_files(&self) -> Result<Vec<PathBuf>, ChipError> {
-        let dir = self.dir.join("guest");
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let entries = std::fs::read_dir(&dir).map_err(|e| io(&dir, e))?;
-        let mut files = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(|e| io(&dir, e))?.path();
-            if path.is_file() {
-                files.push(path);
+        files(&self.dir.join("guest"))
+    }
+
+    /// The files of the directories `[guest]` names, each with its path in
+    /// the chip, where a guest has it under `/opt/ohm/chip/`.
+    pub fn guest_data(&self) -> Result<Vec<(PathBuf, String)>, ChipError> {
+        let mut data = Vec::new();
+        for dir in &self.resources.guest.dirs {
+            for file in files(&self.dir.join(dir))? {
+                let name = file.strip_prefix(&self.dir).unwrap_or(&file);
+                let name = name.to_string_lossy().into_owned();
+                data.push((file, name));
             }
         }
-        files.sort();
-        Ok(files)
+        Ok(data)
     }
 
     /// The name of its device's type, if it is written in Rust.
@@ -394,6 +397,23 @@ impl Chip {
     }
 }
 
+/// The files in `dir`, but not in directories of it, by name; none if it is
+/// not there.
+fn files(dir: &Path) -> Result<Vec<PathBuf>, ChipError> {
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+        let path = entry.map_err(|e| io(dir, e))?.path();
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// The design of the package in `dir`, its dependencies resolved as
 /// `fetch` allows: a chip's, with the kit's `axi`, or another package's.
 pub fn design(kit: &Kit, dir: &Path, fetch: Fetch) -> Result<Design, ChipError> {
@@ -447,19 +467,21 @@ const SVH: &str = "ip/axi/rtl/pcie_core.svh";
 /// Builds the chip in `dir` from its crate's build script; a build that
 /// fails exits.
 pub fn build(dir: &str) {
-    build_in(dir, None);
+    build_in(dir, None, None);
 }
 
-/// `build`, of the chip in configuration `config`, if one is named.
+/// `build`, of the chip in configuration `config`, if one is named; and
+/// from `netlist`, the Verilog Yosys made of it, if there is one, in place
+/// of its RTL.
 #[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
-pub fn build_in(dir: &str, config: Option<&str>) {
-    if let Err(e) = try_build(Path::new(dir), config) {
+pub fn build_in(dir: &str, config: Option<&str>, netlist: Option<&str>) {
+    if let Err(e) = try_build(Path::new(dir), config, netlist.map(Path::new)) {
         eprintln!("\n\nerror: {e}\n\n");
         std::process::exit(1);
     }
 }
 
-fn try_build(dir: &Path, config: Option<&str>) -> Result<(), ChipError> {
+fn try_build(dir: &Path, config: Option<&str>, netlist: Option<&Path>) -> Result<(), ChipError> {
     let env = |var| std::env::var(var).map_err(|_| ChipError::NotBuildScript(var));
     let out = PathBuf::from(env("OUT_DIR")?);
     let chip = Chip::open_in(dir, config)?;
@@ -495,16 +517,37 @@ fn try_build(dir: &Path, config: Option<&str>) -> Result<(), ChipError> {
         let code = rust::device(&chip, &generated.regs, &generated.links);
         return write_formatted(&out.join("chip.rs"), &code);
     }
-    let sources = chip.design(&kit, &generated)?.sources()?;
+    let (sources, verilated) = match netlist {
+        None => (chip.design(&kit, &generated)?.sources()?, "verilated"),
+        Some(netlist) => (netlist_sources(netlist, &work)?, "verilated-netlist"),
+    };
     let model = ohm_verilator::Verilate::new()
         .root(&kit.root)
-        .dir(work.join("verilated"))
+        .dir(work.join(verilated))
         .model(&chip.name, &sources)?;
     ohm_verilator::link()?;
     let svh = read(&kit.root.join(SVH))?;
     let code = rust::chip(&chip, &generated.regs, &generated.links, &model, &svh)
         .map_err(|e| ChipError::invalid(&dir.join(format!("rtl/{}.sv", chip.name)), e))?;
     write_formatted(&out.join("chip.rs"), &code)
+}
+
+/// `netlist` alone, which Verilator is to neither lint, as no one wrote it,
+/// nor trace, as its names are Yosys's. UNOPTFLAT, of a bus whose bits are
+/// driven one by one from each other, is off by name or not at all.
+fn netlist_sources(netlist: &Path, work: &Path) -> Result<Sources, ChipError> {
+    let config = work.join("netlist.vlt");
+    write(
+        &config,
+        "`verilator_config\nlint_off -file \"*\"\nlint_off -rule UNOPTFLAT\n\
+         tracing_off -file \"*\"\n",
+    )?;
+    Ok(Sources {
+        files: vec![netlist.to_path_buf()],
+        include_dirs: Vec::new(),
+        configs: vec![config],
+        inputs: vec![netlist.to_path_buf()],
+    })
 }
 
 /// Writes `code` to `path`, and formats it there if rustfmt can.

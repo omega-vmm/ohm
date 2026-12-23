@@ -24,6 +24,7 @@
 //! forward = ["8080=svc/tensor0-mnist:80"]
 //! ```
 
+use crate::grade::Grade;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -174,6 +175,16 @@ pub struct Check {
     pub links: BTreeMap<String, String>,
 }
 
+/// `[guest]`: what a guest has beside the files of `guest/`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Guest {
+    /// Directories of the chip's, whose files each guest has under
+    /// `/opt/ohm/chip/`, to read: `sw/` is `/opt/ohm/chip/sw/`.
+    #[serde(default)]
+    pub dirs: Vec<PathBuf>,
+}
+
 /// `[lab]`: the chip's lab.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,7 +207,10 @@ pub struct Resources {
     pub images: BTreeMap<String, Image>,
     pub chart: Option<Chart>,
     pub checks: BTreeMap<String, Check>,
+    pub guest: Guest,
     pub lab: Lab,
+    /// How its candidates are scored, if they are.
+    pub grade: Option<Grade>,
 }
 
 impl Resources {
@@ -233,7 +247,12 @@ impl Resources {
             })
         });
         let checks = table(tables, "check")?.unwrap_or_default();
+        let guest = table(tables, "guest")?.unwrap_or_default();
         let lab = table(tables, "lab")?.unwrap_or_default();
+        let grade: Option<Grade> = table(tables, "grade")?;
+        if let Some(grade) = &grade {
+            grade.check().map_err(|e| format!("[grade]: {e}"))?;
+        }
         Ok(Self {
             hw,
             driver,
@@ -241,7 +260,9 @@ impl Resources {
             images,
             chart,
             checks,
+            guest,
             lab,
+            grade,
         })
     }
 }

@@ -3,7 +3,7 @@
 
 use crate::project::{self, Project};
 use crate::{status, ui};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use ohm_build::{Kit, Sources, Tool};
 use ohm_cache::run;
@@ -79,89 +79,6 @@ fn verilator_args(sources: &Sources) -> Vec<String> {
     let include_dirs = (sources.include_dirs.iter()).map(|d| format!("+incdir+{}", d.display()));
     let files = sources.files.iter().map(|f| f.display().to_string());
     configs.chain(include_dirs).chain(files).collect()
-}
-
-/// Yosys's command that reads the design.
-pub(crate) fn read_slang(sources: &Sources, top: &str) -> String {
-    let includes = (sources.include_dirs.iter()).map(|d| format!("-I {}", d.display()));
-    let files = sources.files.iter().map(|f| f.display().to_string());
-    std::iter::once(format!("read_slang --top {top}"))
-        .chain(includes)
-        .chain(files)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Synthesizes the chip to generic gates with Yosys, and fails on code it
-/// cannot synthesize, latches, or problems its `check` finds. RAMs marked
-/// `(* ram_block *)` stay memories, as macros would.
-pub(crate) fn synth(kit: &Kit, project: &Project) -> Result<()> {
-    ensure!(
-        !project.chip.rust(),
-        "{} is written in Rust: it has no RTL to synthesize",
-        project.name()
-    );
-    project::install(kit, &[Component::Cad, Component::Rdl])?;
-    let began = Instant::now();
-    ui::status("Synthesizing", project.name());
-    let sources = project.sources(kit)?;
-    let top = project.name();
-    let out = project.out.join("synth");
-    std::fs::create_dir_all(&out)?;
-    let (stat, ltp, log) = (
-        out.join("stat.json"),
-        out.join("ltp.txt"),
-        out.join("yosys.log"),
-    );
-    let script = [
-        read_slang(&sources, top),
-        format!("synth -flatten -top {top} -run :fine"),
-        "opt -fast -full".into(),
-        "memory_map -attr !ram_block".into(),
-        "opt -full".into(),
-        "techmap".into(),
-        "opt -fast".into(),
-        "abc".into(),
-        "opt -fast".into(),
-        "hierarchy -check".into(),
-        "check -assert".into(),
-        "select -assert-none t:$_DLATCH*".into(),
-        format!("tee -q -o {} stat -json", stat.display()),
-        format!("tee -q -o {} ltp -noff", ltp.display()),
-    ]
-    .join("; ");
-    let ok = Command::new(kit.tool(Tool::Yosys)?)
-        .args(["-m", "slang", "-q", "-l"])
-        .arg(&log)
-        .args(["-p", &script])
-        .status()?
-        .success();
-    ensure!(ok, "synthesis failed; its log is {}", log.display());
-
-    let stat: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&stat)?)?;
-    let module = &stat["modules"][format!("\\{top}")];
-    let cells = module["num_cells_by_type"]
-        .as_object()
-        .context("no cells in Yosys's stat")?;
-    let count = |cell: &serde_json::Value| cell.as_u64().unwrap_or(0);
-    let flops: u64 = (cells.iter())
-        .filter(|(c, _)| c.contains("DFF"))
-        .map(|(_, n)| count(n))
-        .sum();
-    let rams = cells.get("$mem_v2").map_or(0, count);
-    let ltp = std::fs::read_to_string(&ltp)?;
-    let depth = (ltp.split("length=").nth(1))
-        .and_then(|d| d.split(|c: char| !c.is_ascii_digit()).next())
-        .context("no logic depth in Yosys's ltp")?;
-    ui::status(
-        "Finished",
-        &format!(
-            "{top}: {} cells, {flops} flip-flops, {rams} RAMs, logic depth {depth} ({})",
-            count(&module["num_cells"]),
-            ui::since(began)
-        ),
-    );
-    Ok(())
 }
 
 /// Writes HTML documentation of the chip's registers.

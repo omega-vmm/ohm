@@ -13,6 +13,8 @@ pub(crate) struct Project {
     pub(crate) chip: Chip,
     /// The manifest of its Rust crate, which ohm writes in `target/crate/`.
     pub(crate) manifest: PathBuf,
+    /// The name of the server that crate builds.
+    server: String,
     /// Cargo's target directory, shared by every chip of the kit:
     /// `$CARGO_TARGET_DIR`, or the kit's `target/`.
     pub(crate) target: PathBuf,
@@ -27,14 +29,29 @@ impl Project {
         let chip = chip(dir, config)?;
         resolve(kit, &chip.dir)?;
         let out = chip.out();
-        let manifest = glue::write(kit, &chip, &out.join("crate"))?;
+        let manifest = glue::write(kit, &chip, &out.join("crate"), None)?;
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| kit.root.join("target"), PathBuf::from);
+        let server = glue::server_name(&chip, &out.join("crate"), false);
         Ok(Self {
             chip,
             manifest,
+            server,
             target,
             out,
+        })
+    }
+
+    /// The same chip, built from `netlist`, what Yosys made of it, and not
+    /// from its RTL.
+    pub(crate) fn of_netlist(self, kit: &Kit, netlist: &Path) -> Result<Self> {
+        let dir = self.out.join("crate-netlist");
+        let manifest = glue::write(kit, &self.chip, &dir, Some(netlist))?;
+        let server = glue::server_name(&self.chip, &dir, true);
+        Ok(Self {
+            manifest,
+            server,
+            ..self
         })
     }
 
@@ -61,14 +78,19 @@ impl Project {
         Ok(self.chip.design(kit, &generated)?.sources()?)
     }
 
+    /// Where Cargo puts the chip's server, built for release.
+    pub(crate) fn server_path(&self) -> PathBuf {
+        let target = self.chip.within(self.target.clone());
+        target.join("release").join(&self.server)
+    }
+
     /// Builds the chip's server, for release, and returns its path.
     pub(crate) fn server(&self, kit: &Kit) -> Result<PathBuf> {
         install(kit, &[Component::Cad, Component::Rdl])?;
         let start = Instant::now();
         ui::status("Building", self.name());
         crate::status(&mut self.cargo(kit, &["build", "--release", "--quiet"]))?;
-        let target = self.chip.within(self.target.clone());
-        let server = target.join("release").join(self.name());
+        let server = self.server_path();
         ui::status(
             "Built",
             &format!("{} in {}", server.display(), ui::since(start)),

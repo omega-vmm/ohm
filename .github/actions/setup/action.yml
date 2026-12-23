@@ -13,11 +13,14 @@ runs:
         cd "$GITHUB_ACTION_PATH/../../.."
         sudo apt-get update -q
         sudo apt-get install -y -q $(cat apt-requirements.txt)
-        echo "pins=$(cat toolchain.toml Cargo.lock | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        # And OpenSTA's, which tools/install-opensta builds.
+        sudo apt-get install -y -q bison cmake flex g++ libeigen3-dev libfl-dev libfmt-dev swig tcl-dev zlib1g-dev
+        echo "pins=$(cat toolchain.toml Cargo.lock tools/install-opensta | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
     - uses: actions/cache@v4
       with:
         path: |
           ~/.cache/ohm/downloads
+          ~/.cache/ohm/bin
           ~/.cache/omega-vmm
         key: downloads-${{ steps.host.outputs.pins }}
     - name: ohm, its toolchain, omega-vmm, KVM access and taps
@@ -25,6 +28,7 @@ runs:
       run: |
         cd "$GITHUB_ACTION_PATH/../../.."
         cargo ohm toolchain install cad rdl vm
+        tools/install-opensta
         echo "$PWD/target/debug" >> "$GITHUB_PATH"
         omega_vmm=$(cargo ohm toolchain which omega-vmm)
         "$omega_vmm/tools/enable-kvm.sh"

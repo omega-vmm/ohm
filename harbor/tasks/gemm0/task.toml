@@ -1,0 +1,31 @@
+schema_version = "1.4"
+# What the agent made, for the verifier, which has nothing else of its.
+artifacts = [
+    { source = "/work/gemm0", exclude = ["target", ".git", "gen", "__pycache__"] },
+]
+
+[task]
+name = "ohm/gemm0"
+version = "1.0.0"
+description = "Make a matrix multiply engine, its compiler and its driver faster and smaller"
+keywords = ["hardware", "rtl", "optimization"]
+
+[agent]
+timeout_sec = 3600.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+cpus = 4
+memory_mb = 8192
+
+# The verifier is a container the agent was never in, with no network.
+[verifier]
+timeout_sec = 1800.0
+environment_mode = "separate"
+
+[verifier.environment]
+network_mode = "no-network"
+build_timeout_sec = 600.0
+cpus = 4
+memory_mb = 8192

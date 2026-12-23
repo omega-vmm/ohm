@@ -1,13 +1,14 @@
 # This repository's own checks. Working on a chip needs only `ohm`.
 
 CHIPS := $(patsubst %/ohm.toml,%,$(wildcard examples/*/ohm.toml))
+GRADED := $(patsubst %/ohm.toml,%,$(shell grep -l '^\[grade\]' examples/*/ohm.toml))
 OHM := cargo ohm
 MUSL := x86_64-unknown-linux-musl
 
 .DEFAULT_GOAL := help
 
 help: ## List targets
-	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-13s %s\n", $$1, $$2}'
 
 toolchain: ## Install Verilator, Yosys and PeakRDL into ohm's cache
 	$(OHM) toolchain install
@@ -38,7 +39,17 @@ e2e: toolchain ## SR-IOV, hot-plug, AER and P2P of chips behind switches
 
 check: lint test ## All of it: lint, test, synthesize every chip, check it in a lab, and e2e
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) synth && $(OHM) -C $(c) ci &&) true
-	$(MAKE) e2e
+	$(MAKE) grade e2e
+
+grade: toolchain ## Score every chip with a [grade] as it is, its lab too
+	$(foreach c,$(GRADED),$(OHM) -C $(c) grade --lab &&) true
+
+harbor-image: ## ohm and its toolchain in an image, for Harbor's tasks (needs Docker)
+	docker build -t ohm-harbor -f harbor/Dockerfile .
+
+harbor: harbor-image ## Harbor's tasks, solved and left as they are (needs Harbor)
+	harbor run -p harbor/tasks -a oracle -o target/harbor -y -q
+	harbor run -p harbor/tasks -a nop -o target/harbor -y -q
 
 dist: ## Static release binaries of every chip, in target/dist (needs Docker)
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) dist &&) true
@@ -50,4 +61,4 @@ clean: ## Remove what was built; keeps ohm's cache
 	cargo clean
 	rm -rf $(addsuffix /target,$(CHIPS))
 
-.PHONY: help toolchain lint test templates e2e check dist dist-ci clean
+.PHONY: help toolchain lint test templates e2e check grade harbor-image harbor dist dist-ci clean

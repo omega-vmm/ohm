@@ -13,6 +13,7 @@ mod device_plugin;
 mod driver;
 mod forward;
 mod glue;
+mod grade;
 mod image;
 mod kit;
 mod kube;
@@ -20,6 +21,7 @@ mod lab;
 mod netlist;
 mod new;
 mod project;
+mod synth;
 mod terminal;
 mod timing;
 mod trace;
@@ -67,6 +69,9 @@ enum Cmd {
         /// Only the tests on a simulated root complex
         #[arg(long)]
         sim: bool,
+        /// The tap the chip's Ethernet port, if it has one, connects to
+        #[arg(long, env = "OHM_TAP", default_value = TAP)]
+        tap: String,
         /// Arguments for the test harness, such as a test's name
         #[arg(last = true)]
         args: Vec<String>,
@@ -75,7 +80,7 @@ enum Cmd {
     /// them and powered off after; exits 1 if one fails
     Ci {
         /// The tap the chip's Ethernet port, if it has one, connects to
-        #[arg(long, default_value = TAP)]
+        #[arg(long, env = "OHM_TAP", default_value = TAP)]
         tap: String,
         /// Check this server program, such as a release binary, instead of
         /// building one
@@ -88,7 +93,7 @@ enum Cmd {
     /// resources live in it, and update each as it changes
     Up {
         /// The tap the chip's Ethernet port, if it has one, connects to
-        #[arg(long, default_value = TAP)]
+        #[arg(long, env = "OHM_TAP", default_value = TAP)]
         tap: String,
         /// Arguments for the chip's server, such as plusargs: +serial=0002
         #[arg(last = true)]
@@ -136,6 +141,8 @@ enum Cmd {
     /// Estimate the chip's timing before layout, with `OpenSTA`, `sta` on the
     /// PATH
     Timing(timing::Args),
+    /// Score the chip, or a changed copy of it, by its [grade]
+    Grade(grade::Args),
     /// Write HTML documentation of the chip's registers
     Docs,
     /// Build a static release binary of the chip's server, in Docker
@@ -206,17 +213,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let project = project()?;
             done(up::run(&kit, &project, &server_args(&project, &tap, args)))
         }
-        Cmd::Test { sim, args } => {
+        Cmd::Test { sim, tap, args } => {
             let project = project()?;
             if sim || project.chip.resources.checks.is_empty() {
                 return done(commands::test(&kit, &project, &args));
             }
             let lab = lab::Lab::of(&project.chip);
-            let server = server_args(&project, TAP, Vec::new());
+            if !lab.is_running() {
+                check_tap(&project, &tap)?;
+            }
+            let server = server_args(&project, &tap, Vec::new());
             Ok(passed(up::once(&kit, &project, lab, &server, None, &args)?))
         }
         Cmd::Ci { tap, bin } => {
             let project = project()?;
+            check_tap(&project, &tap)?;
             let server = server_args(&project, &tap, Vec::new());
             Ok(passed(up::ci(&kit, &project, &server, bin)?))
         }
@@ -239,8 +250,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Cmd::New(new) => done(new::run(&kit, &dir, &new)),
         Cmd::Check => done(commands::check(&kit, &project()?)),
         Cmd::Build => done(commands::build(&kit, &project()?)),
-        Cmd::Synth => done(commands::synth(&kit, &project()?)),
         Cmd::Timing(args) => Ok(passed(timing::run(&kit, &project()?, &args)?)),
+        Cmd::Synth => done(synth::run(&kit, &project()?)),
+        Cmd::Grade(args) => Ok(passed(grade::run(&kit, &chip()?, &args)?)),
         Cmd::Docs => done(commands::docs(&kit, &project()?)),
         Cmd::Dist => done(commands::dist(&kit, &project()?)),
         Cmd::Add(add) => done(deps::add(&kit, &dir, &add)),
@@ -256,6 +268,20 @@ fn run(cli: Cli) -> Result<ExitCode> {
 fn server_args(project: &Project, tap: &str, args: Vec<String>) -> Vec<OsString> {
     let tap = project.tap(tap).into_iter().map(OsString::from);
     tap.chain(args.into_iter().map(Into::into)).collect()
+}
+
+/// Fails if the chip has an Ethernet port, and another lab has the tap it is
+/// to connect to: the chip would come up with no link.
+fn check_tap(project: &Project, tap: &str) -> Result<()> {
+    if project.chip.manifest.ethernet
+        && let Err(e) = tap::open(tap)
+    {
+        ensure!(
+            e.kind() != std::io::ErrorKind::ResourceBusy,
+            "tap {tap} is another lab's: name a free one with --tap or OHM_TAP"
+        );
+    }
+    Ok(())
 }
 
 const fn passed(passed: bool) -> ExitCode {

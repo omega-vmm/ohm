@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""gemm0-e2e: gemm0 through its driver. Runs each program of sw/, as the
+guest has them, on random matrices, and checks each C against Python's."""
+
+import fcntl
+import os
+import random
+import struct
+import sys
+import time
+from pathlib import Path
+
+PROGRAMS = Path("/opt/ohm/chip/sw")
+SHAPES = [(16, 16, 64), (32, 16, 128)]
+GEMM_RUN = 1 << 30 | 4 << 16 | ord("G") << 8  # _IOW('G', 0, __u32)
+
+
+def page(size):
+    return -(-size // 4096) * 4096
+
+
+def check(dev, m, n, k):
+    commands = (PROGRAMS / f"{m}x{n}x{k}.hex").read_text().split()
+    a, b = random.randbytes(m * k), random.randbytes(n * k)
+    b_at = page(m * k)
+    c_at = b_at + page(n * k)
+    program_at = c_at + page(4 * m * n)
+    os.pwrite(dev, a, 0)
+    os.pwrite(dev, b, b_at)
+    os.pwrite(dev, bytes(4 * m * n), c_at)
+    os.pwrite(dev, b"".join(int(c, 16).to_bytes(8, "little") for c in commands), program_at)
+    fcntl.ioctl(dev, GEMM_RUN, struct.pack("I", program_at // 64))
+    got = struct.unpack(f"<{m * n}i", os.pread(dev, 4 * m * n, c_at))
+    rows, columns = ([struct.unpack(f"{k}b", x[i:i + k]) for i in range(0, len(x), k)]
+                     for x in (a, b))
+    want = tuple(sum(x * y for x, y in zip(r, c)) for r in rows for c in columns)
+    if got != want:
+        sys.exit(f"FAIL: {m}x{n}x{k}: {sum(g != w for g, w in zip(got, want))} of {m * n} wrong")
+    print(f"ok {m}x{n}x{k}")
+
+
+def main():
+    node = Path("/dev/gemm0")
+    for _ in range(50):
+        if node.exists():
+            break
+        time.sleep(0.1)
+    dev = os.open(node, os.O_RDWR)
+    for shape in SHAPES * 3:
+        check(dev, *shape)
+
+
+if __name__ == "__main__":
+    main()

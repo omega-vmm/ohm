@@ -31,6 +31,7 @@ images.
 | [`device-plugin`](device-plugin) | The Kubernetes device plugin a lab offers a chip's devices by, in Go |
 | [`ip`](ip) | The standard IP |
 | [`examples`](examples) | The example chips |
+| [`harbor`](harbor) | `ohm grade` as a Harbor task, and a swarm and a search that use it |
 
 ## Pull requests
 
@@ -46,6 +47,12 @@ images.
 To add an example, run `cargo ohm new examples/<chip>`, then give it a
 Device ID in its `ohm.toml`, and in the ID table of any driver that binds
 it.
+
+A change to an example with a `[grade]`, or to synthesis, moves its baselines:
+`cargo test` fails until they are what `ohm grade` prints for it as it is, and
+`harbor/tasks/` gives them too.
+
+`make test` grades chips, so it needs OpenSTA: `tools/install-opensta` builds it.
 
 ## Commits
 

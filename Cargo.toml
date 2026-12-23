@@ -10,7 +10,7 @@ publish = false
 [workspace.dependencies]
 anyhow = "1.0.105"
 cc = "1.14.0"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 e2e-guest = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }

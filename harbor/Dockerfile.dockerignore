@@ -1,0 +1,12 @@
+.git
+target
+examples/*/target
+examples/*/driver/gen
+**/*.ko
+**/*.o
+**/*.mod
+**/*.mod.c
+**/.*.cmd
+**/__pycache__
+# The tasks' solutions, among it, which no agent is to find in the image.
+harbor
