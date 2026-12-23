@@ -21,7 +21,7 @@
 //! Enable they are dropped.
 
 use crate::Identity;
-use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, rc_user, req, rq_user};
+use crate::axis::{self, Cc, Cq, CqBeats, Inbox, Msg, Outbox, Packet, Rc, RcBeats, Rq, req};
 use crate::chip::{CfgIn, CfgOut, LinkIn, LinkOut};
 use crate::config::{Config, MAX_FNS};
 use pci_spec::Bdf;
@@ -71,11 +71,10 @@ pub struct HardIp {
     config: Config,
     inbound: VecDeque<Vec<u32>>,
     outbound: VecDeque<Vec<u32>>,
-    cq: VecDeque<Axis>,
-    rc: VecDeque<Axis>,
-    cc: Vec<u32>,
-    rq: Vec<u32>,
-    rq_be: (u8, u8),
+    cq: Outbox<CqBeats>,
+    rc: Outbox<RcBeats>,
+    cc: Inbox,
+    rq: Inbox,
     ext_read: Option<ExtRead>,
     ext_write: Option<ExtWrite>,
     /// The function and tag of each non-posted request on RQ.
@@ -89,11 +88,10 @@ impl HardIp {
             config: Config::new(pfs),
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
-            cq: VecDeque::new(),
-            rc: VecDeque::new(),
-            cc: Vec::new(),
-            rq: Vec::new(),
-            rq_be: (0, 0),
+            cq: Outbox::default(),
+            rc: Outbox::default(),
+            cc: Inbox::default(),
+            rq: Inbox::default(),
             ext_read: None,
             ext_write: None,
             outstanding: Vec::new(),
@@ -154,10 +152,10 @@ impl HardIp {
         }
         LinkIn {
             rst_n: true,
-            cq: self.cq.front().copied().unwrap_or_default(),
+            cq: self.cq.front(),
             cc_tready: !stall,
             rq_tready: !stall,
-            rc: self.rc.front().copied().unwrap_or_default(),
+            rc: self.rc.front(),
             cfg,
         }
     }
@@ -165,29 +163,19 @@ impl HardIp {
     /// The chip's outputs in the cycle of `input`; returns the TLP the hard
     /// IP sent in it.
     pub fn output(&mut self, input: &LinkIn, out: &LinkOut, stall: bool) -> Option<Vec<u32>> {
-        if input.cq.tvalid && out.cq_tready {
-            self.cq.pop_front();
+        self.cq.take(out.cq_tready);
+        self.rc.take(out.rc_tready);
+        if out.cc.tvalid
+            && input.cc_tready
+            && let Some(cc) = self.cc.receive(&out.cc)
+        {
+            self.complete(&cc);
         }
-        if input.rc.tvalid && out.rc_tready {
-            self.rc.pop_front();
-        }
-        if out.cc.tvalid && input.cc_tready {
-            self.cc.extend(axis::dws(&out.cc));
-            if out.cc.tlast {
-                let cc = std::mem::take(&mut self.cc);
-                self.complete(&cc);
-            }
-        }
-        if out.rq.tvalid && input.rq_tready {
-            if self.rq.is_empty() {
-                let be = |at: u32| (out.rq.tuser >> at & 0xf) as u8;
-                self.rq_be = (be(rq_user::FIRST_BE), be(rq_user::LAST_BE));
-            }
-            self.rq.extend(axis::dws(&out.rq));
-            if out.rq.tlast {
-                let rq = std::mem::take(&mut self.rq);
-                self.request(&rq);
-            }
+        if out.rq.tvalid
+            && input.rq_tready
+            && let Some(rq) = self.rq.receive(&out.rq)
+        {
+            self.request(&rq);
         }
         if out.cfg.ext_read_data_valid
             && let Some(read) = self.ext_read.take()
@@ -378,7 +366,8 @@ impl HardIp {
             tc: u32::from(h.dw0.tc),
             attr: u32::from(h.dw0.attr),
         };
-        self.push_cq(&desc.pack(), &payload, &h);
+        let cq = Packet::request(&desc.pack(), &payload, h.first_be(), h.last_be());
+        self.cq.push(cq);
     }
 
     /// A well-formed configuration request to a present function, whose
@@ -448,26 +437,6 @@ impl HardIp {
         }
     }
 
-    fn push_cq(&mut self, desc: &[u32; 4], payload: &[u32], h: &Header) {
-        let dws: Vec<u32> = desc.iter().chain(payload).copied().collect();
-        let user = |at: usize, lanes: usize| {
-            let mut u = 0;
-            if at == 0 {
-                u |= u128::from(h.first_be()) << cq_user::FIRST_BE
-                    | u128::from(h.last_be()) << cq_user::LAST_BE
-                    | 1 << cq_user::SOP;
-            }
-            for lane in 0..lanes {
-                let Some(i) = (at + lane).checked_sub(4) else {
-                    continue;
-                };
-                u |= u128::from(be(h, i)) << (cq_user::BYTE_EN as usize + 4 * lane);
-            }
-            u
-        };
-        self.cq.extend(axis::beats(&dws, user));
-    }
-
     fn receive_message(&mut self, tlp: &[u32], h: &Header, overflow: bool) {
         let code = h.code();
         let target = tlp.get(2).map_or(0, |d| d >> 16);
@@ -491,8 +460,7 @@ impl HardIp {
             routing: h.dw0.ty & 7,
         };
         let payload = [tlp[4].swap_bytes(), tlp[5].swap_bytes()];
-        let unmasked = Header { be: 0, ..*h };
-        self.push_cq(&desc.pack(), &payload, &unmasked);
+        self.cq.push(Packet::new(&desc.pack(), &payload));
     }
 
     fn receive_completion(&mut self, tlp: &[u32]) {
@@ -534,25 +502,12 @@ impl HardIp {
             tc: u32::from(cpl.tc),
             attr: u32::from(cpl.attr),
         };
-        let dws: Vec<u32> = desc.pack().into_iter().chain(cpl.data).collect();
-        let last = dws.len() - 1;
-        let user = |at: usize, lanes: usize| {
-            let mut u = if at == 0 { 1 << rc_user::IS_SOP } else { 0 };
-            for lane in 0..lanes {
-                if at + lane >= 3 {
-                    u |= 0xf << (rc_user::BYTE_EN as usize + 4 * lane);
-                }
-                if at + lane == last {
-                    u |= 1 << rc_user::IS_EOP | (lane as u128) << rc_user::EOP_PTR;
-                }
-            }
-            u
-        };
-        self.rc.extend(axis::beats(&dws, user));
+        self.rc.push(Packet::new(&desc.pack(), &cpl.data));
     }
 
     /// A completion from CC.
-    fn complete(&mut self, dws: &[u32]) {
+    fn complete(&mut self, packet: &Packet) {
+        let dws = &packet.dws;
         if dws.len() < 3 {
             return;
         }
@@ -578,7 +533,8 @@ impl HardIp {
     }
 
     /// A request from RQ.
-    fn request(&mut self, dws: &[u32]) {
+    fn request(&mut self, packet: &Packet) {
+        let dws = &packet.dws;
         if dws.len() < 4 {
             return;
         }
@@ -594,7 +550,6 @@ impl HardIp {
         let mut tlp = match d.req_type {
             req::MEM_READ | req::MEM_WRITE => {
                 let wide = d.addr >> 32 != 0;
-                let (first_be, last_be) = self.rq_be;
                 let header = Header {
                     dw0: Dw0 {
                         fmt: fmt_data | if wide { FMT_4DW } else { 0 },
@@ -607,7 +562,7 @@ impl HardIp {
                     },
                     requester,
                     tag: d.tag,
-                    be: last_be << 4 | first_be,
+                    be: packet.last_be << 4 | packet.first_be,
                 };
                 let mut tlp = header.encode().to_vec();
                 if wide {

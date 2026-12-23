@@ -20,7 +20,7 @@
 
 use crate::atc::{Atc, AtcRequest};
 use crate::axi::{AxiError, AxiResult, Burst, MAX_DWS, Op, Response};
-use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, req, rq_user};
+use crate::axis::{self, Axis, Cc, CcBeats, Cq, Inbox, Msg, Outbox, Packet, Rc, Rq, RqBeats, req};
 use crate::chip::{
     CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
 };
@@ -213,48 +213,6 @@ pub trait Device: std::fmt::Debug + Sized + 'static {
     fn flush_trace(&mut self) {}
 }
 
-/// Beats waiting to go out on a stream, and how many have gone.
-#[derive(Debug, Default)]
-struct Outbox {
-    beats: VecDeque<Axis>,
-    sent: u64,
-}
-
-impl Outbox {
-    fn front(&self) -> Axis {
-        self.beats.front().copied().unwrap_or_default()
-    }
-
-    fn take(&mut self, tready: bool) {
-        if tready && self.beats.pop_front().is_some() {
-            self.sent += 1;
-        }
-    }
-
-    fn pushed(&self) -> u64 {
-        self.sent + self.beats.len() as u64
-    }
-}
-
-/// A packet as it arrives.
-#[derive(Debug, Default)]
-struct Inbox {
-    dws: Vec<u32>,
-    user: u128,
-}
-
-impl Inbox {
-    /// The packet `beat` ends, with its first beat's `tuser`.
-    fn receive(&mut self, beat: &Axis) -> Option<(Vec<u32>, u128)> {
-        if self.dws.is_empty() {
-            self.user = beat.tuser;
-        }
-        self.dws.extend(axis::dws(beat));
-        beat.tlast
-            .then(|| (std::mem::take(&mut self.dws), self.user))
-    }
-}
-
 /// The 64-bit field that leads `dws`, in the byte order of the wire.
 fn wire_u64(dws: &[u32]) -> u64 {
     let dw = |i: usize| u64::from(dws.get(i).copied().unwrap_or(0).swap_bytes());
@@ -371,7 +329,7 @@ impl Target {
 
     /// The CC packet of the `n` DWs from `from`, with their data unless
     /// the read failed.
-    fn completion(&self, n: usize) -> Vec<Axis> {
+    fn completion(&self, n: usize) -> Packet {
         let status = if self.err {
             CplStatus::CompleterAbort
         } else {
@@ -399,12 +357,11 @@ impl Target {
             ..Default::default()
         };
         let data = if self.err { &[][..] } else { &self.data[..n] };
-        let dws: Vec<u32> = cc.pack().into_iter().chain(data.iter().copied()).collect();
-        axis::beats(&dws, |_, _| 0)
+        Packet::new(&cc.pack(), data)
     }
 
     /// Takes the data of an access, and the completions it ends.
-    fn gather(&mut self, n: usize, result: AxiResult<Vec<u32>>, mps: usize) -> Vec<Axis> {
+    fn gather(&mut self, n: usize, result: AxiResult<Vec<u32>>, mps: usize) -> Vec<Packet> {
         self.err |= result.is_err();
         let mut data = result.unwrap_or_default();
         data.resize(n, 0);
@@ -415,7 +372,7 @@ impl Target {
             if self.data.len() < n {
                 break;
             }
-            cc.extend(self.completion(n));
+            cc.push(self.completion(n));
             self.data.drain(..n);
             self.from += n;
             self.done = self.err || self.from == self.dws();
@@ -447,7 +404,7 @@ pub struct Completer {
     /// Accesses made and not answered, and the writes of them.
     open: usize,
     writes: usize,
-    cc: Outbox,
+    cc: Outbox<CcBeats>,
     mps: usize,
 }
 
@@ -456,12 +413,12 @@ impl Completer {
         self.targets.len() < CQ_DEPTH
     }
 
-    pub fn cc(&self) -> Axis {
+    pub fn cc(&mut self) -> Axis {
         self.cc.front()
     }
 
     pub fn busy(&self) -> bool {
-        !(self.targets.is_empty() && self.cc.beats.is_empty() && self.cq.dws.is_empty())
+        !(self.targets.is_empty() && self.cc.is_empty() && self.cq.is_empty())
     }
 
     /// One cycle's handshakes, with the hard IP's configuration. Returns
@@ -472,17 +429,22 @@ impl Completer {
         if !(cq.tvalid && self.cq_tready()) {
             return None;
         }
-        let (dws, user) = self.cq.receive(cq)?;
-        let d = Cq::unpack(&dws);
+        let packet = self.cq.receive(cq)?;
+        self.receive(&packet)
+    }
+
+    /// Takes a CQ packet; returns it if it is a message, and its payload.
+    fn receive(&mut self, packet: &Packet) -> Option<(Msg, Vec<u32>)> {
+        let dws = &packet.dws;
+        let d = Cq::unpack(dws);
         if d.req_type == req::MSG_ATS {
-            return Some((Msg::unpack(&dws), dws[4..].to_vec()));
+            return Some((Msg::unpack(dws), dws[4..].to_vec()));
         }
-        let be = |at: u32| (user >> at & 0xf) as u8;
         if d.dwords > 0 && matches!(d.req_type, req::MEM_READ | req::MEM_WRITE) {
             self.targets.push_back(Target {
                 cq: d,
-                first_be: be(cq_user::FIRST_BE),
-                last_be: be(cq_user::LAST_BE),
+                first_be: packet.first_be,
+                last_be: packet.last_be,
                 payload: dws[4..].to_vec(),
                 step: if d.bar_id == 2 { BURST_DWS } else { 1 },
                 ..Target::default()
@@ -535,8 +497,9 @@ impl Completer {
         if t.write() {
             self.writes -= 1;
         } else if !t.done {
-            let cc = t.gather(n, result, mps);
-            self.cc.beats.extend(cc);
+            for cc in t.gather(n, result, mps) {
+                self.cc.push(cc);
+            }
         }
         while self.targets.front().is_some_and(Target::finished) {
             self.targets.pop_front();
@@ -557,7 +520,7 @@ struct Flight {
 /// What a burst in flight waits for.
 #[derive(Debug)]
 enum Wait {
-    /// A write: RQ to have sent this many beats, its requests' among them.
+    /// A write: RQ to have sent this many packets, its requests among them.
     Sent(u64),
     /// A read: its requests still open to complete, which fill `data`.
     Reads { open: usize, data: Vec<u32> },
@@ -599,7 +562,7 @@ struct Tag {
 /// Enable is clear, or across a 4 KiB page, fails with SLVERR.
 #[derive(Debug)]
 pub struct Requester {
-    rq: Outbox,
+    rq: Outbox<RqBeats>,
     rc: Inbox,
     atc: Atc,
     queue: VecDeque<Burst>,
@@ -625,15 +588,15 @@ impl Default for Requester {
 }
 
 impl Requester {
-    pub fn rq(&self) -> Axis {
+    pub fn rq(&mut self) -> Axis {
         self.rq.front()
     }
 
     pub fn busy(&self) -> bool {
         !(self.queue.is_empty()
             && self.flights.is_empty()
-            && self.rq.beats.is_empty()
-            && self.rc.dws.is_empty())
+            && self.rq.is_empty()
+            && self.rc.is_empty())
             || self.atc.busy()
     }
 
@@ -657,10 +620,15 @@ impl Requester {
     pub fn take(&mut self, rq_tready: bool, rc: &Axis, cfg: &CfgIn) {
         self.rq.take(rq_tready);
         if rc.tvalid
-            && let Some((dws, _)) = self.rc.receive(rc)
+            && let Some(packet) = self.rc.receive(rc)
         {
-            self.receive(&dws, cfg.ats_control_enable);
+            self.receive(&packet.dws, cfg.ats_control_enable);
         }
+        self.advance(cfg);
+    }
+
+    /// Makes the requests it can, and answers the bursts that are done.
+    fn advance(&mut self, cfg: &CfgIn) {
         let bus_master = (0..MAX_FNS as u32).fold(0, |all, f| {
             all | u8::from(cfg.function_status >> (4 * f + 2) & 1 != 0) << f
         });
@@ -718,7 +686,7 @@ impl Requester {
     /// Answers the bursts done that no earlier burst of the same kind and
     /// ID in flight holds back.
     fn answer(&mut self) {
-        let sent = self.rq.sent;
+        let sent = self.rq.sent();
         let mut held = Vec::new();
         let mut i = 0;
         while let Some(f) = self.flights.get(i) {
@@ -804,10 +772,8 @@ impl Requester {
     }
 
     fn send(&mut self, desc: &[u32; 4], payload: &[u32], first_be: u8, last_be: u8) {
-        let dws: Vec<u32> = desc.iter().chain(payload).copied().collect();
-        let user =
-            u128::from(first_be) << rq_user::FIRST_BE | u128::from(last_be) << rq_user::LAST_BE;
-        (self.rq.beats).extend(axis::beats(&dws, |at, _| if at == 0 { user } else { 0 }));
+        self.rq
+            .push(Packet::request(desc, payload, first_be, last_be));
     }
 
     fn receive(&mut self, dws: &[u32], ats_enable: u8) {
