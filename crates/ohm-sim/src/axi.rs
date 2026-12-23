@@ -9,6 +9,7 @@
 //! writes and R for reads. AXI4-Lite is a bus one DW wide, of single beats
 //! without IDs.
 
+use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
 
 /// DWs in the widest beat: 512 bits.
@@ -70,6 +71,15 @@ impl Op {
     pub fn write(data: Vec<u32>) -> Self {
         let strb = vec![0xf; data.len()];
         Self::Write { data, strb }
+    }
+
+    /// What it leaves of a register of a DW, `value`: a read, that.
+    pub fn on(&self, value: u32) -> u32 {
+        let Self::Write { data, strb } = self else {
+            return value;
+        };
+        let mask = byte_mask(strb[0]);
+        value & !mask | data[0] & mask
     }
 
     /// The DWs it reads or writes.

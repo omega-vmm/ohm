@@ -14,6 +14,9 @@
 //! A beat carries two DWs, `tkeep` a bit for each; payload DWs are little
 //! endian, byte 0 in bits 7:0. Parity is not generated.
 
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+
 /// One beat of an AXI4-Stream interface.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Axis {
@@ -60,10 +63,15 @@ pub mod rq_user {
     pub const LAST_BE: u32 = 4;
 }
 
+/// The beats a packet of `dws` takes.
+const fn beat_count(dws: &[u32]) -> usize {
+    dws.len().div_ceil(2)
+}
+
 /// The beats of a packet, `user` giving each one's `tuser` from its first
 /// DW's index and the number of DWs it carries.
 pub fn beats<F: Fn(usize, usize) -> u128>(dws: &[u32], user: F) -> Vec<Axis> {
-    let n = dws.len().div_ceil(2);
+    let n = beat_count(dws);
     (0..n)
         .map(|i| {
             let lanes = &dws[2 * i..dws.len().min(2 * i + 2)];
@@ -84,6 +92,216 @@ pub fn dws(beat: &Axis) -> impl Iterator<Item = u32> + '_ {
         .filter(|lane| beat.tkeep >> lane & 1 != 0)
         .map(|lane| (beat.tdata >> (32 * lane)) as u32)
 }
+
+/// A packet of an interface: its descriptor and payload, and, of a request,
+/// the byte enables of the first and last DWs of its payload.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Packet {
+    pub dws: Vec<u32>,
+    pub first_be: u8,
+    pub last_be: u8,
+}
+
+impl Packet {
+    /// `desc` and `payload`, a completion.
+    pub fn new(desc: &[u32], payload: &[u32]) -> Self {
+        Self::request(desc, payload, 0, 0)
+    }
+
+    pub fn request(desc: &[u32], payload: &[u32], first_be: u8, last_be: u8) -> Self {
+        Self {
+            dws: [desc, payload].concat(),
+            first_be,
+            last_be,
+        }
+    }
+}
+
+/// An interface, by the `tuser` of its beats.
+pub trait Interface {
+    /// `tuser` of the beat of `packet` that carries `lanes` DWs from DW `at`.
+    fn user(packet: &Packet, at: usize, lanes: usize) -> u128;
+}
+
+/// The CQ interface.
+#[derive(Debug)]
+pub enum CqBeats {}
+/// The CC interface.
+#[derive(Debug)]
+pub enum CcBeats {}
+/// The RQ interface.
+#[derive(Debug)]
+pub enum RqBeats {}
+/// The RC interface.
+#[derive(Debug)]
+pub enum RcBeats {}
+
+impl Interface for CqBeats {
+    fn user(packet: &Packet, at: usize, lanes: usize) -> u128 {
+        let (first_be, last_be) = (u128::from(packet.first_be), u128::from(packet.last_be));
+        let mut u = 0;
+        if at == 0 {
+            u |= first_be << cq_user::FIRST_BE | last_be << cq_user::LAST_BE | 1 << cq_user::SOP;
+        }
+        for lane in 0..lanes {
+            let be = match at + lane {
+                0..4 => continue,
+                4 => first_be,
+                dw if dw == packet.dws.len() - 1 => last_be,
+                _ => 0xf,
+            };
+            u |= be << (cq_user::BYTE_EN as usize + 4 * lane);
+        }
+        u
+    }
+}
+
+impl Interface for CcBeats {
+    fn user(_: &Packet, _: usize, _: usize) -> u128 {
+        0
+    }
+}
+
+impl Interface for RqBeats {
+    fn user(packet: &Packet, at: usize, _: usize) -> u128 {
+        if at == 0 {
+            u128::from(packet.first_be) << rq_user::FIRST_BE
+                | u128::from(packet.last_be) << rq_user::LAST_BE
+        } else {
+            0
+        }
+    }
+}
+
+impl Interface for RcBeats {
+    fn user(packet: &Packet, at: usize, lanes: usize) -> u128 {
+        let mut u = if at == 0 { 1 << rc_user::IS_SOP } else { 0 };
+        for lane in 0..lanes {
+            if at + lane >= 3 {
+                u |= 0xf << (rc_user::BYTE_EN as usize + 4 * lane);
+            }
+            if at + lane == packet.dws.len() - 1 {
+                u |= 1 << rc_user::IS_EOP | (lane as u128) << rc_user::EOP_PTR;
+            }
+        }
+        u
+    }
+}
+
+/// Packets waiting to go out on interface `I`, and how many have gone: a
+/// beat at a time, by `front` and `take`, or whole in as many cycles, by
+/// `pass`.
+#[derive(Debug)]
+pub struct Outbox<I> {
+    packets: VecDeque<Packet>,
+    /// The beats of the first packet still to go.
+    beats: VecDeque<Axis>,
+    /// Those that `pass` has counted.
+    passed: usize,
+    sent: u64,
+    interface: PhantomData<I>,
+}
+
+impl<I> Default for Outbox<I> {
+    fn default() -> Self {
+        Self {
+            packets: VecDeque::new(),
+            beats: VecDeque::new(),
+            passed: 0,
+            sent: 0,
+            interface: PhantomData,
+        }
+    }
+}
+
+impl<I: Interface> Outbox<I> {
+    pub fn push(&mut self, packet: Packet) {
+        self.packets.push_back(packet);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.packets.is_empty()
+    }
+
+    /// The packets gone.
+    pub const fn sent(&self) -> u64 {
+        self.sent
+    }
+
+    /// The packets pushed.
+    pub fn pushed(&self) -> u64 {
+        self.sent + self.packets.len() as u64
+    }
+
+    /// The beat to offer, with `tvalid` clear if there is none.
+    pub fn front(&mut self) -> Axis {
+        if self.beats.is_empty()
+            && let Some(p) = self.packets.front()
+        {
+            self.beats = beats(&p.dws, |at, lanes| I::user(p, at, lanes)).into();
+        }
+        self.beats.front().copied().unwrap_or_default()
+    }
+
+    /// Takes the beat `front` gave, if `tready`.
+    pub fn take(&mut self, tready: bool) {
+        if tready && self.beats.pop_front().is_some_and(|beat| beat.tlast) {
+            self.packets.pop_front();
+            self.sent += 1;
+        }
+    }
+
+    /// A cycle, in which a beat of the first packet goes if `tready`: the
+    /// packet, if that was its last.
+    pub fn pass(&mut self, tready: bool) -> Option<Packet> {
+        let beats = beat_count(&self.packets.front()?.dws);
+        self.passed += usize::from(tready);
+        if self.passed < beats {
+            return None;
+        }
+        self.passed = 0;
+        self.sent += 1;
+        self.packets.pop_front()
+    }
+
+    /// The cycles of `pass` before the one that gives a packet.
+    pub fn wait(&self) -> u64 {
+        (self.packets.front()).map_or(u64::MAX, |p| (beat_count(&p.dws) - self.passed - 1) as u64)
+    }
+
+    /// `cycles` cycles of `pass`, of those of `wait`.
+    pub fn skip(&mut self, cycles: u64) {
+        if !self.is_empty() {
+            self.passed += cycles as usize;
+        }
+    }
+}
+
+/// A packet as its beats arrive.
+#[derive(Debug, Default)]
+pub struct Inbox(Packet);
+
+impl Inbox {
+    pub const fn is_empty(&self) -> bool {
+        self.0.dws.is_empty()
+    }
+
+    /// The packet `beat` ends, its byte enables those its first beat has
+    /// where CQ and RQ do.
+    pub fn receive(&mut self, beat: &Axis) -> Option<Packet> {
+        if self.is_empty() {
+            let be = |at: u32| (beat.tuser >> at & 0xf) as u8;
+            self.0.first_be = be(rq_user::FIRST_BE);
+            self.0.last_be = be(rq_user::LAST_BE);
+        }
+        self.0.dws.extend(dws(beat));
+        beat.tlast.then(|| std::mem::take(&mut self.0))
+    }
+}
+
+// CQ and RQ have the byte enables at the same bits.
+const _: () = assert!(cq_user::FIRST_BE == rq_user::FIRST_BE);
+const _: () = assert!(cq_user::LAST_BE == rq_user::LAST_BE);
 
 /// A CQ descriptor of a memory request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -960,13 +960,13 @@ fn resources(kit: &Kit, project: &Project, checks: bool) -> Result<Vec<Resource>
 }
 
 /// The files of the package in `dir` its server is built from: `ohm.toml`,
-/// its register files, `rtl/` and `src/`.
+/// its register files, `rtl/`, `src/` and `model/`.
 fn hw_inputs(dir: &Path, files: &mut Files) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name == ohm_package::MANIFEST || name.ends_with(".rdl") || name == "rtl" || name == "src"
-        {
+        let logic = ["rtl", "src", "model"].contains(&&*name);
+        if logic || name == ohm_package::MANIFEST || name.ends_with(".rdl") {
             tree(&path, files)?;
         }
     }

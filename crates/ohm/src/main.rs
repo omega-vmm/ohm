@@ -70,6 +70,9 @@ enum Cmd {
         /// Only the tests on a simulated root complex
         #[arg(long)]
         sim: bool,
+        /// Build the chip from its model, model/lib.rs, and not its RTL
+        #[arg(long)]
+        model: bool,
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
         tap: String,
@@ -85,14 +88,24 @@ enum Cmd {
         tap: String,
         /// Check this server program, such as a release binary, instead of
         /// building one
-        #[arg(long, value_name = "PROGRAM")]
+        #[arg(long, value_name = "PROGRAM", conflicts_with = "model")]
         bin: Option<PathBuf>,
+        /// Build the chip from its model, model/lib.rs, and not its RTL
+        #[arg(long)]
+        model: bool,
     },
     /// Build the chip's server, and its driver if it has one
-    Build,
+    Build {
+        /// Build the chip from its model, model/lib.rs, and not its RTL
+        #[arg(long)]
+        model: bool,
+    },
     /// Boot the chip's lab, or find it running, make each of the chip's
     /// resources live in it, and update each as it changes
     Up {
+        /// Build the chip from its model, model/lib.rs, and not its RTL
+        #[arg(long)]
+        model: bool,
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
         tap: String,
@@ -214,15 +227,28 @@ fn run(cli: Cli) -> Result<ExitCode> {
     };
     let config = cli.config.as_deref();
     let project = || Project::open(&kit, &dir, config);
+    let built = |model: bool| {
+        let project = project()?;
+        if model {
+            project.of_model(&kit)
+        } else {
+            Ok(project)
+        }
+    };
     let chip = || project::chip(&dir, config);
     let done = |result: Result<()>| result.map(|()| ExitCode::SUCCESS);
     match cli.command {
-        Cmd::Up { tap, args } => {
-            let project = project()?;
+        Cmd::Up { model, tap, args } => {
+            let project = built(model)?;
             done(up::run(&kit, &project, &server_args(&project, &tap, args)))
         }
-        Cmd::Test { sim, tap, args } => {
-            let project = project()?;
+        Cmd::Test {
+            sim,
+            model,
+            tap,
+            args,
+        } => {
+            let project = built(model)?;
             if sim || project.chip.resources.checks.is_empty() {
                 return done(commands::test(&kit, &project, &args));
             }
@@ -233,8 +259,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let server = server_args(&project, &tap, Vec::new());
             Ok(passed(up::once(&kit, &project, lab, &server, None, &args)?))
         }
-        Cmd::Ci { tap, bin } => {
-            let project = project()?;
+        Cmd::Ci { tap, bin, model } => {
+            let project = built(model)?;
             check_tap(&project, &tap)?;
             let server = server_args(&project, &tap, Vec::new());
             Ok(passed(up::ci(&kit, &project, &server, bin)?))
@@ -256,8 +282,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             done(lab::serve(&kit, &project, &lab, &server, &registry, &args))
         }
         Cmd::New(new) => done(new::run(&kit, &dir, &new)),
-        Cmd::Check => done(commands::check(&kit, &project()?)),
-        Cmd::Build => done(commands::build(&kit, &project()?)),
+        Cmd::Check => done(commands::check(&kit, project()?)),
+        Cmd::Build { model } => done(commands::build(&kit, &built(model)?)),
         Cmd::Timing(args) => Ok(passed(timing::run(&kit, &project()?, &args)?)),
         Cmd::Synth => done(synth::run(&kit, &project()?)),
         Cmd::Grade(args) => Ok(passed(grade::run(&kit, &chip()?, &args)?)),

@@ -1,6 +1,6 @@
 //! A host as wide as a chip's own bus, to measure the chip by.
 //!
-//! `AxiBridge` is on a link of 64 bits a cycle, with 32 read requests
+//! A bridge is on a link of 64 bits a cycle, with 32 read requests
 //! outstanding, and a chip meant for a wider one waits for it. `Wide` is a
 //! device whose bursts on link 0, once `run` has given it the host's
 //! memory, are answered from that itself, over a `Link`: as many as the chip
@@ -16,6 +16,8 @@ use ohm_sim::Links;
 use ohm_sim::axi::{AxiError, Burst, Op, Response};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
+use ohm_sim::endpoint::Simulated;
+use ohm_sim::transaction::TransactionBridge;
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -23,6 +25,8 @@ use std::path::Path;
 pub struct Wide<D> {
     device: D,
     host: Option<Host>,
+    /// The device is busy, and not only its host.
+    busy: bool,
 }
 
 /// The way to a host's memory. Times are in ps.
@@ -133,6 +137,23 @@ impl Host {
         !(self.asked.is_empty() && self.coming.is_empty() && self.writes.is_empty())
     }
 
+    /// The cycles of `serve` before the next that does something, if no
+    /// burst comes.
+    fn wait(&self) -> u64 {
+        let asked = self.asked.iter().map(|a| a.0);
+        let coming = self.coming.front().map(|r| r.0);
+        let writes = self.writes.front().map(|w| w.0);
+        // When the device may write again, if it is held.
+        let held = self.up.saturating_sub(self.link.sent(Link::HELD));
+        let next = (asked.chain(coming).chain(writes))
+            .chain((held > self.now).then_some(held))
+            .min();
+        next.map_or(u64::MAX, |at| {
+            let cycles = at.saturating_sub(self.now).div_ceil(self.period);
+            cycles.saturating_sub(1)
+        })
+    }
+
     /// Puts `burst` on the link, and does it.
     fn take(&mut self, burst: Burst) {
         let start = self.up.max(self.now);
@@ -210,11 +231,13 @@ impl<D: Device> Device for Wide<D> {
         Self {
             device: D::new(trace, plusargs),
             host: None,
+            busy: false,
         }
     }
 
     fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut {
         let out = self.device.cycle(links, eth);
+        self.busy = links.iter().any(|bus| bus.busy);
         if let Some(host) = &mut self.host {
             host.serve(&mut links[0]);
         }
@@ -225,40 +248,71 @@ impl<D: Device> Device for Wide<D> {
         self.device.width()
     }
 
+    fn wait(&self) -> u64 {
+        let device = if self.busy {
+            self.device.wait()
+        } else {
+            u64::MAX
+        };
+        device.min(self.host.as_ref().map_or(u64::MAX, Host::wait))
+    }
+
+    fn skip(&mut self, cycles: u64) {
+        self.device.skip(cycles);
+        if let Some(host) = &mut self.host {
+            host.now += cycles * host.period;
+        }
+    }
+
     fn flush_trace(&mut self) {
         self.device.flush_trace();
     }
 }
 
-/// A chip on `AxiBridge`, and the device it has there.
-pub trait Bridged {
+/// A chip on a bridge in Rust, and the device it has there.
+pub trait Bridged: Simulated {
     type Device: Device;
+    /// Its bridge, with another device.
+    type With<D: Device>: Bridged<Device = D>;
+
+    fn device(&mut self) -> &mut Self::Device;
 }
 
 impl<D: Device> Bridged for AxiBridge<D> {
     type Device = D;
+    type With<E: Device> = AxiBridge<E>;
+
+    fn device(&mut self) -> &mut D {
+        &mut self.device
+    }
+}
+
+impl<D: Device> Bridged for TransactionBridge<D> {
+    type Device = D;
+    type With<E: Device> = TransactionBridge<E>;
+
+    fn device(&mut self) -> &mut D {
+        &mut self.device
+    }
 }
 
 /// Chip `C` with its device in a `Wide`.
-pub type On<C> = AxiBridge<Wide<<C as Bridged>::Device>>;
+pub type On<C> = <C as Bridged>::With<Wide<<C as Bridged>::Device>>;
 
 /// Has the host at link 0 answer the device itself, over `link`, during
 /// `run`, which has the memory of that link no other way. A cycle is
 /// `period` ps.
-pub fn run<D: Device, T, F>(
-    rc: &mut RootComplex<AxiBridge<Wide<D>>>,
-    link: Link,
-    period: u64,
-    run: F,
-) -> T
+pub fn run<C, D, T, F>(rc: &mut RootComplex<C>, link: Link, period: u64, run: F) -> T
 where
-    F: FnOnce(&mut RootComplex<AxiBridge<Wide<D>>>) -> T,
+    C: Bridged<Device = Wide<D>>,
+    D: Device,
+    F: FnOnce(&mut RootComplex<C>) -> T,
 {
     let memory = std::mem::take(&mut rc.upstream().memory);
-    let wide = &mut rc.chip().device;
+    let wide = rc.chip().device();
     wide.host = Some(Host::new(memory, link, period, wide.device.width()));
     let out = run(rc);
-    let host = rc.chip().device.host.take().unwrap();
+    let host = rc.chip().device().host.take().unwrap();
     assert!(!host.busy(), "the device still has bursts under way");
     rc.upstream().memory = host.memory;
     out

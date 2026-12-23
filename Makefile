@@ -1,6 +1,7 @@
 # This repository's own checks. Working on a chip needs only `ohm`.
 
 CHIPS := $(patsubst %/ohm.toml,%,$(wildcard examples/*/ohm.toml))
+MODELED := $(patsubst %/model/lib.rs,%,$(wildcard examples/*/model/lib.rs))
 GRADED := $(patsubst %/ohm.toml,%,$(shell grep -l '^\[grade\]' examples/*/ohm.toml))
 OHM := cargo ohm
 MUSL := x86_64-unknown-linux-musl
@@ -22,11 +23,13 @@ test: toolchain templates ## Unit, simulator and conformance tests, and every ch
 	cargo test
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) test --sim &&) true
 	$(OHM) --config 400g -C examples/virtio_net0 test --sim
+	$(foreach c,$(MODELED),$(OHM) -C $(c) test --sim --model &&) true
 
 templates: toolchain ## Make each of `ohm new`'s templates, and test it
 	rm -rf target/templates
 	$(foreach t,blank rust,$(OHM) new target/templates/$(t)_chip --template $(t) >/dev/null && \
 		$(OHM) -C target/templates/$(t)_chip test &&) true
+	$(OHM) -C target/templates/rust_chip test --model
 
 e2e: toolchain ## SR-IOV, hot-plug, AER and P2P of chips behind switches
 	$(OHM) toolchain install vm

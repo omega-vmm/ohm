@@ -21,7 +21,7 @@
 //! Enable they are dropped.
 
 use crate::Identity;
-use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, rc_user, req, rq_user};
+use crate::axis::{self, Cc, Cq, CqBeats, Inbox, Msg, Outbox, Packet, Rc, RcBeats, Rq, req};
 use crate::chip::{CfgIn, CfgOut, LinkIn, LinkOut};
 use crate::config::{Config, MAX_FNS};
 use pci_spec::Bdf;
@@ -69,13 +69,16 @@ struct ExtWrite {
 #[derive(Debug)]
 pub struct HardIp {
     config: Config,
+    /// `cfg_in`, until `config` changes; and whether it has since it was
+    /// last updated.
+    cfg: Option<CfgIn>,
+    changed: bool,
     inbound: VecDeque<Vec<u32>>,
     outbound: VecDeque<Vec<u32>>,
-    cq: VecDeque<Axis>,
-    rc: VecDeque<Axis>,
-    cc: Vec<u32>,
-    rq: Vec<u32>,
-    rq_be: (u8, u8),
+    cq: Outbox<CqBeats>,
+    rc: Outbox<RcBeats>,
+    cc: Inbox,
+    rq: Inbox,
     ext_read: Option<ExtRead>,
     ext_write: Option<ExtWrite>,
     /// The function and tag of each non-posted request on RQ.
@@ -87,13 +90,14 @@ impl HardIp {
     pub fn new(pfs: &'static [Identity]) -> Self {
         Self {
             config: Config::new(pfs),
+            cfg: None,
+            changed: true,
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
-            cq: VecDeque::new(),
-            rc: VecDeque::new(),
-            cc: Vec::new(),
-            rq: Vec::new(),
-            rq_be: (0, 0),
+            cq: Outbox::default(),
+            rc: Outbox::default(),
+            cc: Inbox::default(),
+            rq: Inbox::default(),
             ext_read: None,
             ext_write: None,
             outstanding: Vec::new(),
@@ -128,6 +132,21 @@ impl HardIp {
     /// The chip's inputs for a cycle in which `stall` holds the link both
     /// ways and the chip's CC and RQ.
     pub fn input(&mut self, stall: bool) -> LinkIn {
+        self.arrive(stall);
+        let cfg = self.cfg_request();
+        LinkIn {
+            rst_n: true,
+            cq: self.cq.front(),
+            cc_tready: !stall,
+            rq_tready: !stall,
+            rc: self.rc.front(),
+            cfg,
+        }
+    }
+
+    /// Takes the next TLP of the link's, unless `stall`, once the packets of
+    /// the last are gone.
+    pub(crate) fn arrive(&mut self, stall: bool) {
         let idle = self.cq.is_empty() && self.rc.is_empty() && self.ext_read.is_none();
         if !stall
             && idle
@@ -136,7 +155,12 @@ impl HardIp {
         {
             self.receive(&tlp);
         }
-        let mut cfg = self.cfg_in();
+    }
+
+    /// `cfg_in`, with the `cfg_ext` request there is.
+    pub(crate) fn cfg_request(&mut self) -> CfgIn {
+        let mut cfg = self.cfg.unwrap_or_else(|| self.cfg_in());
+        self.cfg = Some(cfg);
         if let Some(read) = &mut self.ext_read
             && !read.asked
         {
@@ -152,59 +176,106 @@ impl HardIp {
             cfg.ext_write_byte_enable = w.be;
             cfg.ext_write_data = w.data;
         }
-        LinkIn {
-            rst_n: true,
-            cq: self.cq.front().copied().unwrap_or_default(),
-            cc_tready: !stall,
-            rq_tready: !stall,
-            rc: self.rc.front().copied().unwrap_or_default(),
-            cfg,
-        }
+        cfg
     }
 
     /// The chip's outputs in the cycle of `input`; returns the TLP the hard
     /// IP sent in it.
     pub fn output(&mut self, input: &LinkIn, out: &LinkOut, stall: bool) -> Option<Vec<u32>> {
-        if input.cq.tvalid && out.cq_tready {
-            self.cq.pop_front();
-        }
-        if input.rc.tvalid && out.rc_tready {
-            self.rc.pop_front();
-        }
-        if out.cc.tvalid && input.cc_tready {
-            self.cc.extend(axis::dws(&out.cc));
-            if out.cc.tlast {
-                let cc = std::mem::take(&mut self.cc);
-                self.complete(&cc);
-            }
-        }
-        if out.rq.tvalid && input.rq_tready {
-            if self.rq.is_empty() {
-                let be = |at: u32| (out.rq.tuser >> at & 0xf) as u8;
-                self.rq_be = (be(rq_user::FIRST_BE), be(rq_user::LAST_BE));
-            }
-            self.rq.extend(axis::dws(&out.rq));
-            if out.rq.tlast {
-                let rq = std::mem::take(&mut self.rq);
-                self.request(&rq);
-            }
-        }
-        if out.cfg.ext_read_data_valid
-            && let Some(read) = self.ext_read.take()
+        self.cq.take(out.cq_tready);
+        self.rc.take(out.rc_tready);
+        if out.cc.tvalid
+            && input.cc_tready
+            && let Some(cc) = self.cc.receive(&out.cc)
         {
-            let data = vec![out.cfg.ext_read_data];
-            self.complete_request(read.func, &read.header, CplStatus::Success, 4, 0, data);
+            self.complete(&cc);
         }
-        self.update_config(&out.cfg);
+        if out.rq.tvalid
+            && input.rq_tready
+            && let Some(rq) = self.rq.receive(&out.rq)
+        {
+            self.request(&rq);
+        }
+        self.configure(&out.cfg);
         if stall {
             return None;
         }
         self.outbound.pop_front()
     }
 
+    /// A cycle, in whole packets, of CQ and RC, the first if the user is
+    /// `ready` for it.
+    pub(crate) fn pass(&mut self, ready: bool) -> (Option<Packet>, Option<Packet>) {
+        (self.cq.pass(ready), self.rc.pass(true))
+    }
+
+    /// The other half of that cycle: the packets CC and RQ ended, and the
+    /// chip's outputs on the sideband. Returns the TLP sent.
+    pub(crate) fn finish(
+        &mut self,
+        cc: Option<Packet>,
+        rq: Option<Packet>,
+        cfg: &CfgOut,
+        stall: bool,
+    ) -> Option<Vec<u32>> {
+        if let Some(cc) = cc {
+            self.complete(&cc);
+        }
+        if let Some(rq) = rq {
+            self.request(&rq);
+        }
+        self.configure(cfg);
+        if stall {
+            return None;
+        }
+        self.outbound.pop_front()
+    }
+
+    /// The cycles of `pass`, the user `ready` or not, before one in which
+    /// it does more than pass a beat.
+    pub(crate) fn wait(&self, ready: bool) -> u64 {
+        let passing = !(self.cq.is_empty() && self.rc.is_empty());
+        if !self.outbound.is_empty()
+            || !self.inbound.is_empty() && !passing
+            || self.ext_read.is_some()
+            || self.ext_write.is_some()
+            || (0..MAX_FNS).any(|f| self.config.flr(f))
+        {
+            return 0;
+        }
+        let cq = if ready { self.cq.wait() } else { u64::MAX };
+        cq.min(self.rc.wait())
+    }
+
+    /// `cycles` cycles, of those of `wait`.
+    pub(crate) fn skip(&mut self, ready: bool, cycles: u64) {
+        if ready {
+            self.cq.skip(cycles);
+        }
+        self.rc.skip(cycles);
+    }
+
+    /// The chip's outputs on the configuration sideband.
+    fn configure(&mut self, cfg: &CfgOut) {
+        if cfg.ext_read_data_valid
+            && let Some(read) = self.ext_read.take()
+        {
+            let data = vec![cfg.ext_read_data];
+            self.complete_request(read.func, &read.header, CplStatus::Success, 4, 0, data);
+        }
+        self.update_config(cfg);
+    }
+
     /// The chip's FLR, MSI-X and Table Size outputs, and the MSI-X messages
     /// they send.
     fn update_config(&mut self, cfg: &CfgOut) {
+        self.changed |= cfg.flr_done != 0
+            || cfg.interrupt_msix_int
+            || cfg.msix_table_size != self.config.msix_table_size;
+        if !self.changed {
+            return;
+        }
+        (self.cfg, self.changed) = (None, false);
         for f in 0..MAX_FNS {
             if cfg.flr_done >> f & 1 != 0 {
                 self.config.flr_done(f);
@@ -280,6 +351,7 @@ impl HardIp {
     }
 
     fn receive(&mut self, tlp: &[u32]) {
+        (self.cfg, self.changed) = (None, true);
         let dw = |i: usize| tlp.get(i).copied().unwrap_or(0);
         let h = Header::decode(dw(0), dw(1));
         let prefix = h.dw0.fmt & FMT_PREFIX != 0;
@@ -378,7 +450,8 @@ impl HardIp {
             tc: u32::from(h.dw0.tc),
             attr: u32::from(h.dw0.attr),
         };
-        self.push_cq(&desc.pack(), &payload, &h);
+        let cq = Packet::request(&desc.pack(), &payload, h.first_be(), h.last_be());
+        self.cq.push(cq);
     }
 
     /// A well-formed configuration request to a present function, whose
@@ -448,26 +521,6 @@ impl HardIp {
         }
     }
 
-    fn push_cq(&mut self, desc: &[u32; 4], payload: &[u32], h: &Header) {
-        let dws: Vec<u32> = desc.iter().chain(payload).copied().collect();
-        let user = |at: usize, lanes: usize| {
-            let mut u = 0;
-            if at == 0 {
-                u |= u128::from(h.first_be()) << cq_user::FIRST_BE
-                    | u128::from(h.last_be()) << cq_user::LAST_BE
-                    | 1 << cq_user::SOP;
-            }
-            for lane in 0..lanes {
-                let Some(i) = (at + lane).checked_sub(4) else {
-                    continue;
-                };
-                u |= u128::from(be(h, i)) << (cq_user::BYTE_EN as usize + 4 * lane);
-            }
-            u
-        };
-        self.cq.extend(axis::beats(&dws, user));
-    }
-
     fn receive_message(&mut self, tlp: &[u32], h: &Header, overflow: bool) {
         let code = h.code();
         let target = tlp.get(2).map_or(0, |d| d >> 16);
@@ -491,8 +544,7 @@ impl HardIp {
             routing: h.dw0.ty & 7,
         };
         let payload = [tlp[4].swap_bytes(), tlp[5].swap_bytes()];
-        let unmasked = Header { be: 0, ..*h };
-        self.push_cq(&desc.pack(), &payload, &unmasked);
+        self.cq.push(Packet::new(&desc.pack(), &payload));
     }
 
     fn receive_completion(&mut self, tlp: &[u32]) {
@@ -534,25 +586,12 @@ impl HardIp {
             tc: u32::from(cpl.tc),
             attr: u32::from(cpl.attr),
         };
-        let dws: Vec<u32> = desc.pack().into_iter().chain(cpl.data).collect();
-        let last = dws.len() - 1;
-        let user = |at: usize, lanes: usize| {
-            let mut u = if at == 0 { 1 << rc_user::IS_SOP } else { 0 };
-            for lane in 0..lanes {
-                if at + lane >= 3 {
-                    u |= 0xf << (rc_user::BYTE_EN as usize + 4 * lane);
-                }
-                if at + lane == last {
-                    u |= 1 << rc_user::IS_EOP | (lane as u128) << rc_user::EOP_PTR;
-                }
-            }
-            u
-        };
-        self.rc.extend(axis::beats(&dws, user));
+        self.rc.push(Packet::new(&desc.pack(), &cpl.data));
     }
 
     /// A completion from CC.
-    fn complete(&mut self, dws: &[u32]) {
+    fn complete(&mut self, packet: &Packet) {
+        let dws = &packet.dws;
         if dws.len() < 3 {
             return;
         }
@@ -578,7 +617,8 @@ impl HardIp {
     }
 
     /// A request from RQ.
-    fn request(&mut self, dws: &[u32]) {
+    fn request(&mut self, packet: &Packet) {
+        let dws = &packet.dws;
         if dws.len() < 4 {
             return;
         }
@@ -594,7 +634,6 @@ impl HardIp {
         let mut tlp = match d.req_type {
             req::MEM_READ | req::MEM_WRITE => {
                 let wide = d.addr >> 32 != 0;
-                let (first_be, last_be) = self.rq_be;
                 let header = Header {
                     dw0: Dw0 {
                         fmt: fmt_data | if wide { FMT_4DW } else { 0 },
@@ -607,7 +646,7 @@ impl HardIp {
                     },
                     requester,
                     tag: d.tag,
-                    be: last_be << 4 | first_be,
+                    be: packet.last_be << 4 | packet.first_be,
                 };
                 let mut tlp = header.encode().to_vec();
                 if wide {

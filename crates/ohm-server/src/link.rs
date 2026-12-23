@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use log::{info, warn};
-use ohm_sim::chip::Chip;
-use ohm_sim::endpoint::Endpoint;
+use ohm_sim::endpoint::{Endpoint, Simulated};
 use pcie_link::{Listener, Message, Stream};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -23,7 +22,7 @@ enum Event {
 /// is free, which another program, as a server this one replaces, may
 /// hold; what the chip sends on either meanwhile is lost. The chip is
 /// clocked only while it needs to be.
-pub fn serve<C: Chip>(listeners: Vec<Listener>, chip: C, tap: Option<&str>) -> Result<()> {
+pub fn serve<C: Simulated>(listeners: Vec<Listener>, chip: C, tap: Option<&str>) -> Result<()> {
     assert_eq!(listeners.len(), C::LINKS.len(), "a listener for each link");
     let (tx, events) = mpsc::channel();
     for (link, listener) in listeners.into_iter().enumerate() {
@@ -120,10 +119,11 @@ struct Server<C> {
     tap: Option<File>,
 }
 
-impl<C: Chip> Server<C> {
+impl<C: Simulated> Server<C> {
     fn run(&mut self, events: &Receiver<Event>) {
         loop {
-            let event = if self.ep.busy() {
+            // A chip that waits for the host alone leaves the CPU to it.
+            let event = if self.ep.busy() && self.ep.wait() < u64::MAX {
                 match events.try_recv() {
                     Ok(e) => Some(e),
                     Err(TryRecvError::Empty) => None,
@@ -158,15 +158,16 @@ impl<C: Chip> Server<C> {
             }
             if self.ep.busy() {
                 self.cycle();
+                if self.ep.wait() < u64::MAX {
+                    self.ep.skip(self.ep.wait());
+                }
             }
         }
     }
 
     fn cycle(&mut self) {
-        for (link, tlp) in self.ep.cycle(false).into_iter().enumerate() {
-            if let Some(tlp) = tlp {
-                self.write(link, &Message::Tlp(tlp));
-            }
+        for (link, tlp) in self.ep.cycle(false) {
+            self.write(link, &Message::Tlp(tlp));
         }
         let frames = self.ep.eth.take();
         if let Some(tap) = &mut self.tap {

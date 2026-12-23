@@ -1,8 +1,8 @@
 use super::Ep;
-use ohm_sim::chip::Chip;
 use ohm_sim::config::{
     ACS_CAP, ARI_CAP, ATS_ARI_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
+use ohm_sim::endpoint::Simulated;
 use ohm_test::rc::{EP_BDF, RootComplex};
 use ohm_test::{AppReq, Dma, IDENTITY};
 use pci_host::{BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, NOWHERE, set_msix_entry};

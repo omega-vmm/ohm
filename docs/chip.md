@@ -67,6 +67,36 @@ same shell in RTL, and passes the same tests.
 `ohm new mychip --template rust` writes the logic in Rust instead, in
 `src/lib.rs`.
 
+## Model
+
+A chip can have a model in Rust, in `model/lib.rs`: a type named after it,
+which implements [`ohm_sim::model::Model`](../crates/ohm-sim/src/model.rs).
+It is at transaction level, what SystemC calls TLM: it sees whole reads and
+writes and has no clock, so a DMA simulates many times faster.
+
+Write one before the RTL, to try a design and start on its driver, or beside
+it. `--model` builds the chip from it, and the same tests and driver run:
+
+```sh
+ohm test --model
+ohm up --model
+```
+
+[`accel0`](../examples/accel0/model/lib.rs) has an untimed one, and
+[`gemm0`](../examples/gemm0/model/lib.rs) a timed one. A model can't have an
+Ethernet port yet.
+
+A model that answers at once is untimed. To estimate how long the chip takes,
+have it put its answers in `Events` at the time each is due. PCI Express
+takes its own time, the same cycles as for RTL, and a test reads the time
+with `RootComplex::time`. `gemm0`'s estimate is within 1% of its RTL's cycles,
+and stays so with other numbers of multipliers and other memory latencies.
+Under Linux the guest's clock is not the
+simulation's, so measure in tests.
+
+`--model` on a chip written in Rust runs its `src/lib.rs` at transaction
+level.
+
 ## Driver
 
 A chip that no driver in Linux binds keeps its own in `driver/`, as a

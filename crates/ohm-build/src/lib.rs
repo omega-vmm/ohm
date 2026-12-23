@@ -14,6 +14,10 @@
 //! type its `lib.rs` names after the chip in `CamelCase`, which implements
 //! `ohm_sim::bridge::Device`, and `Top` is it on the bridge. Nothing of it
 //! is Verilated.
+//!
+//! A chip may also have a model, in `model/lib.rs`, before its RTL or beside
+//! it: a type of the same name that implements `ohm_sim::model::Model`.
+//! `build_model` builds the chip from that, at transaction level.
 
 mod core;
 mod grade;
@@ -201,6 +205,18 @@ impl Chip {
         self.dir.join("src/lib.rs").is_file() && !self.dir.join("rtl").exists()
     }
 
+    /// Its model at transaction level, if it has one: `model/lib.rs`.
+    pub fn model(&self) -> Option<PathBuf> {
+        let path = self.dir.join("model/lib.rs");
+        path.is_file().then_some(path)
+    }
+
+    /// Whether its model is all there is of its logic: it has no `rtl/` yet,
+    /// and is not written in Rust.
+    pub fn only_model(&self) -> bool {
+        self.model().is_some() && !self.rust() && !self.dir.join("rtl").exists()
+    }
+
     /// Its Linux driver, if it has one: `driver/`, where its Makefile builds
     /// a kernel module, and the module's name, its Kbuild's `obj-m`.
     pub fn driver(&self) -> Result<Option<(PathBuf, String)>, ChipError> {
@@ -255,7 +271,8 @@ impl Chip {
         Ok(data)
     }
 
-    /// The name of its device's type, if it is written in Rust.
+    /// The name of its device's type, if it is written in Rust, and of its
+    /// model's.
     pub fn device_type(&self) -> String {
         camel_case(&self.name)
     }
@@ -470,18 +487,39 @@ pub fn build(dir: &str) {
     build_in(dir, None, None);
 }
 
+/// `build`, of the chip in configuration `config`, if one is named, at
+/// transaction level: of its model, or its device if it is written in Rust.
+pub fn build_model(dir: &str, config: Option<&str>) {
+    or_exit(try_build(Path::new(dir), config, &Logic::Model));
+}
+
+/// What a chip is built from.
+enum Logic<'a> {
+    /// Its RTL, or its device in Rust.
+    Own,
+    /// The Verilog Yosys made of its RTL.
+    Netlist(&'a Path),
+    /// Its model.
+    Model,
+}
+
 /// `build`, of the chip in configuration `config`, if one is named; and
 /// from `netlist`, the Verilog Yosys made of it, if there is one, in place
 /// of its RTL.
-#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
 pub fn build_in(dir: &str, config: Option<&str>, netlist: Option<&str>) {
-    if let Err(e) = try_build(Path::new(dir), config, netlist.map(Path::new)) {
+    let logic = netlist.map_or(Logic::Own, |n| Logic::Netlist(Path::new(n)));
+    or_exit(try_build(Path::new(dir), config, &logic));
+}
+
+#[expect(clippy::exit, reason = "a build script fails by exiting non-zero")]
+fn or_exit(built: Result<(), ChipError>) {
+    if let Err(e) = built {
         eprintln!("\n\nerror: {e}\n\n");
         std::process::exit(1);
     }
 }
 
-fn try_build(dir: &Path, config: Option<&str>, netlist: Option<&Path>) -> Result<(), ChipError> {
+fn try_build(dir: &Path, config: Option<&str>, logic: &Logic<'_>) -> Result<(), ChipError> {
     let env = |var| std::env::var(var).map_err(|_| ChipError::NotBuildScript(var));
     let out = PathBuf::from(env("OUT_DIR")?);
     let chip = Chip::open_in(dir, config)?;
@@ -504,6 +542,11 @@ fn try_build(dir: &Path, config: Option<&str>, netlist: Option<&Path>) -> Result
         println!("cargo::rerun-if-changed={}", path.display());
     }
     println!("cargo::rerun-if-env-changed=OHM_CACHE");
+    let modeled = matches!(logic, Logic::Model);
+    if !modeled && chip.only_model() {
+        let why = "the chip has a model and no rtl/ yet: --model builds it from that";
+        return Err(ChipError::invalid(&chip.dir, why));
+    }
     let kit = Kit::here()?;
     // What is generated and Verilated goes in the chip's `target/`, where
     // the builds of every profile share it, one at a time.
@@ -513,13 +556,13 @@ fn try_build(dir: &Path, config: Option<&str>, netlist: Option<&Path>) -> Result
     let held = std::fs::File::create(&lock).map_err(|e| io(&lock, e))?;
     held.lock().map_err(|e| io(&lock, e))?;
     let generated = chip.generate(&kit, &work)?;
-    if chip.rust() {
-        let code = rust::device(&chip, &generated.regs, &generated.links);
+    if modeled || chip.rust() {
+        let code = rust::device(&chip, &generated.regs, &generated.links, modeled);
         return write_formatted(&out.join("chip.rs"), &code);
     }
-    let (sources, verilated) = match netlist {
-        None => (chip.design(&kit, &generated)?.sources()?, "verilated"),
-        Some(netlist) => (netlist_sources(netlist, &work)?, "verilated-netlist"),
+    let (sources, verilated) = match logic {
+        Logic::Netlist(netlist) => (netlist_sources(netlist, &work)?, "verilated-netlist"),
+        Logic::Own | Logic::Model => (chip.design(&kit, &generated)?.sources()?, "verilated"),
     };
     let model = ohm_verilator::Verilate::new()
         .root(&kit.root)

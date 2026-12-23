@@ -141,13 +141,7 @@ fn start(rc: &mut RootComplex<Top>) {
 }
 
 fn finish(rc: &mut RootComplex<Top>) -> u64 {
-    let mut cycles = 0;
-    while rc.busy() {
-        rc.run_for(1);
-        cycles += 1;
-        assert!(cycles < MOST, "the program does not halt");
-    }
-    cycles
+    rc.finish(MOST).expect("the program halts")
 }
 
 /// STATUS, which it then clears.
