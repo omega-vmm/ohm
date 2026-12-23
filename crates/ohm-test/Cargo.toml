@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+landlock.workspace = true
 log.workspace = true
 ohm-server.workspace = true
 ohm-sim.workspace = true

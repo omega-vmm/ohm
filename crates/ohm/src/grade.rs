@@ -338,13 +338,19 @@ fn simulate(
         ("OHM_SEED", seed.to_string().into()),
     ];
     env.extend(period.map(|ps| ("OHM_PERIOD_PS", format!("{ps:.0}").into())));
-    limited("the tests", &cargo, timeout, &env)?;
-    ui::status("Tested", &format!("in {}", ui::since(began)));
-    if metrics.is_file() {
-        parse(&fs::read_to_string(metrics)?)
+    let tested = limited("the tests", &cargo, timeout, &env);
+    let reported = if metrics.is_file() {
+        fs::read_to_string(metrics)?
     } else {
-        Ok(BTreeMap::new())
+        String::new()
+    };
+    // Why a test could not be run, which is no fault of the candidate's.
+    if let Some(why) = reported.lines().find_map(|l| l.strip_prefix("! ")) {
+        bail!("{why}");
     }
+    tested?;
+    ui::status("Tested", &format!("in {}", ui::since(began)));
+    parse(&reported)
 }
 
 /// The metrics tests reported, a line each: `NAME VALUE`.

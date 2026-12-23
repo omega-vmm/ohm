@@ -251,6 +251,7 @@ impl Agents {
         self.bar0.take(&input.bar0, &out.bar0);
         self.bar2.take(&input.bar2, &out.bar2);
         self.dma.take(&out.dma, &input.dma);
+        bus.unread = self.dma.unread();
 
         // Bursts with one ID are answered in order on each of B and R.
         for (bar, agent) in [(Bar::Bar0, &mut self.bar0), (Bar::Bar2, &mut self.bar2)] {

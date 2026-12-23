@@ -17,12 +17,14 @@ the next best is made from. The one of the most reward is always a parent, and
 the others are those least chosen so far.
 
 Every candidate that passed is in OUT/archive.jsonl with all its metrics, and
-its files in OUT/archive/ID. Run again with the same OUT, it goes on from
-there."""
+its files in OUT/archive/ID. All are graded by the one seed in OUT/seed, for
+their scores to compare. Run again with the same OUT, it goes on from there."""
 
 import argparse
 import json
 import math
+import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -40,7 +42,7 @@ def arguments():
     p.add_argument("--generations", type=int, default=3)
     p.add_argument("--parents", type=int, default=3, help="tasks a generation, each from a parent of its own")
     p.add_argument("--samples", type=int, default=4, help="agents on each task")
-    p.add_argument("--objectives", default="time_ns_gain,area_um2_gain",
+    p.add_argument("--objectives", default="relative_time_gain,area_um2_gain",
                    help="what is traded, more being better: keys of the score, or products of them")
     p.add_argument("harbor", nargs="*", help="arguments of `harbor run`")
     return p.parse_args()
@@ -118,6 +120,14 @@ def make_task(args, archive, parent, direction, to):
             f.write(row([e["id"], *(f"{value(e['score'], k):.3f}" for k in keys)]))
 
 
+def seed(out):
+    """The grader's, which no agent is told: it would know what it is graded on."""
+    path = out / "seed"
+    if not path.exists():
+        path.write_text(f"{secrets.randbits(48)}\n")
+    return path.read_text().strip()
+
+
 def edited(chip):
     return tomllib.loads((chip / "ohm.toml").read_text())["grade"]["edit"]
 
@@ -140,7 +150,8 @@ def generation(args, archive, n):
         of[name] = (parent and parent["id"], direction)
     command = ["harbor", "run", "-p", out / "tasks", "-o", out, "--job-name", "job", "-y", "-q"]
     with (out / "harbor.log").open("w") as log:
-        subprocess.run([*map(str, command), *args.harbor], check=True, stdout=log, stderr=log)
+        subprocess.run([*map(str, command), *args.harbor], check=True, stdout=log, stderr=log,
+                       env={**os.environ, "OHM_SEED": seed(args.out)})
 
     work = tomllib.loads((args.task / "task.toml").read_text())["artifacts"][0]["source"].lstrip("/")
     passed = failed = errors = 0

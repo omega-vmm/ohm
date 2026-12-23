@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""gemm0-e2e: gemm0 through its driver. Runs each program of sw/, as the
-guest has them, on random matrices, and checks each C against Python's."""
+"""gemm0-e2e: gemm0 through its driver. Compiles programs of any shape in the
+guest, runs them on random matrices, and checks each C against Python's."""
 
 import fcntl
 import os
 import random
 import struct
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-PROGRAMS = Path("/opt/ohm/chip/sw")
-SHAPES = [tuple(map(int, p.stem.split("x"))) for p in sorted(PROGRAMS.glob("*.hex"))]
+COMPILER = "/opt/ohm/chip/sw/compile.py"
+# The least and the most of each, and some between.
+SHAPES = [(1, 16, 64), (128, 16, 64), (3, 128, 64), (2, 16, 512), (16, 16, 64), (7, 48, 192)]
 GEMM_RUN = 1 << 30 | 4 << 16 | ord("G") << 8  # _IOW('G', 0, __u32)
 
 
@@ -20,7 +22,8 @@ def page(size):
 
 
 def check(dev, m, n, k):
-    commands = (PROGRAMS / f"{m}x{n}x{k}.hex").read_text().split()
+    compiler = [sys.executable, COMPILER, *map(str, (m, n, k))]
+    commands = subprocess.run(compiler, check=True, stdout=subprocess.PIPE, text=True).stdout.split()
     a, b = random.randbytes(m * k), random.randbytes(n * k)
     b_at = page(m * k)
     c_at = b_at + page(n * k)
@@ -46,8 +49,6 @@ def main():
             break
         time.sleep(0.1)
     dev = os.open(node, os.O_RDWR)
-    if not SHAPES:
-        sys.exit("FAIL: no programs")
     for shape in SHAPES * 3:
         check(dev, *shape)
 

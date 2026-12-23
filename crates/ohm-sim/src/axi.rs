@@ -436,6 +436,12 @@ impl Slave {
         });
     }
 
+    /// The bytes on R that the master has yet to take.
+    pub fn unread(&self) -> u64 {
+        let beats: usize = self.r.iter().map(|r| r.beats.len()).sum();
+        4 * (self.width * (beats - self.sent)) as u64
+    }
+
     /// Whether a burst is taken and not answered.
     pub fn busy(&self) -> bool {
         !(self.aw.is_empty() && self.ar.is_empty() && self.b.is_empty() && self.r.is_empty())

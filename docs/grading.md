@@ -22,8 +22,8 @@ The chip's `ohm.toml` says, and never the candidate's:
 [grade]
 edit = ["rtl/", "sw/", "driver/"]  # taken from the candidate, and nothing else
 
-[grade.metric.time_ns]             # reported by a test
-baseline = 1079150
+[grade.metric.relative_time]       # reported by a test
+baseline = 1
 
 [grade.metric.area_um2]            # of the library's cells, and RAMs
 baseline = 7698.7
@@ -60,6 +60,9 @@ let data = pattern(ohm_test::seed(), LEN);
 ohm_test::metric("time_ns", cycles * ohm_test::period_ps() / 1000);
 ```
 
+A score is of its seed, which may draw more than data: gemm0's draws the shapes
+to multiply. Compare candidates by one seed, and keep it from them.
+
 `--json` writes an object of numbers: `reward`, `gates_passed`, `gate_*`, each
 metric, and each `*_gain`. The exit status is 0 for a candidate that passed and
 1 for one that scored 0. When the grader itself fails, as with a tool missing,
@@ -73,6 +76,11 @@ can be one thing to a simulator and another to synthesis: logic inside
 `` `ifndef SYNTHESIS `` passes every test and costs no area. A netlist is what
 both are of. It also has only gates, so a candidate's `$system` or DPI call
 never runs on the grader.
+
+A candidate's compiler does have to run. A test does that by
+`ohm_test::sandboxed`, which has Landlock keep it from every file but the
+candidate's own to read, and from the seed: with that, a program could have the
+answers in it. With no Landlock in the kernel, there is no score.
 
 [`crates/ohm/tests/grade.rs`](../crates/ohm/tests/grade.rs) has cheats like
 these, and checks that each scores 0. Add one there when you find another.
@@ -88,11 +96,16 @@ these, and checks that each scores 0. Add one there when you find another.
   resets. Logic no test needs is area to be saved. To find it, break lines of
   the RTL one at a time and see which the tests let pass.
 - Have a host with limits, in time and not in cycles. `wide::run` has a `Link`
-  of a rate and a latency, and `period_ps()` is what `ohm grade` measured. With
+  of a rate, a latency and a buffer for what was read and not taken, and `period_ps()` is what `ohm grade` measured. With
   a host that answers at once and without end, agents took all the memory out of
   gemm0 and read its matrices again and again, for nothing.
-- Test more shapes than you need, and odd ones. With two, agents made an engine
-  for those two.
+- Say all that a chip is for, and draw from that. With two shapes to multiply,
+  agents made an engine for those two; with eight small ones, six agents of six
+  made an engine that could do no large one, 315 times the original by its
+  score. Draw from the seed, run the candidate's compiler for what was drawn,
+  and always have the least and the most.
+- Average over inputs by the geometric mean of the gain in each. By the sum of
+  times, only the largest counts, and by the mean of ratios only the slowest.
 - Run once with `jitter`, which has reads come in another order, and on a slow
   link, which has writes wait.
 - Fix the interface, and leave what is behind it free. gemm0's tests know its
@@ -108,8 +121,9 @@ these, and checks that each scores 0. Add one there when you find another.
 
 [`harbor/tasks/gemm0`](../harbor/tasks/gemm0) is a [Harbor](https://docs.harborframework.com)
 task. The agent has the chip and ohm in a container and can grade itself as it
-goes. The verifier is another container, with no network, which gets only the
-agent's files.
+goes, and reaches its model and nothing else. The verifier is another container,
+with no network, which gets only the agent's files. It has a seed of its own to
+each grade, or `OHM_SEED` of the environment `harbor` is run in.
 
 There `ohm grade` measures, and [Reward
 Kit](https://docs.harborframework.com/rewardkit/quick-start) makes the rewards:
@@ -119,9 +133,12 @@ something else of a candidate, as by a judge, add a directory, and a
 
 ```sh
 make harbor-image    # once, and when ohm changes
-make harbor          # its solution scores 6.6, and doing nothing 1
+make harbor          # its solution scores about 8, and doing nothing 1
 harbor run -p harbor/tasks/gemm0 -a claude-code -m anthropic/claude-opus-5-6 -k 4
 ```
+
+Harbor finds the host of an agent's model by its API key. With another login, as
+a token of Claude Code's, name it: `--allow-agent-host api.anthropic.com`.
 
 For a task of your own chip, copy that directory and change the paths. The
 image has the chips of `examples/`.
@@ -168,6 +185,9 @@ built. What others have found, in training models on RTL:
   library that no foundry makes, and every RAM has one delay whatever its size. A RAM is
   charged for 1280 bits at the least, or as flip-flops if that is less.
   Compare designs by it, and sign nothing off. There is no power.
+- **The host's own numbers.** The 32 KiB of `Link::GEN4_X16`'s buffer are an
+  assumption, about twice what the link carries in a round trip, and not a
+  datasheet's.
 - **Small differences.** Yosys gives [different results to RTL that differs
   only in style](https://arxiv.org/pdf/2601.01765). Take 5% as noise.
 - **Proof.** Tests can miss a bug, and a model trained on them will look for

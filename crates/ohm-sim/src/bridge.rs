@@ -82,6 +82,8 @@ pub struct Bus {
     pub busy: bool,
     /// The host has as many writes as it can hold: the device's wait.
     pub hold_writes: bool,
+    /// The bytes of reads answered that the device has yet to take.
+    pub unread: u64,
     /// The MSI-X Table Size each function offers, 0 for the configured one.
     pub msix_table_size: [u8; MAX_FNS],
 }
