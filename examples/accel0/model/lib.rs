@@ -3,7 +3,6 @@
 
 use crate::regs::{CYCLES, MAGIC, MAGIC_RESET, OP_A, OP_B, SCRATCH, SUM, VERSION, VERSION_RESET};
 use ohm_sim::Links;
-use ohm_sim::axi::Op;
 use ohm_sim::bridge::{Access, Bus};
 use ohm_sim::model::{Model, Time};
 
@@ -59,18 +58,12 @@ impl Model for Accel0 {
 impl Function {
     /// Makes `access`, and returns what a read of it has.
     fn access(&mut self, access: &Access, cycles: u32) -> u32 {
-        if let Op::Write { data, strb } = &access.op {
-            let register = match access.offset {
-                SCRATCH => &mut self.scratch,
-                OP_A => &mut self.op_a,
-                OP_B => &mut self.op_b,
-                _ => return 0,
-            };
-            for lane in (0..4).filter(|lane| strb[0] >> lane & 1 != 0) {
-                let mask = 0xff << (8 * lane);
-                *register = *register & !mask | data[0] & mask;
-            }
-            return 0;
+        let op = &access.op;
+        match access.offset {
+            SCRATCH => self.scratch = op.on(self.scratch),
+            OP_A => self.op_a = op.on(self.op_a),
+            OP_B => self.op_b = op.on(self.op_b),
+            _ => {}
         }
         match access.offset {
             MAGIC => MAGIC_RESET,

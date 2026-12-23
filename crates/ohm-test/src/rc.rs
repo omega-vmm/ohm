@@ -217,6 +217,25 @@ impl<C: Simulated> RootComplex<C> {
         self.ep.flush_trace();
     }
 
+    /// Runs until the device no longer needs its clock, and gives the cycles
+    /// that took; None if it still does after `most`.
+    pub fn finish(&mut self, most: u64) -> Option<u64> {
+        let start = self.cycle;
+        while self.busy() {
+            if self.cycle - start >= most {
+                return None;
+            }
+            for (link, tlp) in self.step() {
+                warn!("link {link}: unexpected completion {tlp:08x?}");
+            }
+            if self.busy() {
+                self.skip(start + most);
+            }
+        }
+        self.ep.flush_trace();
+        Some(self.cycle - start)
+    }
+
     /// Skips to the next cycle in which something happens, or to `end`.
     fn skip(&mut self, end: u64) {
         let next = self.completions.front().map_or(end, |c| c.0.min(end));

@@ -11,6 +11,7 @@ use ohm_sim::hard_ip::HardIp;
 use ohm_sim::model::{Events, Model, Modeled, Time};
 use ohm_sim::transaction::TransactionBridge;
 use ohm_test::rc::{EP_BDF, RootComplex};
+use ohm_test::wide::{self, Bridged, Link, Wide};
 use ohm_test::{App, Dma};
 use pci_host::{BAR0, Function, HOST, IOVA};
 use pci_spec as spec;
@@ -90,28 +91,8 @@ fn assert_same(clocked: &Run, transaction: &Run) {
 
 type Stall = fn(u64) -> bool;
 
-/// The device of either bridge.
-trait On: Simulated {
-    type Device;
-    fn device(&mut self) -> &mut Self::Device;
-}
-
-impl<D: Device> On for AxiBridge<D> {
-    type Device = D;
-    fn device(&mut self) -> &mut D {
-        &mut self.device
-    }
-}
-
-impl<D: Device> On for TransactionBridge<D> {
-    type Device = D;
-    fn device(&mut self) -> &mut D {
-        &mut self.device
-    }
-}
-
 /// Bursts, accesses, interrupts and configuration, all at once.
-fn mixed<C: On<Device = App>>(stall: Option<Stall>) -> Run {
+fn mixed<C: Bridged<Device = App>>(stall: Option<Stall>) -> Run {
     let mut rc = ohm_test::master::<Spy<C>>();
     pci_host::enable_msix(&mut rc);
     if let Some(stall) = stall {
@@ -317,5 +298,44 @@ fn more_bursts_than_go_at_once_take_the_same_time() {
     for ats in [false, true] {
         let clocked = floods::<AxiBridge<Modeled<Flood>>>(ats);
         assert_same(&clocked, &floods::<TransactionBridge<Modeled<Flood>>>(ats));
+    }
+}
+
+/// Bursts and copies with the host of `wide`, which has times of its own.
+fn wide_host<C, M>(link: Link, period: u64) -> (Vec<u64>, u64)
+where
+    C: Bridged<Device = Wide<Modeled<M>>>,
+    M: Model,
+{
+    let mut rc = ohm_test::master::<C>();
+    let took = (0..20)
+        .map(|_| {
+            rc.queue(&Request::mem_wr(BAR0, 0xf, 1));
+            wide::run(&mut rc, link, period, |rc| rc.finish(1 << 24).unwrap())
+        })
+        .collect();
+    (took, rc.cycle())
+}
+
+#[test]
+fn a_wide_host_takes_the_same_time() {
+    let slow = Link {
+        rate: Link::GEN4_X16.rate / 8,
+        jitter: Some(5),
+        ..Link::GEN4_X16
+    };
+    for link in [Link::GEN4_X16, slow, Link::ideal(0), Link::ideal(5000)] {
+        for period in [1000, 2394] {
+            assert_eq!(
+                wide_host::<AxiBridge<_>, Flood>(link, period),
+                wide_host::<TransactionBridge<_>, Flood>(link, period),
+                "{link:?}, {period} ps"
+            );
+            assert_eq!(
+                wide_host::<AxiBridge<_>, Copier>(link, period),
+                wide_host::<TransactionBridge<_>, Copier>(link, period),
+                "{link:?}, {period} ps"
+            );
+        }
     }
 }
