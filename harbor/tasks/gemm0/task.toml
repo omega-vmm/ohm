@@ -6,12 +6,15 @@ artifacts = [
 
 [task]
 name = "ohm/gemm0"
-version = "2.0.0"
+version = "3.0.0"
 description = "Make a matrix multiply engine, its compiler and its driver faster and smaller"
 keywords = ["hardware", "rtl", "optimization"]
 
+# The network is for Harbor to install an agent. While it works, it reaches
+# its model, which Harbor adds to this, and nothing else.
 [agent]
 timeout_sec = 3600.0
+network_mode = "no-network"
 
 [environment]
 network_mode = "public"
@@ -23,6 +26,8 @@ memory_mb = 8192
 [verifier]
 timeout_sec = 1800.0
 environment_mode = "separate"
+# See tests/test.sh. The agent is never told it.
+env = { OHM_SEED = "${OHM_SEED:-}" }
 
 [verifier.environment]
 network_mode = "no-network"

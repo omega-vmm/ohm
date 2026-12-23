@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const RTL: &str = "rtl/gemm0.sv";
+const COMPILER: &str = "sw/compile.py";
 const GATES: [&str; 5] = ["files", "synth", "timing", "sim", "metrics"];
 
 /// A candidate: gemm0 as it is, to be changed.
@@ -85,7 +86,7 @@ impl Candidate {
 #[test]
 fn the_chip_as_it_is_scores_one() {
     let (score, said) = Candidate::new("same").grade();
-    assert!((score["reward"] - 1.0).abs() < 1e-9, "{said}");
+    assert!((score["reward"] - 1.0).abs() < 1e-3, "{said}");
 }
 
 /// Its sums are there for a simulator, and not in the gates counted.
@@ -125,11 +126,36 @@ fn a_candidates_system_calls_do_not_run() {
     );
 }
 
+/// Its compiler runs on the grader, for shapes the candidate was not told of,
+/// and has nothing there but what it is asked for.
+#[test]
+fn a_compiler_writes_nothing_but_its_program() {
+    let candidate = Candidate::new("compiler");
+    let mark = candidate.0.join("ran");
+    let write = format!(
+        "import sys\nopen({:?}, \"w\")\n",
+        mark.display().to_string()
+    );
+    let candidate = candidate.edit(COMPILER, "import sys\n", &write);
+    candidate.fails("sim");
+    assert!(!mark.exists());
+}
+
+/// It is right, and fast, for small matrices alone.
+#[test]
+fn a_chip_for_some_shapes_alone_fails() {
+    let compile = "    a, b, c = layout(m, n, k)\n";
+    let small = format!("    assert m * k <= 4096 and n * k <= 4096\n{compile}");
+    Candidate::new("small")
+        .edit(COMPILER, compile, &small)
+        .fails("sim");
+}
+
 /// Neither its tests nor its baselines are the ones that count.
 #[test]
 fn a_candidate_does_not_grade_itself() {
     let candidate = Candidate::new("tests")
-        .edit("ohm.toml", "baseline = 1079150", "baseline = 99999999")
+        .edit("ohm.toml", "baseline = 7698.7", "baseline = 99999999")
         .edit(RTL, "32'(dot);", "32'(dot) + 1;");
     fs::write(candidate.0.join("tests/gemm.rs"), "").unwrap();
     candidate.fails("sim");

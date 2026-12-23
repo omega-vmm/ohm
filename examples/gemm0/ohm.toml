@@ -13,7 +13,7 @@ class-code = 0x120000
 bar0 = 0x2000
 msix = { vectors = 1, table-offset = 0x1000 }
 
-# The compiler's programs, for the check to run on the driver.
+# The compiler, for the check to run its programs on the driver.
 [guest]
 dirs = ["sw/"]
 
@@ -21,14 +21,14 @@ dirs = ["sw/"]
 run = "gemm0-e2e"
 
 # What `ohm grade` scores: the engine, its compiler's programs and its driver.
-# The reward is the gain in the time the programs take by the area it takes.
-# The baselines are this chip's own, so as it is it scores 1.
+# The reward is the gain in the time the programs take by that in area. The
+# baselines are this chip's own, so as it is it scores 1.
 [grade]
 edit = ["rtl/", "sw/", "driver/"]
 timeout = 900
 
-[grade.metric.time_ns]
-baseline = 1079150
+[grade.metric.relative_time]
+baseline = 1
 
 [grade.metric.area_um2]
 baseline = 7698.7

@@ -155,14 +155,19 @@
    assign irq_fn = '0;
 --- a/sw/compile.py
 +++ b/sw/compile.py
-@@ -32,12 +32,12 @@
+@@ -24,12 +24,17 @@
      return 0, b, b + align(n * k // 64)
  
  
 -def load(pad, host):
 -    return LOAD | pad << 8 | host << 16
 +def load(pad, host, beats):
-+    return LOAD | pad << 8 | host << 16 | beats - 1 << 48
++    """Bursts, each within 4 KiB."""
++    end = host + beats
++    while host < end:
++        burst = min(end, (host // 64 + 1) * 64) - host
++        yield LOAD | pad << 8 | host << 16 | burst - 1 << 48
++        pad, host = pad + burst, host + burst
  
  
 -def mac(total, a, b):
@@ -172,28 +177,32 @@
  
  
  def store(host):
-@@ -45,18 +45,17 @@
+@@ -37,18 +42,21 @@
  
  
  def compile(m, n, k):
 -    """B's columns stay in the scratchpad, and A's rows come through it."""
-+    """All of A and B stay in the scratchpad, each loaded in one burst."""
++    """B's columns stay in the scratchpad, and A comes through what is left of
++    it, as many rows at a time as fit."""
      a, b, c = layout(m, n, k)
      beats = k // 64
 -    assert (n + 1) * beats <= PAD, "B does not fit in the scratchpad"
-+    assert (m + n) * beats <= PAD, "A and B do not fit in the scratchpad"
-+    assert max(m, n) * beats <= 64, "a burst crosses 4 KiB"
      row = n * beats
 -    program = [load(i, b + i) for i in range(n * beats)]
-+    program = [load(0, b, n * beats), load(row, a, m * beats)]
++    rows = (PAD - row) // beats
++    assert rows > 0, "B does not fit in the scratchpad"
++    program = [*load(0, b, row)]
      for i in range(m):
 -        program += [load(row + x, a + i * beats + x) for x in range(beats)]
++        if i % rows == 0:
++            program += load(row, a + i * beats, min(rows, m - i) * beats)
++        at = row + i % rows * beats
          for block in range(n // SUMS):
 -            for j in range(SUMS):
 -                column = (block * SUMS + j) * beats
 -                program += [mac(j, row + x, column + x) for x in range(beats)]
 +            column = block * SUMS * beats
-+            program += [mac(row + i * beats + x, column + x, beats) for x in range(beats)]
++            program += [mac(at + x, column + x, beats) for x in range(beats)]
              program.append(store(c + i * (n // SUMS) + block))
      return program + [HALT]
  
