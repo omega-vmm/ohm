@@ -31,6 +31,9 @@ pub trait Simulated: std::fmt::Debug + Sized + 'static {
         eth: EthIn,
     ) -> Step;
 
+    /// `cycles` cycles, of those the last step said to wait.
+    fn skip(&mut self, _hard_ips: &mut [HardIp], _cycles: u64) {}
+
     fn flush_trace(&mut self);
 }
 
@@ -41,6 +44,9 @@ pub struct Step {
     pub sent: Vec<(usize, Vec<u32>)>,
     /// The chip has work in progress and needs its clock.
     pub clkreq: bool,
+    /// The cycles before the next in which it does something, if no TLP or
+    /// frame comes.
+    pub wait: u64,
     pub eth: EthOut,
 }
 
@@ -84,6 +90,7 @@ impl<C: Chip> Simulated for C {
         Step {
             sent,
             clkreq: out.clkreq,
+            wait: 0,
             eth: out.eth,
         }
     }
@@ -101,6 +108,7 @@ pub struct Endpoint<C> {
     /// The links held in reset.
     held: [bool; MAX_LINKS],
     clkreq: bool,
+    wait: u64,
 }
 
 impl<C: Simulated> Endpoint<C> {
@@ -112,12 +120,14 @@ impl<C: Simulated> Endpoint<C> {
             hard_ips: C::LINKS.iter().map(|&pfs| HardIp::new(pfs)).collect(),
             held: [false; MAX_LINKS],
             clkreq: false,
+            wait: 0,
         };
         ep.reset();
         ep
     }
 
     pub const fn chip(&mut self) -> &mut C {
+        self.wait = 0;
         &mut self.chip
     }
 
@@ -129,7 +139,7 @@ impl<C: Simulated> Endpoint<C> {
         self.hard_ips.iter_mut().for_each(HardIp::reset);
         self.eth.reset();
         self.held = [false; MAX_LINKS];
-        self.clkreq = false;
+        (self.clkreq, self.wait) = (false, 0);
     }
 
     /// Four cycles of reset on `link`, which lose the TLPs on it, while the
@@ -148,15 +158,18 @@ impl<C: Simulated> Endpoint<C> {
     pub fn hold_link(&mut self, link: usize) {
         self.hard_ips[link].reset();
         self.held[link] = true;
+        self.wait = 0;
     }
 
     pub const fn release_link(&mut self, link: usize) {
         self.held[link] = false;
+        self.wait = 0;
     }
 
     pub fn send(&mut self, link: usize, tlp: Vec<u32>) {
         if !self.held[link] {
             self.hard_ips[link].send(tlp);
+            self.wait = 0;
         }
     }
 
@@ -172,9 +185,22 @@ impl<C: Simulated> Endpoint<C> {
     pub fn cycle(&mut self, stall: bool) -> Vec<(usize, Vec<u32>)> {
         let eth = self.eth.input();
         let step = (self.chip).step(&mut self.hard_ips, self.held, stall, eth);
-        self.clkreq = step.clkreq;
+        (self.clkreq, self.wait) = (step.clkreq, step.wait);
         self.eth.output(eth, step.eth, step.clkreq);
         step.sent
+    }
+
+    /// The cycles before the next in which the endpoint does something, if
+    /// nothing is sent to it; `u64::MAX` is never.
+    pub fn wait(&self) -> u64 {
+        if self.eth.busy() { 0 } else { self.wait }
+    }
+
+    /// `cycles` cycles at once, of those of `wait`.
+    pub fn skip(&mut self, cycles: u64) {
+        debug_assert!(cycles <= self.wait(), "a cycle with work in it");
+        self.chip.skip(&mut self.hard_ips, cycles);
+        self.wait -= cycles;
     }
 
     pub fn flush_trace(&mut self) {

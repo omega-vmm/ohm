@@ -132,14 +132,7 @@ impl HardIp {
     /// The chip's inputs for a cycle in which `stall` holds the link both
     /// ways and the chip's CC and RQ.
     pub fn input(&mut self, stall: bool) -> LinkIn {
-        let idle = self.cq.is_empty() && self.rc.is_empty() && self.ext_read.is_none();
-        if !stall
-            && idle
-            && self.ext_write.is_none()
-            && let Some(tlp) = self.inbound.pop_front()
-        {
-            self.receive(&tlp);
-        }
+        self.arrive(stall);
         let cfg = self.cfg_request();
         LinkIn {
             rst_n: true,
@@ -148,6 +141,19 @@ impl HardIp {
             rq_tready: !stall,
             rc: self.rc.front(),
             cfg,
+        }
+    }
+
+    /// Takes the next TLP of the link's, unless `stall`, once the packets of
+    /// the last are gone.
+    pub(crate) fn arrive(&mut self, stall: bool) {
+        let idle = self.cq.is_empty() && self.rc.is_empty() && self.ext_read.is_none();
+        if !stall
+            && idle
+            && self.ext_write.is_none()
+            && let Some(tlp) = self.inbound.pop_front()
+        {
+            self.receive(&tlp);
         }
     }
 
@@ -197,44 +203,60 @@ impl HardIp {
         self.outbound.pop_front()
     }
 
-    /// Without the clock: the TLPs waiting, up to one that is not a
-    /// completion, or, unless the user is `ready` for it, before it. Gives
-    /// their packets, on CQ and RC, and the configuration they leave.
-    pub(crate) fn receive_packets(&mut self, ready: bool) -> (Option<Packet>, Vec<Packet>, CfgIn) {
-        while self.ext_read.is_none()
-            && let Some(tlp) = self.inbound.front()
-        {
-            let completion = tlp::is_completion(tlp);
-            if !completion && !ready {
-                break;
-            }
-            let tlp = self.inbound.pop_front().unwrap();
-            self.receive(&tlp);
-            if !completion {
-                break;
-            }
+    /// A cycle, in whole packets, of CQ and RC, the first if the user is
+    /// `ready` for it.
+    pub(crate) fn pass(&mut self, ready: bool) -> (Option<Packet>, Option<Packet>) {
+        (self.cq.pass(ready), self.rc.pass(true))
+    }
+
+    /// The other half of that cycle: the packets CC and RQ ended, and the
+    /// chip's outputs on the sideband. Returns the TLP sent.
+    pub(crate) fn finish(
+        &mut self,
+        cc: Option<Packet>,
+        rq: Option<Packet>,
+        cfg: &CfgOut,
+        stall: bool,
+    ) -> Option<Vec<u32>> {
+        if let Some(cc) = cc {
+            self.complete(&cc);
         }
-        let rc = std::iter::from_fn(|| self.rc.take_packet()).collect();
-        (self.cq.take_packet(), rc, self.cfg_request())
+        if let Some(rq) = rq {
+            self.request(&rq);
+        }
+        self.configure(cfg);
+        if stall {
+            return None;
+        }
+        self.outbound.pop_front()
     }
 
-    /// Without the clock: a packet from CC.
-    pub(crate) fn send_completion(&mut self, packet: &Packet) {
-        self.complete(packet);
+    /// The cycles of `pass`, the user `ready` or not, before one in which
+    /// it does more than pass a beat.
+    pub(crate) fn wait(&self, ready: bool) -> u64 {
+        let passing = !(self.cq.is_empty() && self.rc.is_empty());
+        if !self.outbound.is_empty()
+            || !self.inbound.is_empty() && !passing
+            || self.ext_read.is_some()
+            || self.ext_write.is_some()
+            || (0..MAX_FNS).any(|f| self.config.flr(f))
+        {
+            return 0;
+        }
+        let cq = if ready { self.cq.wait() } else { u64::MAX };
+        cq.min(self.rc.wait())
     }
 
-    /// Without the clock: a packet from RQ.
-    pub(crate) fn send_request(&mut self, packet: &Packet) {
-        self.request(packet);
-    }
-
-    /// Without the clock: every TLP sent.
-    pub(crate) fn sent(&mut self) -> impl Iterator<Item = Vec<u32>> + '_ {
-        self.outbound.drain(..)
+    /// `cycles` cycles, of those of `wait`.
+    pub(crate) fn skip(&mut self, ready: bool, cycles: u64) {
+        if ready {
+            self.cq.skip(cycles);
+        }
+        self.rc.skip(cycles);
     }
 
     /// The chip's outputs on the configuration sideband.
-    pub(crate) fn configure(&mut self, cfg: &CfgOut) {
+    fn configure(&mut self, cfg: &CfgOut) {
         if cfg.ext_read_data_valid
             && let Some(read) = self.ext_read.take()
         {

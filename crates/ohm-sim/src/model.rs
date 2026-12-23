@@ -2,13 +2,15 @@
 //! how long it takes, with no clock of its own.
 //!
 //! A `Model` is written before the chip's RTL, or beside it, and passes the
-//! same tests. `Modeled` makes it a `Device`, for `TransactionBridge`. The
-//! link is untimed as yet: what crosses it takes no time but the step it
-//! is in, each a `STEP`.
+//! same tests. `Modeled` makes it a `Device`, for `TransactionBridge`, on
+//! which what crosses a link takes the time it does on `AxiBridge`. A model
+//! that answers at once is untimed; one that answers when its `Events` come
+//! due is loosely timed.
 
 use crate::Links;
 use crate::bridge::{Bus, Device};
 use crate::chip::{EthIn, EthOut};
+use std::collections::BTreeMap;
 use std::ops::{Add, Sub};
 use std::path::Path;
 
@@ -53,8 +55,43 @@ impl Sub for Time {
     }
 }
 
-/// How far time goes in each step: a cycle of a 250 MHz clock.
-pub const STEP: Time = Time::ns(4);
+/// A cycle of the links' user clock, at 250 MHz: the resolution of the times
+/// a model runs at.
+pub const CYCLE: Time = Time::ns(4);
+
+/// What a model is to do, each at its time, those of one time in turn.
+#[derive(Debug)]
+pub struct Events<T> {
+    events: BTreeMap<(Time, u64), T>,
+    count: u64,
+}
+
+impl<T> Default for Events<T> {
+    fn default() -> Self {
+        Self {
+            events: BTreeMap::new(),
+            count: 0,
+        }
+    }
+}
+
+impl<T> Events<T> {
+    pub fn at(&mut self, time: Time, event: T) {
+        self.events.insert((time, self.count), event);
+        self.count += 1;
+    }
+
+    /// Takes the first event due by `now`.
+    pub fn take(&mut self, now: Time) -> Option<T> {
+        let first = self.events.first_entry()?;
+        (first.key().0 <= now).then(|| first.remove())
+    }
+
+    /// The time of the first, which `Model::run` returns.
+    pub fn next(&self) -> Option<Time> {
+        self.events.first_key_value().map(|(&(time, _), _)| time)
+    }
+}
 
 /// A chip's model.
 pub trait Model: std::fmt::Debug + Sized + 'static {
@@ -66,7 +103,8 @@ pub trait Model: std::fmt::Debug + Sized + 'static {
 
     /// Does what there is to do at `now` on the bus of each link, which may
     /// be in reset, and says when it has more to do if nothing else arrives,
-    /// if it has. It may run sooner than that.
+    /// if it has. It may run sooner than that. It need not say so to wait for
+    /// a burst's response.
     fn run(&mut self, now: Time, links: &mut [Bus]) -> Option<Time>;
 }
 
@@ -75,6 +113,7 @@ pub trait Model: std::fmt::Debug + Sized + 'static {
 pub struct Modeled<M> {
     pub model: M,
     now: Time,
+    next: Option<Time>,
 }
 
 impl<M: Model> Device for Modeled<M> {
@@ -84,16 +123,28 @@ impl<M: Model> Device for Modeled<M> {
         Self {
             model: M::new(plusargs),
             now: Time::ZERO,
+            next: None,
         }
     }
 
     fn cycle(&mut self, links: &mut [Bus], _eth: EthIn) -> EthOut {
-        let next = self.model.run(self.now, links);
+        self.next = self.model.run(self.now, links);
         for bus in links {
-            bus.busy = next.is_some();
+            bus.busy = self.next.is_some();
         }
-        self.now = self.now + STEP;
+        self.now = self.now + CYCLE;
         EthOut::default()
+    }
+
+    fn wait(&self) -> u64 {
+        self.next.map_or(u64::MAX, |next| {
+            let left = next.as_ps().saturating_sub(self.now.as_ps());
+            left.div_ceil(CYCLE.as_ps())
+        })
+    }
+
+    fn skip(&mut self, cycles: u64) {
+        self.now = self.now + Time::ps(cycles * CYCLE.as_ps());
     }
 }
 
@@ -105,24 +156,23 @@ mod tests {
 
     /// Answers each access 20 ns after it takes it.
     #[derive(Debug)]
-    struct Slow(Option<Time>);
+    struct Slow(Events<()>);
 
     impl Model for Slow {
         const LINKS: Links = &[&[]];
 
         fn new(_plusargs: &[&str]) -> Self {
-            Self(None)
+            Self(Events::default())
         }
 
         fn run(&mut self, now: Time, links: &mut [Bus]) -> Option<Time> {
-            if links[0].access().is_some() {
-                self.0 = Some(now + Time::ns(20));
+            while links[0].access().is_some() {
+                self.0.at(now + Time::ns(20), ());
             }
-            if self.0.is_some_and(|t| t <= now) {
-                self.0 = None;
+            while self.0.take(now).is_some() {
                 links[0].respond(Ok(vec![1]));
             }
-            self.0
+            self.0.next()
         }
     }
 
@@ -141,6 +191,7 @@ mod tests {
         for step in 0..5 {
             device.cycle(&mut links, EthIn::default());
             assert!(links[0].busy, "step {step}");
+            assert_eq!(device.wait(), 4 - step, "step {step}");
             assert_eq!(links[0].take_result(), None, "step {step}");
         }
         device.cycle(&mut links, EthIn::default());

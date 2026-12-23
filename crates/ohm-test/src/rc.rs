@@ -3,6 +3,7 @@ use log::{debug, warn};
 use ohm_sim::config;
 use ohm_sim::endpoint::{Endpoint, Simulated};
 use ohm_sim::eth;
+use ohm_sim::model::{CYCLE, Time};
 use pci_host::{BAR0, Function, MSI_WINDOW, Wire, iova};
 use pci_spec::{self as spec, Bdf};
 use pcie_link::ats::Translation;
@@ -46,7 +47,8 @@ pub struct RootComplex<C> {
     ep: Endpoint<C>,
     next_tag: u8,
     cycle: u64,
-    stall: fn(u64) -> bool,
+    /// Whether each cycle stalls, if any may.
+    stall: Option<fn(u64) -> bool>,
     link: usize,
     upstream: Vec<Upstream>,
     /// Cycles from a request of the device's to its completion.
@@ -109,7 +111,7 @@ impl<C: Simulated> RootComplex<C> {
             ep: Endpoint::new(chip),
             next_tag: 0,
             cycle: 4,
-            stall: |_| false,
+            stall: None,
             link: 0,
             upstream: C::LINKS.iter().map(|_| Upstream::default()).collect(),
             latency: 0,
@@ -130,12 +132,22 @@ impl<C: Simulated> RootComplex<C> {
         self.ep.chip()
     }
 
+    /// The time, in cycles.
+    pub const fn cycle(&self) -> u64 {
+        self.cycle
+    }
+
+    /// The time, a cycle of the links' user clock taking `CYCLE`.
+    pub const fn time(&self) -> Time {
+        Time::ps(self.cycle * CYCLE.as_ps())
+    }
+
     pub const fn eth(&mut self) -> &mut eth::Link {
         &mut self.ep.eth
     }
 
     pub fn set_stalls(&mut self, stall: fn(u64) -> bool) {
-        self.stall = stall;
+        self.stall = Some(stall);
     }
 
     /// Completes each request of the device's `cycles` after it comes, as a
@@ -195,12 +207,24 @@ impl<C: Simulated> RootComplex<C> {
 
     /// Runs `cycles` cycles, whether or not the device needs its clock.
     pub fn run_for(&mut self, cycles: u64) {
-        for _ in 0..cycles {
+        let end = self.cycle + cycles;
+        while self.cycle < end {
             for (link, tlp) in self.step() {
                 warn!("link {link}: unexpected completion {tlp:08x?}");
             }
+            self.skip(end);
         }
         self.ep.flush_trace();
+    }
+
+    /// Skips to the next cycle in which something happens, or to `end`.
+    fn skip(&mut self, end: u64) {
+        let next = self.completions.front().map_or(end, |c| c.0.min(end));
+        let cycles = next.saturating_sub(self.cycle).min(self.ep.wait());
+        if cycles > 0 && self.stall.is_none() {
+            self.ep.skip(cycles);
+            self.cycle += cycles;
+        }
     }
 
     /// A cycle, in which the device's requests are served; returns the
@@ -209,7 +233,7 @@ impl<C: Simulated> RootComplex<C> {
         while let Some((_, link, cpl)) = self.completions.pop_front_if(|c| c.0 <= self.cycle) {
             self.ep.send(link, cpl);
         }
-        let stall = (self.stall)(self.cycle);
+        let stall = self.stall.is_some_and(|stall| stall(self.cycle));
         let out = self.ep.cycle(stall);
         self.cycle += 1;
         let mut sent = Vec::new();
@@ -318,6 +342,14 @@ impl<C: Simulated> RootComplex<C> {
         let mut rx: Vec<Vec<u32>> = Vec::new();
         let start = self.cycle;
         while self.cycle == start || rx.len() < replies || (settle && self.busy()) {
+            if self.cycle != start {
+                let most = if rx.len() < replies {
+                    CPL_TIMEOUT
+                } else {
+                    CLKREQ_LIMIT
+                };
+                self.skip(start + most + 1);
+            }
             let elapsed = self.cycle - start;
             if rx.len() < replies && elapsed > CPL_TIMEOUT {
                 self.ep.flush_trace();

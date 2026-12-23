@@ -122,7 +122,8 @@ struct Server<C> {
 impl<C: Simulated> Server<C> {
     fn run(&mut self, events: &Receiver<Event>) {
         loop {
-            let event = if self.ep.busy() {
+            // A chip that waits for the host alone leaves the CPU to it.
+            let event = if self.ep.busy() && self.ep.wait() < u64::MAX {
                 match events.try_recv() {
                     Ok(e) => Some(e),
                     Err(TryRecvError::Empty) => None,
@@ -157,6 +158,9 @@ impl<C: Simulated> Server<C> {
             }
             if self.ep.busy() {
                 self.cycle();
+                if self.ep.wait() < u64::MAX {
+                    self.ep.skip(self.ep.wait());
+                }
             }
         }
     }

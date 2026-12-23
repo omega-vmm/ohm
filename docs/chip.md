@@ -82,9 +82,14 @@ ohm test --model
 ohm up --model
 ```
 
-[`accel0`](../examples/accel0/model/lib.rs) has one. A model is untimed: it
-is told the time, but the link takes none, so measure cycles on the RTL. It
-can't have an Ethernet port yet.
+[`accel0`](../examples/accel0/model/lib.rs) has one. It can't have an
+Ethernet port yet.
+
+A model that answers at once is untimed. To estimate how long the chip takes,
+have it put its answers in `Events` at the time each is due. PCI Express
+takes its own time, the same cycles as for RTL, and a test reads the time
+with `RootComplex::time`. Under Linux the guest's clock is not the
+simulation's, so measure in tests.
 
 `--model` on a chip written in Rust runs its `src/lib.rs` at transaction
 level.

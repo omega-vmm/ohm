@@ -77,7 +77,8 @@ pub struct Bus {
     irq: VecDeque<(u8, u8)>,
     config: Option<ConfigAccess>,
     config_data: Option<u32>,
-    /// The device has work in progress and needs its clock.
+    /// The device has work in progress and needs its clock. It does not to
+    /// wait for a burst's response, which the shell keeps it clocked for.
     pub busy: bool,
     /// The host has as many writes as it can hold: the device's wait.
     pub hold_writes: bool,
@@ -182,6 +183,17 @@ impl Bus {
         cfg.msix_table_size = self.msix_table_size;
     }
 
+    /// Whether anything is on it, either way.
+    fn traffic(&self) -> bool {
+        !(self.accesses.is_empty()
+            && self.results.is_empty()
+            && self.bursts.is_empty()
+            && self.responses.is_empty()
+            && self.irq.is_empty()
+            && self.config.is_none()
+            && self.config_data.is_none())
+    }
+
     /// The device has work in progress, or the shell work of it.
     pub fn pending(&self) -> bool {
         self.busy
@@ -210,6 +222,16 @@ pub trait Device: std::fmt::Debug + Sized + 'static {
     fn width(&self) -> usize {
         MAX_DWS
     }
+
+    /// While it is busy, the cycles before the next in which it does
+    /// something, if nothing comes on a bus. `TransactionBridge` skips them,
+    /// and any in which it is not busy.
+    fn wait(&self) -> u64 {
+        0
+    }
+
+    /// `cycles` cycles go by that are skipped.
+    fn skip(&mut self, _cycles: u64) {}
 
     fn flush_trace(&mut self) {}
 }
@@ -601,6 +623,11 @@ impl Requester {
             || self.atc.busy()
     }
 
+    /// How far it is with its bursts and requests.
+    fn at(&self) -> (usize, usize, u64) {
+        (self.queue.len(), self.flights.len(), self.rq.pushed())
+    }
+
     /// A burst's response.
     pub fn completion(&mut self) -> Option<Response> {
         self.done.pop_front()
@@ -833,6 +860,18 @@ pub struct AxiBridge<D> {
     bridges: [Bridge; MAX_LINKS],
 }
 
+/// What a cycle of `Bridge::pass` did.
+#[derive(Debug)]
+pub(crate) struct Passed {
+    /// The TLP the hard IP sent.
+    pub(crate) sent: Option<Vec<u32>>,
+    /// The shell or device has work in progress.
+    pub(crate) busy: bool,
+    /// The cycles before the next in which the shell does something, if the
+    /// device and the link do not.
+    pub(crate) wait: u64,
+}
+
 /// A link's half of the shell.
 #[derive(Debug, Default)]
 pub(crate) struct Bridge {
@@ -895,62 +934,68 @@ impl Bridge {
         }
     }
 
-    /// Without the clock: what the hard IP has for the device, on `bus`,
-    /// unless `stall`; returns the configuration.
-    pub(crate) fn receive(&mut self, bus: &mut Bus, hard_ip: &mut HardIp, stall: bool) -> CfgIn {
-        if stall {
-            return hard_ip.cfg_request();
-        }
-        let (cq, rc, cfg) = hard_ip.receive_packets(self.completer.cq_tready());
+    /// `cycle` in whole packets, between the hard IP, which gave `cfg`, and
+    /// `bus`: each takes the cycles its beats do.
+    pub(crate) fn pass(
+        &mut self,
+        bus: &mut Bus,
+        hard_ip: &mut HardIp,
+        cfg: &CfgIn,
+        stall: bool,
+    ) -> Passed {
+        let before = self.requester.at();
+        let mut moved = bus.traffic();
+        self.take(bus);
+        let irq = bus.take_interrupt();
+        let mut out = CfgOut {
+            flr_done: cfg.flr_in_process,
+            interrupt_msix_int: irq.is_some(),
+            interrupt_msi_function_number: irq.map_or(0, |(f, _)| f),
+            interrupt_msix_data: irq.map_or(0, |(_, v)| u32::from(v)),
+            ..CfgOut::default()
+        };
+        bus.config_out(&mut out);
+
         self.completer.mps = size_dws(cfg.max_payload);
-        for packet in rc {
-            (self.requester).receive(&packet.dws, cfg.ats_control_enable);
-        }
+        let (cq, rc) = hard_ip.pass(self.completer.cq_tready());
+        let cc = self.completer.cc.pass(!stall);
+        let rq = self.requester.rq.pass(!stall);
+        moved |= [&cq, &rc, &cc, &rq].iter().any(|p| p.is_some());
         if let Some((m, payload)) = cq.and_then(|cq| self.completer.receive(&cq))
             && m.code == INVALIDATE_REQUEST
         {
             self.requester.invalidate(&m, &payload);
         }
-        self.requester.answer();
+        if let Some(rc) = rc {
+            (self.requester).receive(&rc.dws, cfg.ats_control_enable);
+        }
+        self.requester.advance(cfg);
         self.give(bus);
-        cfg
+        let busy = self.busy(bus) || irq.is_some();
+        let sent = hard_ip.finish(cc, rq, &out, stall);
+
+        // The next cycle does as this one did, unless something moved in it
+        // or will in that.
+        moved |= stall || sent.is_some() || bus.traffic() || self.requester.at() != before;
+        let wait = if moved {
+            0
+        } else {
+            (hard_ip.wait(self.completer.cq_tready()))
+                .min(self.completer.cc.wait())
+                .min(self.requester.rq.wait())
+        };
+        Passed { sent, busy, wait }
     }
 
-    /// Without the clock: what the device did on `bus`, to the hard IP, on
-    /// the link unless `stall`. Interrupts follow the writes answered before
-    /// them.
-    pub(crate) fn send(&mut self, bus: &mut Bus, hard_ip: &mut HardIp, cfg: &CfgIn, stall: bool) {
-        self.take(bus);
-        self.requester.advance(cfg);
-        if !stall {
-            while let Some(cc) = self.completer.cc.take_packet() {
-                hard_ip.send_completion(&cc);
-            }
-            while let Some(rq) = self.requester.rq.take_packet() {
-                hard_ip.send_request(&rq);
-            }
-            self.requester.answer();
-        }
-        self.give(bus);
-        let mut out = CfgOut {
-            flr_done: cfg.flr_in_process,
-            ..CfgOut::default()
-        };
-        bus.config_out(&mut out);
-        hard_ip.configure(&out);
-        while let Some((func, vector)) = bus.take_interrupt() {
-            hard_ip.configure(&CfgOut {
-                interrupt_msix_int: true,
-                interrupt_msi_function_number: func,
-                interrupt_msix_data: vector.into(),
-                msix_table_size: out.msix_table_size,
-                ..CfgOut::default()
-            });
-        }
+    /// `cycles` cycles, of those `pass` said to wait.
+    pub(crate) fn skip(&mut self, hard_ip: &mut HardIp, cycles: u64) {
+        hard_ip.skip(self.completer.cq_tready(), cycles);
+        self.completer.cc.skip(cycles);
+        self.requester.rq.skip(cycles);
     }
 
     /// Whether the shell or device has work in progress on the link.
-    pub(crate) fn busy(&self, bus: &Bus) -> bool {
+    fn busy(&self, bus: &Bus) -> bool {
         bus.pending() || self.completer.busy() || self.requester.busy()
     }
 }

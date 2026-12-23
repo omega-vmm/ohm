@@ -63,10 +63,15 @@ pub mod rq_user {
     pub const LAST_BE: u32 = 4;
 }
 
+/// The beats a packet of `dws` takes.
+const fn beat_count(dws: &[u32]) -> usize {
+    dws.len().div_ceil(2)
+}
+
 /// The beats of a packet, `user` giving each one's `tuser` from its first
 /// DW's index and the number of DWs it carries.
 pub fn beats<F: Fn(usize, usize) -> u128>(dws: &[u32], user: F) -> Vec<Axis> {
-    let n = dws.len().div_ceil(2);
+    let n = beat_count(dws);
     (0..n)
         .map(|i| {
             let lanes = &dws[2 * i..dws.len().min(2 * i + 2)];
@@ -184,12 +189,15 @@ impl Interface for RcBeats {
 }
 
 /// Packets waiting to go out on interface `I`, and how many have gone: a
-/// beat at a time, by `front` and `take`, or whole, by `take_packet`.
+/// beat at a time, by `front` and `take`, or whole in as many cycles, by
+/// `pass`.
 #[derive(Debug)]
 pub struct Outbox<I> {
     packets: VecDeque<Packet>,
     /// The beats of the first packet still to go.
     beats: VecDeque<Axis>,
+    /// Those that `pass` has counted.
+    passed: usize,
     sent: u64,
     interface: PhantomData<I>,
 }
@@ -199,6 +207,7 @@ impl<I> Default for Outbox<I> {
         Self {
             packets: VecDeque::new(),
             beats: VecDeque::new(),
+            passed: 0,
             sent: 0,
             interface: PhantomData,
         }
@@ -242,12 +251,29 @@ impl<I: Interface> Outbox<I> {
         }
     }
 
-    /// The first packet, whole.
-    pub fn take_packet(&mut self) -> Option<Packet> {
-        let packet = self.packets.pop_front()?;
-        self.beats.clear();
+    /// A cycle, in which a beat of the first packet goes if `tready`: the
+    /// packet, if that was its last.
+    pub fn pass(&mut self, tready: bool) -> Option<Packet> {
+        let beats = beat_count(&self.packets.front()?.dws);
+        self.passed += usize::from(tready);
+        if self.passed < beats {
+            return None;
+        }
+        self.passed = 0;
         self.sent += 1;
-        Some(packet)
+        self.packets.pop_front()
+    }
+
+    /// The cycles of `pass` before the one that gives a packet.
+    pub fn wait(&self) -> u64 {
+        (self.packets.front()).map_or(u64::MAX, |p| (beat_count(&p.dws) - self.passed - 1) as u64)
+    }
+
+    /// `cycles` cycles of `pass`, of those of `wait`.
+    pub fn skip(&mut self, cycles: u64) {
+        if !self.is_empty() {
+            self.passed += cycles as usize;
+        }
     }
 }
 

@@ -1,11 +1,13 @@
 //! The AXI bridge at transaction level (TLM): a `Device` on its links'
-//! TLPs without a clock, to simulate a device in Rust many times faster.
+//! TLPs without the beats between, to simulate one in Rust many times
+//! faster.
 //!
 //! `TransactionBridge` has the hard IP, completer and requester that a chip
 //! on `AxiBridge` has, but hands whole packets between them, where that
-//! sends each beat by beat on the user interface (`axis`). A device sees
-//! the same `Bus` and the host the same TLPs, though not when: it is
-//! untimed, and a step does what takes the clocked bridge many cycles.
+//! sends each beat by beat on the user interface (`axis`). A packet still
+//! takes as many cycles as it has beats, so the device and the host see
+//! each thing in the very cycle they do on `AxiBridge`; but the cycles in
+//! which all there is to do is wait go by at once.
 
 use crate::Links;
 use crate::bridge::{Bridge, Bus, Device, fn_active};
@@ -40,8 +42,6 @@ impl<D: Device> Simulated for TransactionBridge<D> {
         (self.device).cycle(&mut self.buses[..D::LINKS.len()], EthIn::default());
     }
 
-    /// The TLPs the link has for the device reach it, it has a cycle, and
-    /// what it did goes on the link.
     fn step(
         &mut self,
         hard_ips: &mut [HardIp],
@@ -49,32 +49,48 @@ impl<D: Device> Simulated for TransactionBridge<D> {
         stall: bool,
         eth: EthIn,
     ) -> Step {
+        let links = hard_ips.len();
         let mut cfgs = [None; MAX_LINKS];
         for (i, hard_ip) in hard_ips.iter_mut().enumerate() {
-            let (bus, bridge) = (&mut self.buses[i], &mut self.bridges[i]);
+            let bus = &mut self.buses[i];
             if held[i] {
-                (*bus, *bridge) = Default::default();
+                (*bus, self.bridges[i]) = Default::default();
                 continue;
             }
-            let cfg = bridge.receive(bus, hard_ip, stall);
+            hard_ip.arrive(stall);
+            let cfg = hard_ip.cfg_request();
             bus.set_state(true, fn_active(D::LINKS[i], &cfg));
             bus.config_in(&cfg);
             cfgs[i] = Some(cfg);
         }
         let mut step = Step {
-            eth: (self.device).cycle(&mut self.buses[..hard_ips.len()], eth),
+            eth: (self.device).cycle(&mut self.buses[..links], eth),
+            wait: u64::MAX,
             ..Step::default()
         };
         for (i, hard_ip) in hard_ips.iter_mut().enumerate() {
-            let Some(cfg) = cfgs[i] else { continue };
-            let (bus, bridge) = (&mut self.buses[i], &mut self.bridges[i]);
-            bridge.send(bus, hard_ip, &cfg, stall);
-            step.clkreq |= bridge.busy(bus);
-            if !stall {
-                step.sent.extend(hard_ip.sent().map(|tlp| (i, tlp)));
-            }
+            let Some(cfg) = cfgs[i] else {
+                step.wait = 0;
+                continue;
+            };
+            let passed = self.bridges[i].pass(&mut self.buses[i], hard_ip, &cfg, stall);
+            step.clkreq |= passed.busy;
+            step.wait = step.wait.min(passed.wait);
+            step.sent.extend(passed.sent.map(|tlp| (i, tlp)));
+        }
+        if D::ETH && step.clkreq {
+            step.wait = 0;
+        } else if self.buses[..links].iter().any(|b| b.busy) {
+            step.wait = step.wait.min(self.device.wait());
         }
         step
+    }
+
+    fn skip(&mut self, hard_ips: &mut [HardIp], cycles: u64) {
+        for (bridge, hard_ip) in self.bridges.iter_mut().zip(hard_ips) {
+            bridge.skip(hard_ip, cycles);
+        }
+        self.device.skip(cycles);
     }
 
     fn flush_trace(&mut self) {
