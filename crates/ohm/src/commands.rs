@@ -11,13 +11,14 @@ use ohm_toolchain::Component;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-/// Lints the chip's RTL with Verilator, if it has any, and its Rust with
-/// Clippy.
-pub(crate) fn check(kit: &Kit, project: &Project) -> Result<()> {
+/// Lints the chip's RTL with Verilator, if it has any, and its Rust, its
+/// model's too, with Clippy.
+pub(crate) fn check(kit: &Kit, project: Project) -> Result<()> {
     project::install(kit, &[Component::Cad, Component::Rdl])?;
     let start = Instant::now();
     ui::status("Checking", project.name());
-    if !project.chip.rust() {
+    let rtl = !project.chip.rust() && !project.chip.only_model();
+    if rtl {
         let sources = project.sources(kit)?;
         status(
             Command::new(kit.tool(Tool::Verilator)?)
@@ -26,11 +27,23 @@ pub(crate) fn check(kit: &Kit, project: &Project) -> Result<()> {
                 .args(["--top-module", project.name()]),
         )?;
     }
-    status(
+    let clippy = |project: &Project| {
+        status(
+            project
+                .cargo(kit, &["clippy", "--quiet", "--all-targets"])
+                .args(["--", "-D", "warnings"]),
+        )
+    };
+    if !project.chip.only_model() {
+        clippy(&project)?;
+    }
+    let project = if project.chip.model().is_some() {
+        let project = project.of_model(kit)?;
+        clippy(&project)?;
         project
-            .cargo(kit, &["clippy", "--quiet", "--all-targets"])
-            .args(["--", "-D", "warnings"]),
-    )?;
+    } else {
+        project
+    };
     ui::status(
         "Finished",
         &format!("{} has no warnings ({})", project.name(), ui::since(start)),

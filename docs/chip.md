@@ -67,6 +67,28 @@ same shell in RTL, and passes the same tests.
 `ohm new mychip --template rust` writes the logic in Rust instead, in
 `src/lib.rs`.
 
+## Model
+
+A chip can have a model in Rust, in `model/lib.rs`: a type named after it,
+which implements [`ohm_sim::model::Model`](../crates/ohm-sim/src/model.rs).
+It is at transaction level, what SystemC calls TLM: it sees whole reads and
+writes and has no clock, so a DMA simulates many times faster.
+
+Write one before the RTL, to try a design and start on its driver, or beside
+it. `--model` builds the chip from it, and the same tests and driver run:
+
+```sh
+ohm test --model
+ohm up --model
+```
+
+[`accel0`](../examples/accel0/model/lib.rs) has one. A model is untimed: it
+is told the time, but the link takes none, so measure cycles on the RTL. It
+can't have an Ethernet port yet.
+
+`--model` on a chip written in Rust runs its `src/lib.rs` at transaction
+level.
+
 ## Driver
 
 A chip that no driver in Linux binds keeps its own in `driver/`, as a

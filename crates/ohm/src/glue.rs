@@ -22,23 +22,40 @@ const DEV_DEPENDENCIES: &[&str] = &[
     "virtio-host",
 ];
 
-/// Writes the crate of `chip` in `dir`, built from `netlist` if there is
-/// one and not its RTL, and returns its manifest. Files that would not
-/// change are left alone, so that Cargo rebuilds nothing.
-pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path, netlist: Option<&Path>) -> Result<PathBuf> {
+/// What a chip's crate is built from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Logic<'a> {
+    /// The chip's RTL, or its device in Rust.
+    Own,
+    /// The netlist Yosys made of its RTL.
+    Netlist(&'a Path),
+    /// Its model, or its device in Rust, at transaction level.
+    Model,
+}
+
+/// Writes the crate of `chip` in `dir`, built from `logic`, and returns its
+/// manifest. Files that would not change are left alone, so that Cargo
+/// rebuilds nothing.
+pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path, logic: Logic<'_>) -> Result<PathBuf> {
     let name = &chip.name;
+    let at = chip.dir.display().to_string();
+    let config = &chip.config;
+    let build = match logic {
+        Logic::Own => format!("build_in({at:?}, {config:?}, None)"),
+        Logic::Netlist(n) => {
+            let netlist = n.display().to_string();
+            format!("build_in({at:?}, {config:?}, Some({netlist:?}))")
+        }
+        Logic::Model => format!("build_model({at:?}, {config:?})"),
+    };
     update(
         &dir.join("build.rs"),
-        &format!(
-            "fn main() {{\n    ohm_build::build_in({:?}, {:?}, {:?});\n}}\n",
-            chip.dir.display().to_string(),
-            chip.config,
-            netlist.map(|n| n.display().to_string())
-        ),
+        &format!("fn main() {{\n    ohm_build::{build};\n}}\n"),
     )?;
     let mut lib = "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n".to_owned();
-    if chip.rust() {
-        let device = chip.dir.join("src/lib.rs");
+    let model = chip.model().filter(|_| matches!(logic, Logic::Model));
+    let device = chip.rust().then(|| chip.dir.join("src/lib.rs"));
+    if let Some(device) = model.or(device) {
         write!(
             lib,
             "\n#[path = {:?}]\nmod device;\n",
@@ -53,7 +70,7 @@ pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path, netlist: Option<&Path>) 
         ),
     )?;
     let manifest = dir.join("Cargo.toml");
-    update(&manifest, &cargo_toml(kit, chip, dir, netlist.is_some())?)?;
+    update(&manifest, &cargo_toml(kit, chip, dir, logic)?)?;
     // The versions the kit is tested with, each time they change.
     let kit_lock = std::fs::read_to_string(kit.root.join("Cargo.lock"))?;
     let copied = dir.join("Cargo.lock.kit");
@@ -65,12 +82,13 @@ pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path, netlist: Option<&Path>) 
 }
 
 /// The name of the server that the crate in `dir` builds. A netlist's is not
-/// the chip's, as another copy of the chip, built at once, would replace it.
-pub(crate) fn server_name(chip: &Chip, dir: &Path, netlist: bool) -> String {
-    if netlist {
-        format!("{}-{}", chip.name, id(dir))
-    } else {
-        chip.name.clone()
+/// the chip's, as another copy of the chip, built at once, would replace it;
+/// nor is a model's, which would replace the chip's own.
+pub(crate) fn server_name(chip: &Chip, dir: &Path, logic: Logic<'_>) -> String {
+    match logic {
+        Logic::Own => chip.name.clone(),
+        Logic::Netlist(_) => format!("{}-{}", chip.name, id(dir)),
+        Logic::Model => format!("{}-model", chip.name),
     }
 }
 
@@ -81,7 +99,7 @@ fn id(dir: &Path) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path, netlist: bool) -> Result<String> {
+fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path, logic: Logic<'_>) -> Result<String> {
     let path = kit.root.join("Cargo.toml");
     let workspace: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)
         .with_context(|| path.display().to_string())?;
@@ -112,7 +130,7 @@ fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path, netlist: bool) -> Result<Strin
     };
 
     let name = &chip.name;
-    let server = server_name(chip, dir, netlist);
+    let server = server_name(chip, dir, logic);
     // Cargo names what it builds by a package's name and version, and not
     // where it is. Copies of a chip share its target directory, and without
     // this one's tests could be replaced by another's before they are run.

@@ -1,7 +1,8 @@
 //! The chip ohm works on, and where what it builds of it goes.
 
-use crate::{glue, ui};
-use anyhow::{Context, Result};
+use crate::glue::{self, Logic};
+use crate::ui;
+use anyhow::{Context, Result, ensure};
 use ohm_build::{Chip, Fetch, Kit, Sources};
 use ohm_toolchain::Component;
 use std::path::{Path, PathBuf};
@@ -29,10 +30,10 @@ impl Project {
         let chip = chip(dir, config)?;
         resolve(kit, &chip.dir)?;
         let out = chip.out();
-        let manifest = glue::write(kit, &chip, &out.join("crate"), None)?;
+        let manifest = glue::write(kit, &chip, &out.join("crate"), Logic::Own)?;
         let target = std::env::var_os("CARGO_TARGET_DIR")
             .map_or_else(|| kit.root.join("target"), PathBuf::from);
-        let server = glue::server_name(&chip, &out.join("crate"), false);
+        let server = glue::server_name(&chip, &out.join("crate"), Logic::Own);
         Ok(Self {
             chip,
             manifest,
@@ -45,9 +46,30 @@ impl Project {
     /// The same chip, built from `netlist`, what Yosys made of it, and not
     /// from its RTL.
     pub(crate) fn of_netlist(self, kit: &Kit, netlist: &Path) -> Result<Self> {
-        let dir = self.out.join("crate-netlist");
-        let manifest = glue::write(kit, &self.chip, &dir, Some(netlist))?;
-        let server = glue::server_name(&self.chip, &dir, true);
+        self.of(kit, "crate-netlist", Logic::Netlist(netlist))
+    }
+
+    /// The same chip at transaction level, built from its model, or from its
+    /// device if it is written in Rust.
+    pub(crate) fn of_model(self, kit: &Kit) -> Result<Self> {
+        ensure!(
+            self.chip.model().is_some() || self.chip.rust(),
+            "{} has no model: write one in model/lib.rs",
+            self.name()
+        );
+        ensure!(
+            self.chip.model().is_none() || !self.chip.manifest.ethernet,
+            "{}: a model has no Ethernet port yet",
+            self.name()
+        );
+        self.of(kit, "crate-model", Logic::Model)
+    }
+
+    /// The same chip, built from `logic` by a crate in `dir` of its `out`.
+    fn of(self, kit: &Kit, dir: &str, logic: Logic<'_>) -> Result<Self> {
+        let dir = self.out.join(dir);
+        let manifest = glue::write(kit, &self.chip, &dir, logic)?;
+        let server = glue::server_name(&self.chip, &dir, logic);
         Ok(Self {
             manifest,
             server,
