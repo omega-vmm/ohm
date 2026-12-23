@@ -9,3 +9,4 @@ target/
 Module.symvers
 modules.order
 compile_commands.json
+__pycache__/
