@@ -164,7 +164,8 @@ impl Toolchain {
             .map_err(|e| fail(e.to_string()))?;
         let dir = file.parent().unwrap_or(&file);
         fs::create_dir_all(dir).map_err(io(dir))?;
-        let partial = file.with_extension("part");
+        // This process's own, as another may be at the same file.
+        let partial = file.with_extension(format!("{}.part", std::process::id()));
         let mut out = BufWriter::new(File::create(&partial).map_err(io(&partial))?);
         let mut body = response.into_body().into_reader();
         let mut hasher = sha2::Sha256::new();
