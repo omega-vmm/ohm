@@ -261,6 +261,10 @@ fn a_translation_an_invalidation_overtakes_goes_unused() {
         data: vec![1],
         be: [0xf; 2],
     });
+    // The Translation Request goes, and its completion is still to come.
+    rc.set_latency(100);
+    rc.run_for(50);
+    assert_eq!(rc.upstream().ta.requests.len(), 1);
     invalidate(&mut rc, EP_BDF, 4, LOW, 0x1000);
     assert_eq!(rc.upstream().ta.requests.len(), 1);
     assert_eq!(rc.upstream().ta.completions, [(EP_BDF, 1 << 4)]);

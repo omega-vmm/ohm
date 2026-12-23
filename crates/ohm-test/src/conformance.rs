@@ -1,20 +1,20 @@
 use crate::link::PcieLink;
 use crate::rc::{EP_BDF, RootComplex};
 use ohm_sim::Identity;
-use ohm_sim::chip::Chip;
 use ohm_sim::config::{
     ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
+use ohm_sim::endpoint::Simulated;
 use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, BAR0 as BAR0_REG, Bdf, CMD_MEM};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 
-fn rc<C: Chip>() -> RootComplex<C> {
+fn rc<C: Simulated>() -> RootComplex<C> {
     RootComplex::new(C::new(None, &[]))
 }
 
-pub fn enumeration<C: Chip>() {
+pub fn enumeration<C: Simulated>() {
     let rc = &mut rc::<C>();
     let id = &C::LINKS[0][0];
     assert_eq!(rc.cfg_read(spec::ID), id.id(), "vendor/device id");
@@ -90,7 +90,7 @@ pub fn enumeration<C: Chip>() {
     extended_capabilities(rc, C::LINKS[0]);
 }
 
-fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, pfs: &[Identity]) {
+fn extended_capabilities<C: Simulated>(rc: &mut RootComplex<C>, pfs: &[Identity]) {
     let id = &pfs[0];
     let multi = pfs.len() > 1;
     let ext: Vec<_> = spec::ext_caps(|reg| rc.cfg_read(reg)).collect();
@@ -128,7 +128,7 @@ fn extended_capabilities<C: Chip>(rc: &mut RootComplex<C>, pfs: &[Identity]) {
 
 /// The PFs are functions 0 and on, each with its own identity, which a host
 /// finds by the Multi-Function Device bit, or by ARI's Next Function Number.
-pub fn each_pf_presents_itself<C: Chip>() {
+pub fn each_pf_presents_itself<C: Simulated>() {
     let rc = &mut rc::<C>();
     let pfs = C::LINKS[0];
     let multi = pfs.len() > 1;
@@ -147,7 +147,7 @@ pub fn each_pf_presents_itself<C: Chip>() {
     }
 }
 
-pub fn bar_sizing<C: Chip>() {
+pub fn bar_sizing<C: Simulated>() {
     let rc = &mut rc::<C>();
     let id = &C::LINKS[0][0];
     assert_eq!(
@@ -178,7 +178,7 @@ pub fn bar_sizing<C: Chip>() {
     assert_eq!(rc.cfg_read(spec::BAR0), BAR0 as u32);
 }
 
-pub fn completer_id_is_captured_from_config_write<C: Chip>() {
+pub fn completer_id_is_captured_from_config_write<C: Simulated>() {
     let rc = &mut rc::<C>();
     let read_id = Request::CfgRd {
         bdf: EP_BDF,
@@ -192,7 +192,7 @@ pub fn completer_id_is_captured_from_config_write<C: Chip>() {
     assert_eq!(cpl.completer, EP_BDF);
 }
 
-pub fn other_functions_are_unsupported<C: Chip>() {
+pub fn other_functions_are_unsupported<C: Simulated>() {
     let rc = &mut rc::<C>();
     let bdf = Bdf::new(1, 0, C::LINKS[0].len() as u8);
     let cpl = rc
@@ -206,7 +206,7 @@ pub fn other_functions_are_unsupported<C: Chip>() {
     assert!(cpl.data.is_empty());
 }
 
-pub fn nonzero_last_be_is_unsupported<C: Chip>() {
+pub fn nonzero_last_be_is_unsupported<C: Simulated>() {
     let rc = &mut rc::<C>();
     let read_id = Request::CfgRd {
         bdf: EP_BDF,
@@ -220,7 +220,7 @@ pub fn nonzero_last_be_is_unsupported<C: Chip>() {
     assert_eq!(cpl.status, CplStatus::UnsupportedRequest);
 }
 
-pub fn unexpected_completions_are_dropped<C: Chip>() {
+pub fn unexpected_completions_are_dropped<C: Simulated>() {
     let rc = &mut rc::<C>();
     let cpld = Completion {
         completer: ROOT,
@@ -241,7 +241,7 @@ pub fn unexpected_completions_are_dropped<C: Chip>() {
     assert_eq!(ids.unwrap().status, CplStatus::Success);
 }
 
-pub fn mmio_requires_memory_space_enable<C: Chip>() {
+pub fn mmio_requires_memory_space_enable<C: Simulated>() {
     let rc = &mut rc::<C>();
     let read = Request::mem_rd(BAR0, 0xf);
     rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32);
@@ -252,7 +252,7 @@ pub fn mmio_requires_memory_space_enable<C: Chip>() {
     assert_eq!(cpl.status, CplStatus::Success);
 }
 
-pub fn mmio_outside_bar_is_unsupported<C: Chip>() {
+pub fn mmio_outside_bar_is_unsupported<C: Simulated>() {
     let rc = &mut rc::<C>();
     let id = &C::LINKS[0][0];
     enable_bar0(rc);
@@ -265,7 +265,7 @@ pub fn mmio_outside_bar_is_unsupported<C: Chip>() {
     }
 }
 
-pub fn partial_read_completion_fields<C: Chip>() {
+pub fn partial_read_completion_fields<C: Simulated>() {
     let rc = &mut rc::<C>();
     enable_bar0(rc);
     let cpl = rc.request(&Request::mem_rd(BAR0, 0b1100)).unwrap();
@@ -277,7 +277,7 @@ pub fn partial_read_completion_fields<C: Chip>() {
 /// Across a PCI Express link, on a Unix socket and on TCP, the chip
 /// completes configuration requests as the bus it is on, decodes BAR0 once
 /// memory is enabled, and comes out of reset as it went in.
-pub fn pcie_link<C: Chip>() {
+pub fn pcie_link<C: Simulated>() {
     let id = &C::LINKS[0][0];
     for mut t in [PcieLink::unix::<C>(), PcieLink::tcp::<C>()] {
         assert_eq!(t.cfg_read(0), id.id());
@@ -294,7 +294,7 @@ pub fn pcie_link<C: Chip>() {
 }
 
 /// Each of the chip's links presents its function, and resets alone.
-pub fn pcie_links<C: Chip>() {
+pub fn pcie_links<C: Simulated>() {
     let mut links = PcieLink::unix_links::<C>();
     for (t, pfs) in links.iter_mut().zip(C::LINKS) {
         assert_eq!(t.cfg_read(0), pfs[0].id());

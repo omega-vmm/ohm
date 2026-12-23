@@ -1,8 +1,7 @@
 use crate::mem::Memory;
 use log::{debug, warn};
-use ohm_sim::chip::Chip;
 use ohm_sim::config;
-use ohm_sim::endpoint::Endpoint;
+use ohm_sim::endpoint::{Endpoint, Simulated};
 use ohm_sim::eth;
 use pci_host::{BAR0, Function, MSI_WINDOW, Wire, iova};
 use pci_spec::{self as spec, Bdf};
@@ -104,7 +103,7 @@ impl TranslationAgent {
     }
 }
 
-impl<C: Chip> RootComplex<C> {
+impl<C: Simulated> RootComplex<C> {
     pub fn new(chip: C) -> Self {
         Self {
             ep: Endpoint::new(chip),
@@ -214,8 +213,7 @@ impl<C: Chip> RootComplex<C> {
         let out = self.ep.cycle(stall);
         self.cycle += 1;
         let mut sent = Vec::new();
-        for (link, tlp) in out.into_iter().enumerate() {
-            let Some(tlp) = tlp else { continue };
+        for (link, tlp) in out {
             if tlp::is_completion(&tlp) {
                 sent.push((link, tlp));
                 continue;
@@ -448,7 +446,7 @@ impl Host for Upstream {
 
 /// The selected link's function, which reaches the RAM at `HOST` that
 /// `memory` maps at `IOVA`.
-impl<C: Chip> Function for RootComplex<C> {
+impl<C: Simulated> Function for RootComplex<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
         self.cfg_read_of(0, reg)
     }
@@ -478,7 +476,7 @@ impl<C: Chip> Function for RootComplex<C> {
     }
 }
 
-impl<C: Chip> Wire for RootComplex<C> {
+impl<C: Simulated> Wire for RootComplex<C> {
     fn arrive(&mut self, frame: &[u8]) {
         self.ep.eth.push(frame.to_vec());
         self.run();
@@ -507,7 +505,7 @@ pub struct Port<C> {
     bar0: u32,
 }
 
-impl<C: Chip> Port<C> {
+impl<C: Simulated> Port<C> {
     /// The first PF on each of the chip's links.
     pub fn all(rc: RootComplex<C>) -> Vec<Self> {
         let rc = Rc::new(RefCell::new(rc));
@@ -573,7 +571,7 @@ impl<C: Chip> Port<C> {
     }
 }
 
-impl<C: Chip> Function for Port<C> {
+impl<C: Simulated> Function for Port<C> {
     fn cfg_read(&mut self, reg: u16) -> u32 {
         let (pf, vf) = self.locate();
         match reg {
@@ -623,7 +621,7 @@ impl<C: Chip> Function for Port<C> {
     }
 }
 
-impl<C: Chip> Wire for Port<C> {
+impl<C: Simulated> Wire for Port<C> {
     fn arrive(&mut self, frame: &[u8]) {
         self.rc().arrive(frame);
     }

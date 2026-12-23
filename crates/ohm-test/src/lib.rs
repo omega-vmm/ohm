@@ -23,12 +23,12 @@ pub use app::{App, AppReq, Dma, IDENTITY, SECOND};
 pub use grade::{metric, period_ps, seed};
 pub use link::PcieLink;
 
-use ohm_sim::chip::Chip;
+use ohm_sim::endpoint::Simulated;
 use pci_host::{HOST_SIZE, IOVA};
 use rc::{Port, RootComplex};
 
 /// An endpoint with BAR0 on.
-pub fn endpoint<C: Chip>() -> RootComplex<C> {
+pub fn endpoint<C: Simulated>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None, &[]));
     pci_host::enable_bar0(&mut rc);
     rc
@@ -36,7 +36,7 @@ pub fn endpoint<C: Chip>() -> RootComplex<C> {
 
 /// An endpoint with BAR0 and bus mastering on, which reaches the host's RAM
 /// at `IOVA`, where `Function` puts it.
-pub fn master<C: Chip>() -> RootComplex<C> {
+pub fn master<C: Simulated>() -> RootComplex<C> {
     let mut rc = function();
     pci_host::enable_bar0(&mut rc);
     pci_host::enable_master(&mut rc);
@@ -45,7 +45,7 @@ pub fn master<C: Chip>() -> RootComplex<C> {
 
 /// Chip `C` out of reset, as `Function` has it: on each link, it reaches
 /// the RAM of the link's host at `IOVA`.
-pub fn function<C: Chip>() -> RootComplex<C> {
+pub fn function<C: Simulated>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None, &[]));
     for link in 0..C::LINKS.len() {
         rc.select(link);
@@ -56,7 +56,7 @@ pub fn function<C: Chip>() -> RootComplex<C> {
 }
 
 /// `ports`, the VFs of each link's first PF enabled; `Port::function` gives each.
-pub fn vfs<C: Chip>() -> Vec<Port<C>> {
+pub fn vfs<C: Simulated>() -> Vec<Port<C>> {
     let mut ports = ports::<C>();
     for (port, pfs) in ports.iter_mut().zip(C::LINKS) {
         if pfs[0].total_vfs != 0 {
@@ -68,6 +68,6 @@ pub fn vfs<C: Chip>() -> Vec<Port<C>> {
 }
 
 /// `function`, a port on each link.
-pub fn ports<C: Chip>() -> Vec<Port<C>> {
+pub fn ports<C: Simulated>() -> Vec<Port<C>> {
     Port::all(function())
 }

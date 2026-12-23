@@ -134,6 +134,19 @@ impl HardIp {
         {
             self.receive(&tlp);
         }
+        let cfg = self.cfg_request();
+        LinkIn {
+            rst_n: true,
+            cq: self.cq.front(),
+            cc_tready: !stall,
+            rq_tready: !stall,
+            rc: self.rc.front(),
+            cfg,
+        }
+    }
+
+    /// `cfg_in`, with the `cfg_ext` request there is.
+    pub(crate) fn cfg_request(&mut self) -> CfgIn {
         let mut cfg = self.cfg_in();
         if let Some(read) = &mut self.ext_read
             && !read.asked
@@ -150,14 +163,7 @@ impl HardIp {
             cfg.ext_write_byte_enable = w.be;
             cfg.ext_write_data = w.data;
         }
-        LinkIn {
-            rst_n: true,
-            cq: self.cq.front(),
-            cc_tready: !stall,
-            rq_tready: !stall,
-            rc: self.rc.front(),
-            cfg,
-        }
+        cfg
     }
 
     /// The chip's outputs in the cycle of `input`; returns the TLP the hard
@@ -177,17 +183,58 @@ impl HardIp {
         {
             self.request(&rq);
         }
-        if out.cfg.ext_read_data_valid
-            && let Some(read) = self.ext_read.take()
-        {
-            let data = vec![out.cfg.ext_read_data];
-            self.complete_request(read.func, &read.header, CplStatus::Success, 4, 0, data);
-        }
-        self.update_config(&out.cfg);
+        self.configure(&out.cfg);
         if stall {
             return None;
         }
         self.outbound.pop_front()
+    }
+
+    /// Without the clock: the TLPs waiting, up to one that is not a
+    /// completion, or, unless the user is `ready` for it, before it. Gives
+    /// their packets, on CQ and RC, and the configuration they leave.
+    pub(crate) fn receive_packets(&mut self, ready: bool) -> (Option<Packet>, Vec<Packet>, CfgIn) {
+        while self.ext_read.is_none()
+            && let Some(tlp) = self.inbound.front()
+        {
+            let completion = tlp::is_completion(tlp);
+            if !completion && !ready {
+                break;
+            }
+            let tlp = self.inbound.pop_front().unwrap();
+            self.receive(&tlp);
+            if !completion {
+                break;
+            }
+        }
+        let rc = std::iter::from_fn(|| self.rc.take_packet()).collect();
+        (self.cq.take_packet(), rc, self.cfg_request())
+    }
+
+    /// Without the clock: a packet from CC.
+    pub(crate) fn send_completion(&mut self, packet: &Packet) {
+        self.complete(packet);
+    }
+
+    /// Without the clock: a packet from RQ.
+    pub(crate) fn send_request(&mut self, packet: &Packet) {
+        self.request(packet);
+    }
+
+    /// Without the clock: every TLP sent.
+    pub(crate) fn sent(&mut self) -> impl Iterator<Item = Vec<u32>> + '_ {
+        self.outbound.drain(..)
+    }
+
+    /// The chip's outputs on the configuration sideband.
+    pub(crate) fn configure(&mut self, cfg: &CfgOut) {
+        if cfg.ext_read_data_valid
+            && let Some(read) = self.ext_read.take()
+        {
+            let data = vec![cfg.ext_read_data];
+            self.complete_request(read.func, &read.header, CplStatus::Success, 4, 0, data);
+        }
+        self.update_config(cfg);
     }
 
     /// The chip's FLR, MSI-X and Table Size outputs, and the MSI-X messages

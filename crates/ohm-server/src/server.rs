@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use log::info;
-use ohm_sim::chip::Chip;
+use ohm_sim::endpoint::Simulated;
 use pcie_link::Addr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -36,7 +36,7 @@ fn plusarg(arg: &str) -> Result<String, &'static str> {
 }
 
 /// Serves chip `C` as its command line says: a chip's `main`.
-pub fn main<C: Chip>() -> ExitCode {
+pub fn main<C: Simulated>() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let argv0 = std::env::args_os().next().map(PathBuf::from);
     let name = argv0.as_deref().and_then(Path::file_name);
@@ -52,7 +52,7 @@ pub fn main<C: Chip>() -> ExitCode {
     }
 }
 
-fn serve<C: Chip>(args: Args) -> Result<()> {
+fn serve<C: Simulated>(args: Args) -> Result<()> {
     let links = C::LINKS.len();
     if args.pcie_link.len() != links {
         bail!("give a --pcie-link for each link: the chip has {links}");

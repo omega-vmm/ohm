@@ -5,6 +5,9 @@
 //! ports: `bridge::AxiBridge`, `pcie_axi_bridge`, or a shell of its own. A
 //! device is Rust, or an RTL `rtl::Core`, which `ohm-build` builds.
 //!
+//! `transaction::TransactionBridge` puts a device on its links without a clock, many times
+//! faster, for a device in Rust whose cycles nobody counts.
+//!
 //! A chip may have several links, each to a hard IP of its own; `eth::Link`
 //! carries the frames of its Ethernet port. `ohm-test` puts a chip under a
 //! simulated root complex.
@@ -19,6 +22,7 @@ pub mod endpoint;
 pub mod eth;
 pub mod hard_ip;
 pub mod rtl;
+pub mod transaction;
 
 /// The PFs on each of a chip's links, link 0's first.
 pub type Links = &'static [&'static [Identity]];

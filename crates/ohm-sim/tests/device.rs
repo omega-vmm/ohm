@@ -1,10 +1,12 @@
-//! A device in Rust on the shell in Rust: a DMA engine that copies `LEN`
+//! A device in Rust on the shells in Rust, with a clock and without: a DMA engine that copies `LEN`
 //! DWs from `SRC` to `DST` when `CTRL` is written, then raises MSI-X vector
 //! 0. No RTL is involved.
 
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
+use ohm_sim::endpoint::Simulated;
+use ohm_sim::transaction::TransactionBridge;
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::RootComplex;
 use pci_host::{BAR0, Function, HOST, enable_msix, iova};
@@ -105,11 +107,20 @@ impl Device for Copier {
     }
 }
 
-type Chip = AxiBridge<Copier>;
+type Clocked = AxiBridge<Copier>;
+type Transaction = TransactionBridge<Copier>;
 
-ohm_test::conformance!(Chip);
+mod clocked {
+    use super::*;
+    ohm_test::conformance!(Clocked);
+}
 
-fn copy(rc: &mut RootComplex<Chip>, src: u64, dst: u64, len: u32) -> u32 {
+mod transaction {
+    use super::*;
+    ohm_test::conformance!(Transaction);
+}
+
+fn copy<C: Simulated>(rc: &mut RootComplex<C>, src: u64, dst: u64, len: u32) -> u32 {
     for (reg, value) in [(SRC, src), (DST, dst)] {
         rc.mem_write(BAR0 + reg, 0xf, value as u32);
         rc.mem_write(BAR0 + reg + 4, 0xf, (value >> 32) as u32);
@@ -122,7 +133,12 @@ fn copy(rc: &mut RootComplex<Chip>, src: u64, dst: u64, len: u32) -> u32 {
 
 #[test]
 fn copies_then_interrupts() {
-    let mut rc = ohm_test::master::<Chip>();
+    copies::<Clocked>();
+    copies::<Transaction>();
+}
+
+fn copies<C: Simulated>() {
+    let mut rc = ohm_test::master::<C>();
     enable_msix(&mut rc);
     let data: Vec<u8> = (0..=255).collect();
     rc.ram_write(HOST, &data);
@@ -136,7 +152,12 @@ fn copies_then_interrupts() {
 
 #[test]
 fn without_bus_mastering_the_copy_fails() {
-    let mut rc = ohm_test::endpoint::<Chip>();
+    fails::<Clocked>();
+    fails::<Transaction>();
+}
+
+fn fails<C: Simulated>() {
+    let mut rc = ohm_test::endpoint::<C>();
     assert_eq!(copy(&mut rc, HOST, HOST + 0x1000, 1), STATUS_ERR);
     assert!(rc.take_msis().is_empty());
 }

@@ -1,5 +1,5 @@
 use crate::rc::EP_BDF;
-use ohm_sim::chip::Chip;
+use ohm_sim::endpoint::Simulated;
 use pci_host::{Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW};
 use pci_spec::Bdf;
 use pcie_link::tlp::{CplStatus, Request};
@@ -89,19 +89,19 @@ impl Host for Upstream {
 
 impl PcieLink {
     /// Link 0, on a Unix socket; the chip's other links are closed.
-    pub fn unix<C: Chip>() -> Self {
+    pub fn unix<C: Simulated>() -> Self {
         Self::unix_links::<C>().swap_remove(0)
     }
 
     /// Link 0, on an ephemeral loopback port; the chip's other links are
     /// closed.
-    pub fn tcp<C: Chip>() -> Self {
+    pub fn tcp<C: Simulated>() -> Self {
         let addrs = vec![Addr::Tcp("127.0.0.1:0".into()); C::LINKS.len()];
         Self::on::<C>(&addrs).swap_remove(0)
     }
 
     /// Each of the chip's links, on a Unix socket.
-    pub fn unix_links<C: Chip>() -> Vec<Self> {
+    pub fn unix_links<C: Simulated>() -> Vec<Self> {
         let socks: Vec<_> = C::LINKS.iter().map(|_| temp_socket("pcie-link")).collect();
         let addrs: Vec<_> = socks.iter().cloned().map(Addr::Unix).collect();
         let mut links = Self::on::<C>(&addrs);
@@ -111,7 +111,7 @@ impl PcieLink {
         links
     }
 
-    fn on<C: Chip>(addrs: &[Addr]) -> Vec<Self> {
+    fn on<C: Simulated>(addrs: &[Addr]) -> Vec<Self> {
         let listeners: Vec<_> = addrs.iter().map(|a| a.listen().unwrap()).collect();
         let addrs: Vec<_> = listeners.iter().map(|l| l.addr().unwrap()).collect();
         let thread = std::thread::spawn(move || {

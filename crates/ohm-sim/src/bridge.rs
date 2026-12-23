@@ -25,6 +25,7 @@ use crate::chip::{
     CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
 };
 use crate::config::MAX_FNS;
+use crate::hard_ip::HardIp;
 use crate::{Identity, Links};
 use pcie_link::tlp::{
     self, AT_TRANSLATED, AT_TRANSLATION_REQUEST, CplStatus, INVALIDATE_COMPLETION,
@@ -816,6 +817,11 @@ pub const fn pf_mask(pfs: &[Identity]) -> u8 {
     u8::MAX >> (MAX_FNS - pfs.len())
 }
 
+/// Each function of link `pfs` that is enabled and not in FLR.
+pub(crate) const fn fn_active(pfs: &[Identity], cfg: &CfgIn) -> u8 {
+    (cfg.vf_enable | pf_mask(pfs)) & !cfg.flr_in_process
+}
+
 /// The standard shell: on each link, `Completer` and `Requester` between
 /// the hard IP and device `D`.
 ///
@@ -829,7 +835,7 @@ pub struct AxiBridge<D> {
 
 /// A link's half of the shell.
 #[derive(Debug, Default)]
-struct Bridge {
+pub(crate) struct Bridge {
     completer: Completer,
     requester: Requester,
 }
@@ -838,12 +844,7 @@ impl Bridge {
     /// The link's outputs, given the device's cycle on `bus`, and whether
     /// the shell or device has work in progress on it.
     fn cycle(&mut self, bus: &mut Bus, input: &LinkIn) -> (LinkOut, bool) {
-        while let Some(result) = bus.take_result() {
-            self.completer.respond(result);
-        }
-        while let Some(burst) = bus.take_burst() {
-            self.requester.start(burst);
-        }
+        self.take(bus);
 
         let irq = bus.take_interrupt();
         let mut out = LinkOut {
@@ -867,14 +868,90 @@ impl Bridge {
             self.requester.invalidate(&m, &payload);
         }
         self.requester.take(input.rq_tready, &input.rc, &input.cfg);
+        self.give(bus);
+        let busy = self.busy(bus) || irq.is_some();
+        (out, busy)
+    }
+}
+
+impl Bridge {
+    /// Takes the device's results and bursts from `bus`.
+    fn take(&mut self, bus: &mut Bus) {
+        while let Some(result) = bus.take_result() {
+            self.completer.respond(result);
+        }
+        while let Some(burst) = bus.take_burst() {
+            self.requester.start(burst);
+        }
+    }
+
+    /// Gives the device its bursts' responses and its accesses on `bus`.
+    fn give(&mut self, bus: &mut Bus) {
         while let Some(response) = self.requester.completion() {
             bus.complete(response);
         }
         while let Some(access) = self.completer.access() {
             bus.offer(access);
         }
-        let busy = bus.pending() || self.completer.busy() || self.requester.busy() || irq.is_some();
-        (out, busy)
+    }
+
+    /// Without the clock: what the hard IP has for the device, on `bus`,
+    /// unless `stall`; returns the configuration.
+    pub(crate) fn receive(&mut self, bus: &mut Bus, hard_ip: &mut HardIp, stall: bool) -> CfgIn {
+        if stall {
+            return hard_ip.cfg_request();
+        }
+        let (cq, rc, cfg) = hard_ip.receive_packets(self.completer.cq_tready());
+        self.completer.mps = size_dws(cfg.max_payload);
+        for packet in rc {
+            (self.requester).receive(&packet.dws, cfg.ats_control_enable);
+        }
+        if let Some((m, payload)) = cq.and_then(|cq| self.completer.receive(&cq))
+            && m.code == INVALIDATE_REQUEST
+        {
+            self.requester.invalidate(&m, &payload);
+        }
+        self.requester.answer();
+        self.give(bus);
+        cfg
+    }
+
+    /// Without the clock: what the device did on `bus`, to the hard IP, on
+    /// the link unless `stall`. Interrupts follow the writes answered before
+    /// them.
+    pub(crate) fn send(&mut self, bus: &mut Bus, hard_ip: &mut HardIp, cfg: &CfgIn, stall: bool) {
+        self.take(bus);
+        self.requester.advance(cfg);
+        if !stall {
+            while let Some(cc) = self.completer.cc.take_packet() {
+                hard_ip.send_completion(&cc);
+            }
+            while let Some(rq) = self.requester.rq.take_packet() {
+                hard_ip.send_request(&rq);
+            }
+            self.requester.answer();
+        }
+        self.give(bus);
+        let mut out = CfgOut {
+            flr_done: cfg.flr_in_process,
+            ..CfgOut::default()
+        };
+        bus.config_out(&mut out);
+        hard_ip.configure(&out);
+        while let Some((func, vector)) = bus.take_interrupt() {
+            hard_ip.configure(&CfgOut {
+                interrupt_msix_int: true,
+                interrupt_msi_function_number: func,
+                interrupt_msix_data: vector.into(),
+                msix_table_size: out.msix_table_size,
+                ..CfgOut::default()
+            });
+        }
+    }
+
+    /// Whether the shell or device has work in progress on the link.
+    pub(crate) fn busy(&self, bus: &Bus) -> bool {
+        bus.pending() || self.completer.busy() || self.requester.busy()
     }
 }
 
@@ -900,8 +977,7 @@ impl<D: Device> Chip for AxiBridge<D> {
             if !l.rst_n {
                 (*bus, *bridge) = Default::default();
             }
-            let fn_active = (l.cfg.vf_enable | pf_mask(pfs)) & !l.cfg.flr_in_process;
-            bus.set_state(l.rst_n, if l.rst_n { fn_active } else { 0 });
+            bus.set_state(l.rst_n, if l.rst_n { fn_active(pfs, &l.cfg) } else { 0 });
             bus.config_in(&l.cfg);
         }
         let mut out = ChipOut {
