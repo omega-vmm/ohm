@@ -21,18 +21,14 @@ dirs = ["sw/"]
 run = "gemm0-e2e"
 
 # What `ohm grade` scores: the engine, its compiler's programs and its driver.
-# Cycles by the clock's period is the time the programs take, and the reward is
-# the gain in that by the area it takes. The baselines are this chip's own, so
-# as it is it scores 1.
+# The reward is the gain in the time the programs take by the area it takes.
+# The baselines are this chip's own, so as it is it scores 1.
 [grade]
 edit = ["rtl/", "sw/", "driver/"]
 timeout = 900
 
-[grade.metric.cycles]
-baseline = 46244
-
-[grade.metric.period_ps]
-baseline = 2394.1
+[grade.metric.time_ns]
+baseline = 1079150
 
 [grade.metric.area_um2]
 baseline = 7698.7

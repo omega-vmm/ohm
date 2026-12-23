@@ -21,6 +21,7 @@
 //! those that do.
 
 use crate::causes::{self, Cause, Change, Path as TimingPath, Spent, Verdict};
+use crate::fault::Fault;
 use crate::netlist::{Library, Netlist, PORT_FF, SLEW, Size};
 use crate::project::{self, Project};
 use crate::synth::read_slang;
@@ -199,18 +200,6 @@ pub(crate) struct Measured {
     /// Of its cells, the buffers too, and its RAMs, in um2.
     pub(crate) area: f64,
 }
-
-/// A run of a tool that took longer than it was given.
-#[derive(Debug)]
-pub(crate) struct TooLong(u64);
-
-impl std::fmt::Display for TooLong {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "timing took more than {} s", self.0)
-    }
-}
-
-impl std::error::Error for TooLong {}
 
 /// The medians of `runs` maps of the chip, each with Yosys's work in another
 /// order. One alone is of little use as a
@@ -564,7 +553,7 @@ impl Tools {
             .args(args)
             .output()?;
         if output.status.code() == Some(124) {
-            return Err(TooLong(timeout).into());
+            return Err(Fault(format!("timing took more than {timeout} s")).into());
         }
         Ok(output)
     }
@@ -813,7 +802,9 @@ exit
                 Ok(path)
             })
             .collect::<Result<Vec<_>>>()?;
-        ensure!(!paths.is_empty(), "OpenSTA found no paths");
+        if paths.is_empty() {
+            return Err(Fault("OpenSTA found no paths".to_owned()).into());
+        }
         Ok(paths)
     }
 }

@@ -232,11 +232,15 @@ impl Agents {
             (cfg.ext_function_number, cfg.ext_register_number) = (c.func, c.reg);
             (cfg.ext_write_data, cfg.ext_write_byte_enable) = c.write.unwrap_or_default();
         }
+        let dma = self.dma.drive();
         CoreLinkIn {
             rst_n: !bus.in_reset(),
             bar0: self.bar0.drive(),
             bar2: self.bar2.drive(),
-            dma: self.dma.drive(),
+            dma: SlaveOut {
+                wready: dma.wready && !bus.hold_writes,
+                ..dma
+            },
             fn_active: bus.fn_active(),
             cfg,
         }
@@ -290,6 +294,10 @@ impl<C: Core> Device for RtlDevice<C> {
             core,
             links: std::array::from_fn(|_| Agents::new(width)),
         }
+    }
+
+    fn width(&self) -> usize {
+        self.core.width()
     }
 
     fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut {

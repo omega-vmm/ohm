@@ -10,7 +10,16 @@ C by rows. K is a multiple of 64 and N of 16. A beat is 64 bytes."""
 
 from pathlib import Path
 
-SHAPES = [(16, 16, 64), (32, 16, 128)]
+SHAPES = [
+    (16, 16, 64),
+    (32, 16, 128),
+    (1, 16, 64),
+    (64, 64, 64),
+    (5, 48, 64),
+    (16, 16, 256),
+    (7, 16, 192),
+    (12, 32, 128),
+]
 PAD = 256  # beats of scratchpad
 SUMS = 16
 HALT, LOAD, MAC, STORE = range(4)

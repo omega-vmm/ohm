@@ -11,6 +11,7 @@ mod commands;
 mod deps;
 mod device_plugin;
 mod driver;
+mod fault;
 mod forward;
 mod glue;
 mod grade;

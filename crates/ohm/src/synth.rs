@@ -165,6 +165,8 @@ pub(crate) fn read(project: &Project) -> Result<Synth> {
 #[derive(Debug, PartialEq, Eq)]
 struct Ram {
     bits: u64,
+    /// Those whose area it takes.
+    charged: u64,
     ports: u64,
     /// Each port reads at a clock's edge, as a macro's does.
     clocked: bool,
@@ -173,7 +175,7 @@ struct Ram {
 impl Ram {
     /// In thousandths of a NAND2.
     fn area(&self) -> u64 {
-        500 * self.bits * self.ports.div_ceil(2).max(1)
+        500 * self.charged * self.ports.div_ceil(2).max(1)
     }
 }
 
@@ -190,6 +192,7 @@ fn rams(dump: &str) -> Result<Vec<Ram>> {
         };
         rams.push(Ram {
             bits: parameter("SIZE")? * parameter("WIDTH")?,
+            charged: crate::netlist::ram_bits(parameter("SIZE")?, parameter("WIDTH")?),
             ports: parameter("RD_PORTS")? + parameter("WR_PORTS")?,
             clocked: !cell.lines().any(|l| {
                 (l.trim().strip_prefix("parameter \\RD_CLK_ENABLE "))
@@ -243,14 +246,15 @@ mod tests {
                     \x20 cell $mem_v2 \\u_b.mem\n    parameter \\RD_CLK_ENABLE 5'11011\n    parameter \\RD_PORTS 5\n    parameter \\SIZE 4\n\
                     \x20   parameter \\WIDTH 2\n    parameter \\WR_PORTS 1\n  end\n";
         let found = rams(dump).unwrap();
-        let ram = |bits, ports, clocked| Ram {
+        let ram = |bits, charged, ports, clocked| Ram {
             bits,
+            charged,
             ports,
             clocked,
         };
-        assert_eq!(found, [ram(512, 2, true), ram(8, 6, false)]);
-        assert_eq!(found[0].area(), 256_000);
-        assert_eq!(found[1].area(), 12_000, "three times a RAM of two ports");
+        assert_eq!(found, [ram(512, 1280, 2, true), ram(8, 72, 6, false)]);
+        assert_eq!(found[0].area(), 640_000);
+        assert_eq!(found[1].area(), 108_000, "three times a RAM of two ports");
     }
 
     #[test]

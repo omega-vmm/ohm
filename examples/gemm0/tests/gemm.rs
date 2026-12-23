@@ -5,16 +5,17 @@
 use gemm0::regs::*;
 use ohm_test::mem::Memory;
 use ohm_test::rc::RootComplex;
-use ohm_test::wide;
+use ohm_test::wide::{self, Link};
 use pci_host::{BAR0, Function, HOST_SIZE, IOVA, enable_msix, pattern};
 use pcie_link::tlp::Request;
 
 type Top = wide::On<gemm0::Top>;
 
-/// Cycles from a read of the host's memory to its data.
-const LATENCY: u64 = 100;
+/// The host has PCI Express 4.0 x16, whose speed is of time and not of
+/// cycles: neither a wide bus nor a fast clock makes the matrices come faster.
+const LINK: Link = Link::GEN4_X16;
 /// More than any program should take.
-const MOST: u64 = 500_000;
+const MOST: u64 = 2_000_000;
 const BEAT: usize = 64;
 const PAGE: usize = 4096;
 
@@ -26,19 +27,28 @@ struct Gemm {
     program: &'static str,
 }
 
-const SHAPES: [Gemm; 2] = [
-    Gemm {
-        m: 16,
-        n: 16,
-        k: 64,
-        program: include_str!("../sw/16x16x64.hex"),
-    },
-    Gemm {
-        m: 32,
-        n: 16,
-        k: 128,
-        program: include_str!("../sw/32x16x128.hex"),
-    },
+macro_rules! shapes {
+    ($($m:literal x $n:literal x $k:literal),* $(,)?) => {
+        [$(Gemm {
+            m: $m,
+            n: $n,
+            k: $k,
+            program: include_str!(concat!("../sw/", $m, "x", $n, "x", $k, ".hex")),
+        }),*]
+    };
+}
+
+/// Those of `sw/compile.py`: short and long, and an M of no power of 2, so
+/// that an engine for only one kind of them does not pass.
+const SHAPES: [Gemm; 8] = shapes![
+    16 x 16 x 64,
+    32 x 16 x 128,
+    1 x 16 x 64,
+    64 x 64 x 64,
+    5 x 48 x 64,
+    16 x 16 x 256,
+    7 x 16 x 192,
+    12 x 32 x 128,
 ];
 
 impl Gemm {
@@ -86,9 +96,9 @@ impl Gemm {
     }
 
     /// Multiplies `a` and `b` on the engine: C, and the cycles that took.
-    fn run(&self, rc: &mut RootComplex<Top>, a: &[u8], b: &[u8]) -> (Vec<i32>, u64) {
+    fn run(&self, rc: &mut RootComplex<Top>, link: Link, a: &[u8], b: &[u8]) -> (Vec<i32>, u64) {
         self.load(rc, IOVA, self.layout()[2], a, b);
-        let cycles = run(rc);
+        let cycles = run(rc, link);
         assert_eq!(take_status(rc), STATUS_DONE_MASK);
         (self.c(rc, IOVA), cycles)
     }
@@ -110,17 +120,17 @@ impl Gemm {
     }
 
     /// Runs it on matrices from `seed`, checks C and gives the cycles.
-    fn check(&self, rc: &mut RootComplex<Top>, seed: u64) -> u64 {
+    fn check(&self, rc: &mut RootComplex<Top>, link: Link, seed: u64) -> u64 {
         let [a, b] = self.matrices(seed);
-        let (c, cycles) = self.run(rc, &a, &b);
+        let (c, cycles) = self.run(rc, link, &a, &b);
         assert!(c == self.expect(&a, &b), "a wrong C, of seed {seed}");
         cycles
     }
 }
 
 /// Runs the program, and gives the cycles until the engine is idle.
-fn run(rc: &mut RootComplex<Top>) -> u64 {
-    wide::run(rc, LATENCY, |rc| {
+fn run(rc: &mut RootComplex<Top>, link: Link) -> u64 {
+    wide::run(rc, link, ohm_test::period_ps(), |rc| {
         start(rc);
         finish(rc)
     })
@@ -164,13 +174,15 @@ fn registers() {
     assert_eq!(rc.mem_read(BAR0 + STATUS, 0xf), 0);
 }
 
-/// The metric `cycles`: those of every shape's program.
+/// The metric `time_ns`: that of every shape's program, by the clock the chip
+/// can have. `cycles` is for whoever reads the score.
 #[test]
 fn multiplies() {
     let cycles: u64 = (SHAPES.iter().zip(0..))
-        .map(|(gemm, n)| gemm.check(&mut rc(), seed(n)))
+        .map(|(gemm, n)| gemm.check(&mut rc(), LINK, seed(n)))
         .sum();
     ohm_test::metric("cycles", cycles);
+    ohm_test::metric("time_ns", cycles * ohm_test::period_ps() / 1000);
 }
 
 #[test]
@@ -178,7 +190,24 @@ fn multiplies_again_and_leaves_nothing_behind() {
     let mut rc = rc();
     for n in 10..14 {
         for gemm in &SHAPES {
-            gemm.check(&mut rc, seed(n));
+            gemm.check(&mut rc, LINK, seed(n));
+        }
+    }
+}
+
+/// Reads come back in another order than they were made, but for those of one
+/// ID, and writes wait for a link an eighth as fast.
+#[test]
+fn multiplies_whatever_the_host_does() {
+    let mut rc = rc();
+    for n in 30..33 {
+        let link = Link {
+            rate: LINK.rate / 8,
+            jitter: Some(seed(n)),
+            ..LINK
+        };
+        for gemm in &SHAPES {
+            gemm.check(&mut rc, link, seed(n));
         }
     }
 }
@@ -188,9 +217,9 @@ fn sums_the_largest_products() {
     let mut rc = rc();
     for gemm in &SHAPES {
         let [a, b] = [gemm.m, gemm.n].map(|n| vec![0x80; n * gemm.k]);
-        assert_eq!(gemm.run(&mut rc, &a, &b).0, gemm.expect(&a, &b));
+        assert_eq!(gemm.run(&mut rc, LINK, &a, &b).0, gemm.expect(&a, &b));
         let b = vec![0x7f; b.len()];
-        assert_eq!(gemm.run(&mut rc, &a, &b).0, gemm.expect(&a, &b));
+        assert_eq!(gemm.run(&mut rc, LINK, &a, &b).0, gemm.expect(&a, &b));
     }
 }
 
@@ -198,7 +227,7 @@ fn sums_the_largest_products() {
 fn interrupts_once_when_done() {
     let mut rc = rc();
     enable_msix(&mut rc);
-    SHAPES[0].check(&mut rc, seed(20));
+    SHAPES[0].check(&mut rc, LINK, seed(20));
     assert_eq!(rc.take_msis().len(), 1);
 }
 
@@ -229,7 +258,7 @@ fn has_its_memory_and_program_anywhere() {
         let base = (((seed(n) >> 40) + 2) << 32) - PAGE as u64;
         let program_at = gemm.layout()[2] + PAGE * (1 + n as usize) + 5 * BEAT;
         gemm.load(&mut rc, base, program_at, &a, &b);
-        run(&mut rc);
+        run(&mut rc, LINK);
         assert_eq!(take_status(&mut rc), STATUS_DONE_MASK);
         assert!(gemm.c(&mut rc, base) == gemm.expect(&a, &b), "a wrong C");
     }
@@ -254,10 +283,10 @@ fn a_transfer_that_fails_is_an_error() {
             gemm.load(&mut rc, IOVA, program_at, &a, &b);
             unmap(&mut rc, IOVA, hole);
             rc.take_msis();
-            run(&mut rc);
+            run(&mut rc, LINK);
             assert_eq!(take_status(&mut rc), STATUS_ERROR_MASK, "at {hole:#x}");
             assert_eq!(rc.take_msis().len(), 1);
-            gemm.check(&mut rc, seed(n));
+            gemm.check(&mut rc, LINK, seed(n));
         }
     }
 }
@@ -295,6 +324,6 @@ fn a_reset_ends_a_program() {
         pci_host::enable_bar0(&mut rc);
         pci_host::enable_master(&mut rc);
         assert_eq!(rc.mem_read(BAR0 + STATUS, 0xf), 0);
-        gemm.check(&mut rc, seed(61));
+        gemm.check(&mut rc, LINK, seed(61));
     }
 }

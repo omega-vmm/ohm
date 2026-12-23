@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 PROGRAMS = Path("/opt/ohm/chip/sw")
-SHAPES = [(16, 16, 64), (32, 16, 128)]
+SHAPES = [tuple(map(int, p.stem.split("x"))) for p in sorted(PROGRAMS.glob("*.hex"))]
 GEMM_RUN = 1 << 30 | 4 << 16 | ord("G") << 8  # _IOW('G', 0, __u32)
 
 
@@ -46,6 +46,8 @@ def main():
             break
         time.sleep(0.1)
     dev = os.open(node, os.O_RDWR)
+    if not SHAPES:
+        sys.exit("FAIL: no programs")
     for shape in SHAPES * 3:
         check(dev, *shape)
 

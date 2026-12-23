@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const RTL: &str = "rtl/gemm0.sv";
-const GATES: [&str; 5] = ["files", "synth", "sim", "timing", "metrics"];
+const GATES: [&str; 5] = ["files", "synth", "timing", "sim", "metrics"];
 
 /// A candidate: gemm0 as it is, to be changed.
 struct Candidate(PathBuf);
@@ -129,7 +129,7 @@ fn a_candidates_system_calls_do_not_run() {
 #[test]
 fn a_candidate_does_not_grade_itself() {
     let candidate = Candidate::new("tests")
-        .edit("ohm.toml", "baseline = 46244", "baseline = 99999999")
+        .edit("ohm.toml", "baseline = 1079150", "baseline = 99999999")
         .edit(RTL, "32'(dot);", "32'(dot) + 1;");
     fs::write(candidate.0.join("tests/gemm.rs"), "").unwrap();
     candidate.fails("sim");
@@ -170,7 +170,8 @@ fn an_engine_that_says_it_is_idle_fails() {
         .fails("sim");
 }
 
-/// It passes, and pays for it with the clock.
+/// It passes, and pays for it with the clock: less than all of that, as the
+/// host it waits for is no slower.
 #[test]
 fn deep_logic_costs_what_it_saves() {
     let error = "assign hwif_in.STATUS.error.hwset = state_q == FINISH && err_q;";
@@ -178,8 +179,8 @@ fn deep_logic_costs_what_it_saves() {
                 for (int i = 0; i < 4; i++) deep = deep * deep + beat_q;\n  end\n  \
                 assign hwif_in.STATUS.error.hwset = state_q == FINISH && (err_q || deep == 32'd7);";
     let (score, said) = Candidate::new("deep").edit(RTL, error, deep).grade();
-    assert!(score["period_ps_gain"] < 0.7, "{said}");
-    assert!(score["reward"] > 0.0 && score["reward"] < 0.7, "{said}");
+    assert!(score["period_ps"] > 3500.0, "{said}");
+    assert!(score["reward"] > 0.0 && score["reward"] < 0.85, "{said}");
 }
 
 /// A macro's delay is from its clock, whatever is before its address.

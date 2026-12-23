@@ -6,30 +6,30 @@
 //! 1. `files`: the candidate's `edit` paths, and nothing else of it, go
 //!    over a copy of the chip in `target/grade/chip/`.
 //! 2. `synth`: Yosys makes a netlist of it, whose size it measures.
-//! 3. `sim`: the chip's tests run on that netlist, not on the RTL. So what
-//!    is measured is what is tested: RTL that is one thing to a simulator
-//!    and another to synthesis gains nothing. Nor does a candidate's
-//!    `$system` or DPI import run, as Yosys keeps only gates.
-//! 4. `timing`, if a metric is of it: `OpenSTA`'s clock period and the area,
+//! 3. `timing`, if a metric is of it: `OpenSTA`'s clock period and the area,
 //!    of the same RTL mapped to a library's cells, as `ohm timing --whole`
 //!    does, the median of many maps.
+//! 4. `sim`: the chip's tests run on that netlist, not on the RTL. So what
+//!    is measured is what is tested: RTL that is one thing to a simulator
+//!    and another to synthesis gains nothing. Nor does a candidate's
+//!    `$system` or DPI import run, as Yosys keeps only gates. They are told
+//!    the period, for cycles to be time, and a host's speed not the clock's.
 //! 5. `metrics`: each metric has a value, within its limit.
 //! 6. `lab`, with `--lab`: the chip's checks, in a lab of its own, with the
 //!    netlist for its hardware and the candidate's driver.
 //!
 //! Each is a gate, and a candidate that fails one scores 0. The reward of
 //! one that passes is the product of its metrics' gains over the baseline,
-//! each to the power of its weight: 1 is the chip as it was, and with
-//! `cycles`, `period_ps` and `area_um2` of weight 1 it is the gain in time to
-//! run by area.
+//! each to the power of its weight: 1 is the chip as it was.
 //!
 //! A grade that could not be given, as when a tool is missing, is an error
 //! and writes no score, and the exit status is 2 and not the 1 of a candidate
 //! that scored 0: it says nothing of the candidate.
 
+use crate::fault::Fault;
 use crate::project::Project;
 use crate::synth::{self, Synth};
-use crate::timing::{self, Measured, TooLong};
+use crate::timing::{self, Measured};
 use crate::{new, server_args, ui, up};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ohm_build::{Chip, Grade, Kit, SYNTH_METRICS, TIMING_METRICS};
@@ -44,8 +44,8 @@ use std::time::Instant;
 fn names(grade: &Grade, lab: bool) -> Vec<&'static str> {
     let timing = grade.timed().then_some("timing");
     let lab = lab.then_some("lab");
-    (["files", "synth", "sim"].into_iter().chain(timing))
-        .chain(["metrics"])
+    (["files", "synth"].into_iter().chain(timing))
+        .chain(["sim", "metrics"])
         .chain(lab)
         .collect()
 }
@@ -76,12 +76,6 @@ pub(crate) struct Args {
     json: Option<PathBuf>,
 }
 
-/// Why a candidate failed a gate.
-struct Failed(String);
-
-/// How a gate went: an error is the grader's own.
-type Gate<T> = Result<std::result::Result<T, Failed>>;
-
 /// Grades, and says whether every gate passed.
 pub(crate) fn run(kit: &Kit, chip: &Chip, args: &Args) -> Result<bool> {
     let grade = (chip.resources.grade.as_ref())
@@ -105,13 +99,18 @@ pub(crate) fn run(kit: &Kit, chip: &Chip, args: &Args) -> Result<bool> {
     lock.lock()?;
 
     let mut score = Score::default();
-    let failed = gates(kit, chip, grade, args, &out, &mut score)?;
+    let from = args.from.as_deref().unwrap_or(&chip.dir);
+    ensure!(from.is_dir(), "{} is not a directory", from.display());
+    let failed = match gates(kit, chip, grade, args, from, &out, &mut score) {
+        Ok(()) => None,
+        Err(e) => Some(e.downcast::<Fault>()?),
+    };
     let gates = names(grade, args.lab);
     eprintln!();
     for (i, gate) in gates.iter().enumerate() {
         let (mark, color, note) = match &failed {
             _ if i < score.passed => ("ok", 32, ""),
-            Some(Failed(why)) if i == score.passed => ("FAIL", 31, why.as_str()),
+            Some(Fault(why)) if i == score.passed => ("FAIL", 31, why.as_str()),
             _ => ("skipped", 2, ""),
         };
         ui::row(mark, color, gate, note);
@@ -145,32 +144,24 @@ struct Score {
     metrics: BTreeMap<String, f64>,
 }
 
-/// Takes the candidate through the gates, up to the first it fails.
+/// Takes the candidate through the gates, up to the first it fails, with a
+/// `Fault`.
 fn gates(
     kit: &Kit,
     chip: &Chip,
     grade: &Grade,
     args: &Args,
+    from: &Path,
     out: &Path,
     score: &mut Score,
-) -> Result<Option<Failed>> {
-    macro_rules! gate {
-        ($went:expr) => {
-            match $went? {
-                Ok(went) => {
-                    score.passed += 1;
-                    went
-                }
-                Err(failed) => return Ok(Some(failed)),
-            }
-        };
-    }
+) -> Result<()> {
     let work = out.join("chip");
-    let from = args.from.as_deref().unwrap_or(&chip.dir);
-    gate!(assemble(chip, grade, from, &work));
+    assemble(chip, grade, from, &work)?;
+    score.passed += 1;
 
     let project = Project::open(kit, &work, chip.config.as_deref())?;
-    let synth = gate!(synthesize(kit, &project, grade.timeout));
+    let synth = synthesize(kit, &project, grade.timeout)?;
+    score.passed += 1;
     let measured = [
         synth.area,
         synth.cells,
@@ -184,42 +175,43 @@ fn gates(
         score.metrics.insert((*name).to_owned(), value as f64);
     }
 
-    let mapped = grade
-        .timed()
-        .then(|| Project::open(kit, &work, chip.config.as_deref()));
-    let project = project.of_netlist(kit, &synth.netlist)?;
-    let metrics = out.join("metrics.txt");
-    drop(fs::remove_file(&metrics));
-    let reported = gate!(simulate(kit, &project, grade.timeout, args.seed, &metrics));
-    score.metrics.extend(reported);
-
-    if let Some(mapped) = mapped {
-        let Measured { period, area } = gate!(time(kit, &mapped?, grade));
-        for (name, value) in TIMING_METRICS.iter().zip([period, area]) {
+    let mut period = None;
+    if grade.timed() {
+        let measured = time(kit, &project, grade)?;
+        score.passed += 1;
+        period = Some(measured.period);
+        for (name, value) in TIMING_METRICS.iter().zip([measured.period, measured.area]) {
             // To a part in ten thousand, which is far less than its noise.
             let value = (value * 10.0).round() / 10.0;
             score.metrics.insert((*name).to_owned(), value);
         }
     }
 
-    gate!(limits(grade, &score.metrics));
+    let project = project.of_netlist(kit, &synth.netlist)?;
+    let metrics = out.join("metrics.txt");
+    drop(fs::remove_file(&metrics));
+    let reported = simulate(kit, &project, grade.timeout, args.seed, period, &metrics)?;
+    score.passed += 1;
+    score.metrics.extend(reported);
+
+    limits(grade, &score.metrics)?;
+    score.passed += 1;
 
     if args.lab {
         crate::check_tap(&project, &args.tap)?;
         let server = server_args(&project, &args.tap, Vec::new());
         if !up::ci(kit, &project, &server, None)? {
-            return Ok(Some(Failed("a check failed: see above".to_owned())));
+            return Err(Fault("a check failed: see above".to_owned()).into());
         }
         score.passed += 1;
     }
-    Ok(None)
+    Ok(())
 }
 
 /// Puts the chip in `work`, with the candidate `from`'s own of what `[grade]`
 /// lets it edit. What a build there made stays, to build on.
-fn assemble(chip: &Chip, grade: &Grade, from: &Path, work: &Path) -> Gate<()> {
+fn assemble(chip: &Chip, grade: &Grade, from: &Path, work: &Path) -> Result<()> {
     ui::status("Grading", &from.display().to_string());
-    ensure!(from.is_dir(), "{} is not a directory", from.display());
     if work.is_dir() {
         for entry in fs::read_dir(work)? {
             let entry = entry?;
@@ -236,10 +228,7 @@ fn assemble(chip: &Chip, grade: &Grade, from: &Path, work: &Path) -> Gate<()> {
     new::copy_chip(&chip.dir, work)?;
     let mut bytes = 0;
     for edit in &grade.edit {
-        let theirs = match files(from, edit) {
-            Ok(theirs) => theirs,
-            Err(e) => return Ok(Err(Failed(format!("{e:#}")))),
-        };
+        let theirs = files(from, edit).map_err(|e| Fault(format!("{e:#}")))?;
         // Theirs in place of the chip's, those they deleted gone.
         for old in files(work, edit)? {
             if !ohm_build::runs(&old) {
@@ -253,7 +242,7 @@ fn assemble(chip: &Chip, grade: &Grade, from: &Path, work: &Path) -> Gate<()> {
             }
             bytes += fs::metadata(from.join(&file))?.len();
             if bytes > MAX_BYTES {
-                return Ok(Err(Failed(format!("more than {MAX_BYTES} bytes of files"))));
+                return Err(Fault(format!("more than {MAX_BYTES} bytes of files")).into());
             }
             let to = work.join(&file);
             fs::create_dir_all(to.parent().unwrap_or(work))?;
@@ -261,7 +250,7 @@ fn assemble(chip: &Chip, grade: &Grade, from: &Path, work: &Path) -> Gate<()> {
             fs::write(&to, fs::read(from.join(&file))?)?;
         }
     }
-    Ok(Ok(()))
+    Ok(())
 }
 
 /// The files of `edit`, a file or a directory of `root`, by their paths in
@@ -307,61 +296,55 @@ fn files(root: &Path, edit: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Synthesizes the candidate.
-fn synthesize(kit: &Kit, project: &Project, timeout: u64) -> Gate<Synth> {
+fn synthesize(kit: &Kit, project: &Project, timeout: u64) -> Result<Synth> {
     let began = Instant::now();
     ui::status("Synthesizing", project.name());
     let (yosys, log) = synth::command(kit, project)?;
-    if let Err(Failed(why)) = limited(&yosys, timeout, &[])? {
-        let why = format!("synthesis {why}; its log is {}", log.display());
-        return Ok(Err(Failed(why)));
-    }
-    let went = match synth::read(project) {
+    let what = format!("synthesis, whose log is {},", log.display());
+    limited(&what, &yosys, timeout, &[])?;
+    let synth = synth::read(project).map_err(|e| Fault(format!("{e:#}")))?;
+    if synth.unclocked {
         // A macro has its delay from the clock, and logic within hides there.
-        Ok(synth) if synth.unclocked => Err(Failed("a ram_block is read with no clock".to_owned())),
-        went => went.map_err(|e| Failed(format!("{e:#}"))),
-    };
+        return Err(Fault("a ram_block is read with no clock".to_owned()).into());
+    }
     ui::status("Synthesized", &format!("in {}", ui::since(began)));
-    Ok(went)
+    Ok(synth)
 }
 
-/// Runs the chip's tests on the candidate's netlist, and returns the
-/// metrics they reported.
+/// Times the candidate's RTL, as cells of a library.
+fn time(kit: &Kit, project: &Project, grade: &Grade) -> Result<Measured> {
+    let began = Instant::now();
+    ui::status("Timing", project.name());
+    let measured = timing::measure(kit, project, grade.timing_runs, grade.timeout)?;
+    ui::status("Timed", &format!("in {}", ui::since(began)));
+    Ok(measured)
+}
+
+/// Runs the chip's tests on the candidate's netlist, told its `period` in ps
+/// if it was timed, and returns the metrics they reported.
 fn simulate(
     kit: &Kit,
     project: &Project,
     timeout: u64,
     seed: u64,
+    period: Option<f64>,
     metrics: &Path,
-) -> Gate<BTreeMap<String, f64>> {
+) -> Result<BTreeMap<String, f64>> {
     let began = Instant::now();
     ui::status("Testing", &format!("{}'s netlist", project.name()));
     let cargo = project.cargo(kit, &["test", "--quiet"]);
-    let env = [
+    let mut env = vec![
         ("OHM_METRICS", metrics.as_os_str().to_owned()),
         ("OHM_SEED", seed.to_string().into()),
     ];
-    if let Err(Failed(why)) = limited(&cargo, timeout, &env)? {
-        return Ok(Err(Failed(format!("the tests {why}"))));
-    }
+    env.extend(period.map(|ps| ("OHM_PERIOD_PS", format!("{ps:.0}").into())));
+    limited("the tests", &cargo, timeout, &env)?;
     ui::status("Tested", &format!("in {}", ui::since(began)));
     if metrics.is_file() {
-        parse(&fs::read_to_string(metrics)?).map(Ok)
+        parse(&fs::read_to_string(metrics)?)
     } else {
-        Ok(Ok(BTreeMap::new()))
+        Ok(BTreeMap::new())
     }
-}
-
-/// Times the candidate's RTL, as cells of a library.
-fn time(kit: &Kit, project: &Project, grade: &Grade) -> Gate<Measured> {
-    let began = Instant::now();
-    ui::status("Timing", project.name());
-    let went = match timing::measure(kit, project, grade.timing_runs, grade.timeout) {
-        Ok(measured) => Ok(measured),
-        Err(e) if e.is::<TooLong>() => Err(Failed(e.to_string())),
-        Err(e) => return Err(e),
-    };
-    ui::status("Timed", &format!("in {}", ui::since(began)));
-    Ok(went)
 }
 
 /// The metrics tests reported, a line each: `NAME VALUE`.
@@ -385,19 +368,19 @@ fn parse(text: &str) -> Result<BTreeMap<String, f64>> {
 
 /// Checks that each metric of `grade` has a value that can be scored, within
 /// its limit.
-fn limits(grade: &Grade, metrics: &BTreeMap<String, f64>) -> Gate<()> {
+fn limits(grade: &Grade, metrics: &BTreeMap<String, f64>) -> Result<()> {
     for (name, metric) in &grade.metric {
         let value = *(metrics.get(name))
             .with_context(|| format!("no test reported {name}, which [grade] scores"))?;
         if !(value.is_finite() && value > 0.0) {
-            return Ok(Err(Failed(format!("{name} is {value}"))));
+            return Err(Fault(format!("{name} is {value}")).into());
         }
         if !metric.within(value) {
             let limit = metric.limit.unwrap_or(f64::NAN);
-            return Ok(Err(Failed(format!("{name} is {value}, past {limit}"))));
+            return Err(Fault(format!("{name} is {value}, past {limit}")).into());
         }
     }
-    Ok(Ok(()))
+    Ok(())
 }
 
 /// The product of each metric's gain to the power of its weight.
@@ -429,10 +412,16 @@ fn json_of(grade: &Grade, score: &Score, gates: &[&str], reward: f64) -> Map<Str
     object
 }
 
-/// Runs `command` for up to `timeout` seconds, with `env` besides its own.
+/// Runs `command`, `what` is run, for up to `timeout` seconds, with `env`
+/// besides its own.
 /// It is the candidate's failure if it fails or takes too long, and the
 /// grader's if it could not run or was killed, as when memory runs out.
-fn limited(command: &Command, timeout: u64, env: &[(&str, std::ffi::OsString)]) -> Gate<()> {
+fn limited(
+    what: &str,
+    command: &Command,
+    timeout: u64,
+    env: &[(&str, std::ffi::OsString)],
+) -> Result<()> {
     let mut limited = Command::new("timeout");
     limited
         .arg("--kill-after=10")
@@ -454,13 +443,13 @@ fn limited(command: &Command, timeout: u64, env: &[(&str, std::ffi::OsString)]) 
     let status = limited
         .status()
         .with_context(|| program.clone().into_owned())?;
-    Ok(match status.code() {
+    match status.code() {
         Some(0) => Ok(()),
-        Some(124) => Err(Failed(format!("took more than {timeout} s"))),
+        Some(124) => Err(Fault(format!("{what} took more than {timeout} s")).into()),
         // timeout's own, and a shell's of a signal.
         None | Some(125..=127 | 128..) => bail!("{program}: {status}"),
-        Some(_) => Err(Failed("failed".to_owned())),
-    })
+        Some(_) => Err(Fault(format!("{what} failed")).into()),
+    }
 }
 
 #[cfg(test)]
