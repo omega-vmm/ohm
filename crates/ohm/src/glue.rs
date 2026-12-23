@@ -7,6 +7,7 @@
 use anyhow::{Context, Result};
 use ohm_build::{Chip, Kit};
 use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Component, Path, PathBuf};
 
 /// The kit's crates a chip's crate depends on.
@@ -21,16 +22,18 @@ const DEV_DEPENDENCIES: &[&str] = &[
     "virtio-host",
 ];
 
-/// Writes the crate of `chip` in `dir`, and returns its manifest. Files
-/// that would not change are left alone, so that Cargo rebuilds nothing.
-pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path) -> Result<PathBuf> {
+/// Writes the crate of `chip` in `dir`, built from `netlist` if there is
+/// one and not its RTL, and returns its manifest. Files that would not
+/// change are left alone, so that Cargo rebuilds nothing.
+pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path, netlist: Option<&Path>) -> Result<PathBuf> {
     let name = &chip.name;
     update(
         &dir.join("build.rs"),
         &format!(
-            "fn main() {{\n    ohm_build::build_in({:?}, {:?});\n}}\n",
+            "fn main() {{\n    ohm_build::build_in({:?}, {:?}, {:?});\n}}\n",
             chip.dir.display().to_string(),
-            chip.config
+            chip.config,
+            netlist.map(|n| n.display().to_string())
         ),
     )?;
     let mut lib = "include!(concat!(env!(\"OUT_DIR\"), \"/chip.rs\"));\n".to_owned();
@@ -50,7 +53,7 @@ pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path) -> Result<PathBuf> {
         ),
     )?;
     let manifest = dir.join("Cargo.toml");
-    update(&manifest, &cargo_toml(kit, chip, dir)?)?;
+    update(&manifest, &cargo_toml(kit, chip, dir, netlist.is_some())?)?;
     // The versions the kit is tested with, each time they change.
     let kit_lock = std::fs::read_to_string(kit.root.join("Cargo.lock"))?;
     let copied = dir.join("Cargo.lock.kit");
@@ -61,7 +64,24 @@ pub(crate) fn write(kit: &Kit, chip: &Chip, dir: &Path) -> Result<PathBuf> {
     Ok(manifest)
 }
 
-fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path) -> Result<String> {
+/// The name of the server that the crate in `dir` builds. A netlist's is not
+/// the chip's, as another copy of the chip, built at once, would replace it.
+pub(crate) fn server_name(chip: &Chip, dir: &Path, netlist: bool) -> String {
+    if netlist {
+        format!("{}-{}", chip.name, id(dir))
+    } else {
+        chip.name.clone()
+    }
+}
+
+/// What tells the crate in `dir` from another copy's of the same chip.
+fn id(dir: &Path) -> String {
+    let mut hasher = DefaultHasher::new();
+    dir.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path, netlist: bool) -> Result<String> {
     let path = kit.root.join("Cargo.toml");
     let workspace: toml::Table = toml::from_str(&std::fs::read_to_string(&path)?)
         .with_context(|| path.display().to_string())?;
@@ -92,7 +112,16 @@ fn cargo_toml(kit: &Kit, chip: &Chip, dir: &Path) -> Result<String> {
     };
 
     let name = &chip.name;
-    let version = &chip.version;
+    let server = server_name(chip, dir, netlist);
+    // Cargo names what it builds by a package's name and version, and not
+    // where it is. Copies of a chip share its target directory, and without
+    // this one's tests could be replaced by another's before they are run.
+    let plus = if chip.version.build.is_empty() {
+        '+'
+    } else {
+        '.'
+    };
+    let version = format!("{}{plus}{}", chip.version, id(dir));
     let mut out = format!(
         "# Written by ohm from the chip's ohm.toml.
 [package]
@@ -110,7 +139,7 @@ autobenches = false
 path = \"lib.rs\"
 
 [[bin]]
-name = \"{name}\"
+name = \"{server}\"
 path = \"main.rs\"
 "
     );

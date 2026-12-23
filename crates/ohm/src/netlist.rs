@@ -24,6 +24,8 @@ pub(crate) const SLEW: f64 = 20.0;
 const RAM_ACCESS: f64 = 227.0;
 const RAM_SETUP: f64 = 13.0;
 const RAM_PIN_FF: f64 = 2.0;
+/// And its area for each bit, in um2, which it has for its one port.
+const RAM_BIT_UM2: f64 = 2751.883 / 65536.0;
 
 pub(crate) const RAM: &str = "$mem_v2";
 
@@ -38,6 +40,11 @@ pub(crate) struct LibCell {
 }
 
 impl Library {
+    /// The area of `cell`, in um2.
+    pub(crate) fn area(&self, cell: &str) -> f64 {
+        self.0.get(cell).map_or(0.0, |c| c.area)
+    }
+
     /// Adds the cells of `text`, a Liberty file of a statement a line.
     pub(crate) fn add(&mut self, text: &str) {
         let (mut cell, mut pin) = (None::<&mut LibCell>, "");
@@ -185,6 +192,18 @@ pub(crate) struct Size {
     pub(crate) area: f64,
     pub(crate) rams: usize,
     pub(crate) ram_bits: u64,
+    /// Of its RAMs, in um2: a pair of ports, to read and write, as one, and
+    /// each pair more as much again.
+    #[serde(default)]
+    pub(crate) ram_area: f64,
+}
+
+impl Size {
+    /// The area of it all, `buffer` that of each buffer.
+    #[expect(clippy::cast_precision_loss, reason = "a count of buffers")]
+    pub(crate) fn with(&self, buffer: f64) -> f64 {
+        (self.buffers as f64).mul_add(buffer, self.area + self.ram_area)
+    }
 }
 
 impl Netlist {
@@ -205,7 +224,12 @@ impl Netlist {
                 }
             } else if cell.kind == RAM {
                 size.rams += 1;
-                size.ram_bits += cell.parameter("WIDTH") * cell.parameter("SIZE");
+                let bits = cell.parameter("WIDTH") * cell.parameter("SIZE");
+                let ports = cell.parameter("RD_PORTS") + cell.parameter("WR_PORTS");
+                size.ram_bits += bits;
+                #[expect(clippy::cast_precision_loss, reason = "a count of bits")]
+                let bits = (bits * ports.div_ceil(2).max(1)) as f64;
+                size.ram_area += bits * RAM_BIT_UM2;
             }
         }
         let clocks = clocks(&cells, library);

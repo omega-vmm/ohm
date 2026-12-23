@@ -165,9 +165,28 @@ fn copy(from: &Path, to: &Path, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// Copies the chip in `from` to `to` as it is, its lock too, but not what
+/// was built of it.
+pub(crate) fn copy_chip(from: &Path, to: &Path) -> Result<()> {
+    for file in walk(from)? {
+        let rel = file.strip_prefix(from)?;
+        if rel.starts_with("target") || rel.starts_with(".git") || built(rel) {
+            continue;
+        }
+        let dest = to.join(rel);
+        std::fs::create_dir_all(dest.parent().unwrap())?;
+        if rel == Path::new("ohm.toml") {
+            std::fs::write(&dest, repath(&std::fs::read_to_string(&file)?, from, to)?)?;
+        } else {
+            std::fs::copy(&file, &dest).with_context(|| dest.display().to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `rel`, of a chip, is what its driver's build makes: all of
 /// `driver/` but its Kbuild and C sources.
-fn built(rel: &Path) -> bool {
+pub(crate) fn built(rel: &Path) -> bool {
     let Ok(file) = rel.strip_prefix("driver") else {
         return false;
     };

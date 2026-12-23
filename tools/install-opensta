@@ -1,0 +1,37 @@
+#!/bin/sh
+# Builds OpenSTA, at the commit pinned here, and puts its `sta` in ohm's
+# cache, where `ohm timing` and `ohm grade` look if it is not on the PATH. A
+# score is of a version of it: change the pin, and measure baselines again.
+#
+# On Ubuntu 24.04 it needs, of apt: bison cmake curl flex g++ git libeigen3-dev
+# libfl-dev libfmt-dev make swig tcl-dev zlib1g-dev
+set -eu
+
+commit=2996e37a3aa7fdfd197b84842df719e70757657f
+cudd=https://github.com/davidkebo/cudd/releases/download/v3.0.0/cudd-3.0.0.tar.gz
+cudd_sha256=b8e966b4562c96a03e7fbea239729587d7b395d53cadcc39a7203b49cf7eeb69
+
+bin=${OHM_CACHE:-$HOME/.cache/ohm}/bin
+if [ "$(cat "$bin/sta.commit" 2>/dev/null)" = $commit ]; then
+    exit
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+curl -fsSL -o cudd.tar.gz $cudd
+echo "$cudd_sha256  cudd.tar.gz" | sha256sum -c -
+mkdir cudd
+tar -xzf cudd.tar.gz -C cudd --strip-components 1
+# Its makefiles are as they were made: nothing is to make them again.
+(cd cudd && find . -type f -exec touch -r configure {} + && ./configure --quiet && make -s -j"$(nproc)")
+
+git init -q sta
+git -C sta fetch -q --depth 1 https://github.com/parallaxsw/OpenSTA $commit
+git -C sta checkout -q FETCH_HEAD
+cmake -S sta -B build -DCUDD_DIR="$work/cudd" -DCMAKE_BUILD_TYPE=Release -DUSE_TCL_READLINE=OFF
+cmake --build build --target sta -j "$(nproc)"
+
+mkdir -p "$bin"
+install "$(find build sta/build -name sta -type f -perm -u+x 2>/dev/null | head -n 1)" "$bin/sta"
+echo $commit > "$bin/sta.commit"

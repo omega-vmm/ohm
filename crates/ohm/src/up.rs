@@ -63,6 +63,9 @@ const INSTALL: u32 = 180;
 /// `PATH`.
 const BIN: &str = "/opt/ohm/bin";
 
+/// Where each guest has the directories `[guest]` adds.
+const DATA: &str = "/opt/ohm/chip";
+
 const MUSL: &str = "x86_64-unknown-linux-musl";
 
 /// What a resource is.
@@ -536,7 +539,8 @@ impl<'a> Up<'a> {
                 }
             }
             Kind::Guest => {
-                for file in chip.guest_files()? {
+                let data = chip.guest_data()?.into_iter().map(|(file, _)| file);
+                for file in chip.guest_files()?.into_iter().chain(data) {
                     tree(&file, &mut files)?;
                 }
             }
@@ -570,9 +574,7 @@ impl<'a> Up<'a> {
         } else {
             let release = ["build", "--release", "--quiet"];
             ohm_cache::run(&mut self.project.cargo(self.kit, &release))?;
-            (self.project.target)
-                .join("release")
-                .join(self.project.name())
+            self.project.server_path()
         };
         let meta = fs::metadata(&program)?;
         let built = format!(
@@ -611,9 +613,16 @@ impl<'a> Up<'a> {
         Ok(Went::live(format!("swapped in{}", restarts(restarted))))
     }
 
-    /// Puts the files of `guest/` in the guest.
+    /// Puts the files of `guest/`, and those `[guest]` adds, in the guest.
     fn guest(&self) -> Result<Went> {
         let files = self.project.chip.guest_files()?;
+        let data = self.project.chip.guest_data()?;
+        for (file, name) in &data {
+            let bytes = fs::read(file)?;
+            for guest in self.lab.guests() {
+                (guest.agent()).put(&format!("{DATA}/{name}"), 0o644, &bytes)?;
+            }
+        }
         for file in &files {
             let name = file.file_name().context("a guest file's name")?;
             let path = format!("{BIN}/{}", name.to_string_lossy());
@@ -622,7 +631,10 @@ impl<'a> Up<'a> {
                 guest.agent().put(&path, 0o755, &bytes)?;
             }
         }
-        Ok(Went::live(format!("put {} files", files.len())))
+        Ok(Went::live(format!(
+            "put {} files",
+            files.len() + data.len()
+        )))
     }
 
     /// Builds the driver, and loads it in place of the last.
@@ -886,7 +898,7 @@ fn resources(kit: &Kit, project: &Project, checks: bool) -> Result<Vec<Resource>
         let i = list.len();
         list.push(Resource::new(name, kind, trigger, i));
     };
-    if !chip.guest_files()?.is_empty() {
+    if !(chip.guest_files()?.is_empty() && chip.guest_data()?.is_empty()) {
         add(&mut list, "guest", Kind::Guest, Trigger::Auto);
     }
     if let Some(table) = &resources.device_plugin {

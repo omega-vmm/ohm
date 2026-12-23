@@ -1,0 +1,37 @@
+addrmap gemm0_regs {
+    default regwidth = 32;
+    default accesswidth = 32;
+
+    reg {
+        field { sw = r; hw = na; } minor[15:0] = 0;
+        field { sw = r; hw = na; } major[31:16] = 1;
+    } VERSION @ 0x00;
+
+    reg {
+        desc = "The address of the engine's memory, a multiple of 4096: matrices and program.";
+        field { sw = rw; hw = r; } value[31:0] = 0;
+    } BASE_LO @ 0x10;
+    reg { field { sw = rw; hw = r; } value[31:0] = 0; } BASE_HI @ 0x14;
+
+    reg {
+        desc = "Where in that memory the program is, in beats of 64 bytes.";
+        field { sw = rw; hw = r; } value[31:0] = 0;
+    } PROG @ 0x18;
+
+    reg {
+        desc = "Writing 1 to start runs the program.";
+        field { sw = w; hw = r; singlepulse; } start[0:0] = 0;
+    } CTRL @ 0x1c;
+
+    reg {
+        field { sw = r; hw = w; } busy[0:0];
+        field {
+            desc = "Set when a program halts; write 1 to clear.";
+            sw = rw; onwrite = woclr; hw = na; hwset;
+        } done[1:1] = 0;
+        field {
+            desc = "Set when a program has no such command or a transfer fails; write 1 to clear.";
+            sw = rw; onwrite = woclr; hw = na; hwset;
+        } error[2:2] = 0;
+    } STATUS @ 0x20;
+};

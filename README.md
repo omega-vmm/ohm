@@ -285,8 +285,9 @@ ohm down
 | `ohm forward` | Join ports of the host's to the lab's Services, pods or ports |
 | `ohm lab reset` | Power the lab off and throw its disks away |
 | `ohm build` | Build the chip's server, and its driver |
-| `ohm synth` | Synthesize with Yosys; fail on latches; report cells and logic depth |
+| `ohm synth` | Synthesize with Yosys; fail on latches; report cells, area and logic depth |
 | `ohm timing` | Estimate the timing before layout, with Yosys, ASAP7 and OpenSTA, `sta` on the `PATH` |
+| `ohm grade` | Score the chip, or a changed copy of it, by its `[grade]` |
 | `ohm docs` | Write HTML documentation of the registers |
 | `ohm dist` | Build a static release binary of the chip's server, in Docker |
 | `ohm add`, `remove`, `tree`, `update` | Manage dependencies |
@@ -294,6 +295,22 @@ ohm down
 
 Each acts on the chip in the current directory, or in the one `-C <dir>`
 names.
+
+## Chips that models optimize
+
+`ohm grade` scores a changed copy of a chip: it synthesizes the copy, runs the
+chip's own tests on the netlist, times it with OpenSTA, and gives one reward
+from the cycles, clock period and area it measured. It is made for candidates written to beat it, by reinforcement
+learning, a swarm of agents or an evolutionary search.
+
+```sh
+ohm -C examples/gemm0 grade --from ../candidate --json score.json
+```
+
+[`harbor/`](harbor) has a [Harbor](https://docs.harborframework.com) task, and
+a swarm that runs it by generations.
+[docs/grading.md](docs/grading.md) says how to grade a chip of yours, and what
+a score does not tell you.
 
 ## Dependencies
 
@@ -315,6 +332,7 @@ core. `ohm.lock` pins each git dependency until `ohm update`.
 | [`virtio_net0`](examples/virtio_net0) | virtio-net on a host tap |
 | [`virtio_blk0`](examples/virtio_blk0) | virtio-blk on on-chip RAM |
 | [`accel0`](examples/accel0) | SR-IOV accelerator with an out-of-tree driver |
+| [`gemm0`](examples/gemm0) | Matrix multiply engine with a compiler and driver, for models to optimize |
 
 `ohm new mydev --template nvme0` starts from any of them.
 

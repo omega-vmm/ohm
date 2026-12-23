@@ -21,9 +21,9 @@
 //! those that do.
 
 use crate::causes::{self, Cause, Change, Path as TimingPath, Spent, Verdict};
-use crate::commands::read_slang;
 use crate::netlist::{Library, Netlist, PORT_FF, SLEW, Size};
 use crate::project::{self, Project};
+use crate::synth::read_slang;
 use crate::trace::Rtl;
 use crate::ui;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -32,10 +32,11 @@ use ohm_toolchain::Component;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -89,16 +90,39 @@ enum Threshold {
     Slvt,
 }
 
+impl Corner {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Tt => "TT",
+            Self::Ss => "SS",
+        }
+    }
+}
+
+impl Threshold {
+    /// The library's name for it, and its buffer.
+    const fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Rvt => ("RVT", "BUFx6f_ASAP7_75t_R"),
+            Self::Lvt => ("LVT", "BUFx6f_ASAP7_75t_L"),
+            Self::Slvt => ("SLVT", "BUFx6f_ASAP7_75t_SL"),
+        }
+    }
+}
+
 /// abc's script: restructured and mapped for depth, then sized for its
 /// loads. Its own buffering makes chains of them, so `netlist` does that.
 const MAP: &str = "&get,-n;&st;&if,-g,-K,6;&synch2;&nf;&put";
 
 /// A block to time: its instance, or the chip; its module; and the modules
 /// of the blocks within it, left out.
+#[derive(Clone)]
 struct Block {
     name: String,
     module: String,
     within: Vec<String>,
+    /// What Yosys reads before it, for its work to be in another order.
+    seed: Option<PathBuf>,
 }
 
 /// What each run of Yosys and `OpenSTA` is given.
@@ -111,7 +135,8 @@ struct Tools {
     buffer: &'static str,
     clock: f64,
     margin: f64,
-    seed: Option<PathBuf>,
+    /// The seconds each run of a tool may take.
+    timeout: Option<u64>,
 }
 
 /// A block mapped, and timed.
@@ -166,61 +191,93 @@ struct Before {
     failing_endpoints: usize,
 }
 
+/// What `ohm grade` measures of the chip as one, at the typical corner.
+#[derive(Clone, Copy)]
+pub(crate) struct Measured {
+    /// The shortest period its clock could have, the margin in it, in ps.
+    pub(crate) period: f64,
+    /// Of its cells, the buffers too, and its RAMs, in um2.
+    pub(crate) area: f64,
+}
+
+/// A run of a tool that took longer than it was given.
+#[derive(Debug)]
+pub(crate) struct TooLong(u64);
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "timing took more than {} s", self.0)
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+/// The medians of `runs` maps of the chip, each with Yosys's work in another
+/// order. One alone is of little use as a
+/// score: gemm0's period, unchanged, is within 12% nine times in ten, and
+/// the median of nine within 2 to 5%. Each run of a tool has `timeout`
+/// seconds.
+pub(crate) fn measure(kit: &Kit, project: &Project, runs: u32, timeout: u64) -> Result<Measured> {
+    let out = project.out.join("timing");
+    let mut tools = Tools::new(kit, project, Threshold::Rvt, Corner::Tt, &out)?;
+    tools.timeout = Some(timeout);
+    tools.elaborate(&read_slang(&project.sources(kit)?, project.name()), &out)?;
+    let jobs = (0..runs)
+        .map(|run| {
+            // Orders of numbers close together are often the same.
+            let block = Block {
+                name: project.name().to_owned(),
+                module: project.name().to_owned(),
+                within: Vec::new(),
+                seed: seed(7 * run, &out)?,
+            };
+            let dir = out.join(format!("run{run}"));
+            fs::create_dir_all(&dir)?;
+            Ok((block, dir))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let timed = each(&jobs, |(block, dir)| tools.time(block, dir));
+    drop(fs::remove_file(&tools.design));
+    let timed = timed.into_iter().collect::<Result<Vec<_>>>()?;
+    let buffer = tools.library.area(tools.buffer);
+    Ok(Measured {
+        period: median(timed.iter().map(|t| t.longest() + tools.margin)),
+        area: median(timed.iter().map(|t| t.size.with(buffer))),
+    })
+}
+
+fn median(of: impl Iterator<Item = f64>) -> f64 {
+    let mut of: Vec<_> = of.collect();
+    of.sort_by(f64::total_cmp);
+    of.get(of.len() / 2).copied().unwrap_or(f64::NAN)
+}
+
 /// Estimates the chip's timing; whether it is in time, or was not to be
 /// checked.
 pub(crate) fn run(kit: &Kit, project: &Project, args: &Args) -> Result<bool> {
-    ensure!(
-        !project.chip.rust(),
-        "{} is written in Rust: it has no RTL to time",
-        project.name()
-    );
-    let sta = on_path("sta").context(
-        "no `sta` on the PATH: ohm timing needs OpenSTA, https://github.com/parallaxsw/OpenSTA",
-    )?;
-    project::install(kit, &[Component::Cad, Component::Rdl])?;
-    let vt = match args.vt {
-        Threshold::Rvt => ("RVT", "BUFx6f_ASAP7_75t_R"),
-        Threshold::Lvt => ("LVT", "BUFx6f_ASAP7_75t_L"),
-        Threshold::Slvt => ("SLVT", "BUFx6f_ASAP7_75t_SL"),
-    };
-    let corner = match args.corner {
-        Corner::Tt => "TT",
-        Corner::Ss => "SS",
-    };
-    let libs = (kit.toolchain)
-        .asap7(vt.0, corner, &mut |verb, what| ui::status(verb, what))
-        .context("downloading ASAP7")?;
-    let mut library = Library::default();
-    for lib in &libs {
-        library.add(&read(lib)?);
-    }
-
     let began = Instant::now();
-    ui::status("Timing", project.name());
     let budget = &project.chip.manifest.timing;
     let out = project.out.join("timing");
-    fs::create_dir_all(&out)?;
-    let tools = Tools {
-        yosys: kit.tool(Tool::Yosys)?,
-        sta,
-        design: out.join("design.il"),
-        libs,
-        library,
-        buffer: vt.1,
-        clock: budget.clock_ps.into(),
-        margin: budget.margin_ps.into(),
-        seed: seed(args.seed, &out)?,
-    };
+    let tools = Tools::new(kit, project, args.vt, args.corner, &out)?;
+    ui::status("Timing", project.name());
     let modules = tools.elaborate(&read_slang(&project.sources(kit)?, project.name()), &out)?;
     let names = match args.blocks.as_slice() {
         _ if args.whole => &[],
         [] => budget.blocks.as_slice(),
         some => some,
     };
-    let blocks = blocks(project.name(), names, &budget.blocks, &modules)?;
+    let mut blocks = blocks(project.name(), names, &budget.blocks, &modules)?;
+    let order = seed(args.seed, &out)?;
+    for block in &mut blocks {
+        block.seed.clone_from(&order);
+    }
     let settings = format!(
-        "{} {} {corner} {} {}",
-        budget.clock_ps, budget.margin_ps, vt.0, args.seed
+        "{} {} {} {} {}",
+        budget.clock_ps,
+        budget.margin_ps,
+        args.corner.name(),
+        args.vt.names().0,
+        args.seed
     );
     let reports = report_all(&tools, &blocks, &settings, &out)?;
     drop(fs::remove_file(&tools.design));
@@ -288,12 +345,22 @@ fn seed(n: u32, out: &Path) -> Result<Option<PathBuf>> {
     if n == 0 {
         return Ok(None);
     }
-    let file = out.join("seed.il");
+    let file = out.join(format!("seed{n}.il"));
     let modules: Vec<_> = (0..n)
         .map(|i| format!("module \\seed_{n}_{i}\nend\n"))
         .collect();
     fs::write(&file, modules.concat())?;
     Ok(Some(file))
+}
+
+/// `OpenSTA`: on the PATH, or where tools/install-opensta puts it.
+pub(crate) fn find_sta() -> Result<PathBuf> {
+    on_path("sta")
+        .or_else(|| Some(ohm_cache::dir().join("bin/sta")).filter(|p| p.is_file()))
+        .context(
+            "no `sta` on the PATH: this needs OpenSTA, https://github.com/parallaxsw/OpenSTA, \
+             which ohm's tools/install-opensta builds",
+        )
 }
 
 /// `name` in a directory of the PATH.
@@ -338,6 +405,7 @@ fn blocks(top: &str, names: &[String], known: &[String], modules: &[String]) -> 
             name: top.to_owned(),
             module: top.to_owned(),
             within: Vec::new(),
+            seed: None,
         }]);
     }
     (names.iter())
@@ -356,6 +424,7 @@ fn blocks(top: &str, names: &[String], known: &[String], modules: &[String]) -> 
                 name: name.clone(),
                 module: module(name)?,
                 within,
+                seed: None,
             })
         })
         .collect()
@@ -444,12 +513,67 @@ fn file_name(name: &str) -> String {
 }
 
 impl Tools {
-    fn yosys(&self, log: &Path, script: &[String]) -> Result<()> {
-        let output = Command::new(&self.yosys)
-            .args(["-m", "slang", "-q", "-l"])
-            .arg(log)
-            .args(["-p", &script.join("; ")])
+    /// The tools and the library, downloaded if they are not there, to time
+    /// `project` in `out`.
+    fn new(
+        kit: &Kit,
+        project: &Project,
+        vt: Threshold,
+        corner: Corner,
+        out: &Path,
+    ) -> Result<Self> {
+        ensure!(
+            !project.chip.rust(),
+            "{} is written in Rust: it has no RTL to time",
+            project.name()
+        );
+        let sta = find_sta()?;
+        project::install(kit, &[Component::Cad, Component::Rdl])?;
+        let (vt, buffer) = vt.names();
+        let libs = (kit.toolchain)
+            .asap7(vt, corner.name(), &mut |verb, what| ui::status(verb, what))
+            .context("downloading ASAP7")?;
+        let mut library = Library::default();
+        for lib in &libs {
+            library.add(&read(lib)?);
+        }
+        fs::create_dir_all(out)?;
+        let budget = &project.chip.manifest.timing;
+        Ok(Self {
+            yosys: kit.tool(Tool::Yosys)?,
+            sta,
+            design: out.join("design.il"),
+            libs,
+            library,
+            buffer,
+            clock: budget.clock_ps.into(),
+            margin: budget.margin_ps.into(),
+            timeout: None,
+        })
+    }
+
+    /// Runs `program`, for as long as it may take.
+    fn run(&self, program: &Path, args: &[&OsStr]) -> Result<Output> {
+        let Some(timeout) = self.timeout else {
+            return Ok(Command::new(program).args(args).output()?);
+        };
+        let output = Command::new("timeout")
+            .arg("--kill-after=10")
+            .arg(timeout.to_string())
+            .arg(program)
+            .args(args)
             .output()?;
+        if output.status.code() == Some(124) {
+            return Err(TooLong(timeout).into());
+        }
+        Ok(output)
+    }
+
+    fn yosys(&self, log: &Path, script: &[String]) -> Result<()> {
+        let script = script.join("; ");
+        let [module, slang, quiet, to, run] = ["-m", "slang", "-q", "-l", "-p"].map(OsStr::new);
+        let args = [module, slang, quiet, to, log.as_ref(), run, script.as_ref()];
+        let output = self.run(&self.yosys, &args)?;
         ensure!(
             output.status.success(),
             "Yosys failed; its log is {}\n{}",
@@ -483,7 +607,7 @@ impl Tools {
     /// The commands that read the block, and make its processes and memories
     /// of Yosys's own cells.
     fn read_block(&self, block: &Block) -> Vec<String> {
-        let seed = self.seed.iter().chain([&self.design]);
+        let seed = block.seed.iter().chain([&self.design]);
         let read = seed.map(|p| format!("read_rtlil {}", p.display()));
         let within = block.within.iter().map(|m| format!("blackbox {m}"));
         read.chain(within)
@@ -644,10 +768,8 @@ exit
         );
         let run = dir.join("run.tcl");
         fs::write(&run, script)?;
-        let output = Command::new(&self.sta)
-            .args(["-no_init", "-no_splash", "-exit"])
-            .arg(&run)
-            .output()?;
+        let [no_init, no_splash, exit] = ["-no_init", "-no_splash", "-exit"].map(OsStr::new);
+        let output = self.run(&self.sta, &[no_init, no_splash, exit, run.as_ref()])?;
         let said =
             String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
         fs::write(dir.join("sta.log"), said.as_bytes())?;
@@ -933,6 +1055,12 @@ fn shorten(text: &str, most: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_median_is_one_of_an_odd_number() {
+        assert!((median([3.0, 9.0, 1.0].into_iter()) - 3.0).abs() < 1e-9);
+        assert!(median(std::iter::empty()).is_nan());
+    }
 
     #[test]
     fn a_registers_name_is_the_rtls() {

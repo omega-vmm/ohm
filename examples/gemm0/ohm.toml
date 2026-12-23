@@ -1,0 +1,38 @@
+[package]
+name = "gemm0"
+version = "0.1.0"
+
+[dependencies]
+spram = "0.2"
+
+[chip.pcie]
+vendor-id = 0x1234
+device-id = 0x6e00
+revision-id = 0x01
+class-code = 0x120000
+bar0 = 0x2000
+msix = { vectors = 1, table-offset = 0x1000 }
+
+# The compiler's programs, for the check to run on the driver.
+[guest]
+dirs = ["sw/"]
+
+[check.e2e]
+run = "gemm0-e2e"
+
+# What `ohm grade` scores: the engine, its compiler's programs and its driver.
+# Cycles by the clock's period is the time the programs take, and the reward is
+# the gain in that by the area it takes. The baselines are this chip's own, so
+# as it is it scores 1.
+[grade]
+edit = ["rtl/", "sw/", "driver/"]
+timeout = 900
+
+[grade.metric.cycles]
+baseline = 46244
+
+[grade.metric.period_ps]
+baseline = 2394.1
+
+[grade.metric.area_um2]
+baseline = 7698.7
