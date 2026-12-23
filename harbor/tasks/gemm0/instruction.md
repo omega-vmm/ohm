@@ -19,7 +19,9 @@ changes that mean nothing, so do not chase those.
 - The commands the engine runs are yours to change: `rtl/gemm0.sv` runs them
   and `sw/compile.py` makes them. The `sw/*.hex` it writes are what is run, so
   run it after you change it.
-- The grader has matrices you have not seen, in the same shapes.
+- The grader has matrices you have not seen, in the same shapes. It also has
+  transfers fail, a host that is slow to answer, memory anywhere in 64 bits
+  and resets, as `tests/gemm.rs` does.
 
 In `/work/gemm0`:
 

@@ -144,6 +144,8 @@ def generation(args, archive, n):
             failed += 1
         else:
             passed += 1
+            # What the rewards were made of.
+            score = json.loads((result.parent / "verifier/ohm.json").read_text()) | score
             parent = of[Path(trial["config"]["task"]["path"]).name]
             entry = {"generation": n, "parent": parent, "trial": trial["trial_name"], "score": score}
             archive.add(entry, result.parent / "artifacts" / work, edited(args.chip))

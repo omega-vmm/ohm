@@ -87,6 +87,9 @@ these, and checks that each scores 0. Add one there when you find another.
   before it is timed.
 - Check the whole of the output, against the test's own arithmetic, with data
   from `seed()`.
+- Test what a chip does when things go wrong: transfers that fail, stalls,
+  resets. Logic no test needs is area to be saved. To find it, break lines of
+  the RTL one at a time and see which the tests let pass.
 - Fix the interface, and leave what is behind it free. gemm0's tests know its
   registers and memory layout, and not its instructions, so hardware and
   compiler can change together.
@@ -100,7 +103,13 @@ these, and checks that each scores 0. Add one there when you find another.
 [`harbor/tasks/gemm0`](../harbor/tasks/gemm0) is a [Harbor](https://docs.harborframework.com)
 task. The agent has the chip and ohm in a container and can grade itself as it
 goes. The verifier is another container, with no network, which gets only the
-agent's files and writes `reward.json`.
+agent's files.
+
+There `ohm grade` measures, and [Reward
+Kit](https://docs.harborframework.com/rewardkit/quick-start) makes the rewards:
+each directory of `tests/` is one, `reward` and each metric's gain. To score
+something else of a candidate, as by a judge, add a directory, and a
+`reward.toml` if it is to count in `reward`.
 
 ```sh
 make harbor-image    # once, and when ohm changes
