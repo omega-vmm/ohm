@@ -347,6 +347,10 @@ struct Send {
 
 /// Takes bursts from a master's pins, many outstanding: `request` gives
 /// each, to answer with `respond`.
+///
+/// It panics at a master that breaks AXI, as hardware may hang on one: that
+/// changes or withdraws what it offered before it was taken, has WLAST on
+/// another beat than a burst's last, or a burst cross a 4 KiB page.
 #[derive(Debug)]
 pub struct Slave {
     width: usize,
@@ -360,6 +364,16 @@ pub struct Slave {
     r: VecDeque<Send>,
     /// Beats of the first on R sent.
     sent: usize,
+    /// What the master offered last cycle, that was not taken.
+    offered: Offered,
+}
+
+/// What a master has with VALID on each channel.
+#[derive(Clone, Copy, Debug, Default)]
+struct Offered {
+    aw: Option<(u16, u64, u8, u8)>,
+    w: Option<(Beat, u64, bool)>,
+    ar: Option<(u16, u64, u8, u8)>,
 }
 
 impl Slave {
@@ -375,6 +389,7 @@ impl Slave {
             b: VecDeque::new(),
             r: VecDeque::new(),
             sent: 0,
+            offered: Offered::default(),
         }
     }
 
@@ -437,6 +452,7 @@ impl Slave {
 
     /// Takes the cycle's handshakes, of the master's `m` and `s` as driven.
     pub fn take(&mut self, m: &MasterOut, s: &SlaveOut) {
+        self.check(m, s);
         if m.awvalid && s.awready {
             self.aw.push_back(Phase {
                 id: m.awid,
@@ -447,6 +463,12 @@ impl Slave {
         }
         if m.wvalid && s.wready {
             self.w.push((m.wdata, m.wstrb));
+            let (beat, beats) = (self.w.len(), self.aw[0].beats);
+            assert!(
+                m.wlast == (beat == beats),
+                "AXI: WLAST is {} on beat {beat} of {beats}",
+                m.wlast
+            );
             if m.wlast {
                 let a = self.aw.pop_front().unwrap();
                 let width = self.width;
@@ -492,5 +514,82 @@ impl Slave {
                 self.sent = 0;
             }
         }
+    }
+
+    /// Checks that the master keeps what it offered until it is taken, and
+    /// each burst in a page.
+    fn check(&mut self, m: &MasterOut, s: &SlaveOut) {
+        let now = Offered {
+            aw: (m.awvalid).then_some((m.awid, m.awaddr, m.awlen, m.awuser)),
+            w: m.wvalid.then_some((m.wdata, m.wstrb, m.wlast)),
+            ar: (m.arvalid).then_some((m.arid, m.araddr, m.arlen, m.aruser)),
+        };
+        let was = std::mem::take(&mut self.offered);
+        assert!(was.aw.is_none() || was.aw == now.aw, "AXI: AW changed");
+        assert!(was.w.is_none() || was.w == now.w, "AXI: W changed");
+        assert!(was.ar.is_none() || was.ar == now.ar, "AXI: AR changed");
+        self.offered = Offered {
+            aw: now.aw.filter(|_| !s.awready),
+            w: now.w.filter(|_| !s.wready),
+            ar: now.ar.filter(|_| !s.arready),
+        };
+        let bytes = 4 * self.width as u64;
+        for (_, addr, len, _) in [now.aw, now.ar].into_iter().flatten() {
+            let end = addr / bytes * bytes + (u64::from(len) + 1) * bytes;
+            assert!(
+                (end - 1) / 4096 == addr / 4096,
+                "AXI: a burst at {addr:#x} crosses a 4 KiB page"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slave a DW wide that sees `cycles`, each a master's signals.
+    fn sees(cycles: &[MasterOut]) {
+        let mut slave = Slave::new(1);
+        for m in cycles {
+            let s = slave.drive();
+            slave.take(m, &s);
+        }
+    }
+
+    /// The address of a write of two beats at `awaddr`, and a beat of it.
+    fn write(awaddr: u64, wlast: bool) -> MasterOut {
+        MasterOut {
+            awvalid: true,
+            awaddr,
+            awlen: 1,
+            wvalid: true,
+            wlast,
+            ..MasterOut::default()
+        }
+    }
+
+    #[test]
+    fn a_burst_ends_with_its_page() {
+        sees(&[write(0xff8, false)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "crosses a 4 KiB page")]
+    fn a_burst_across_pages_is_refused() {
+        sees(&[write(0xffc, false)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "WLAST is true on beat 1 of 2")]
+    fn an_early_wlast_is_refused() {
+        sees(&[write(0, true); 2]);
+    }
+
+    /// W is not ready before AW is taken.
+    #[test]
+    #[should_panic(expected = "W changed")]
+    fn data_withdrawn_is_refused() {
+        sees(&[write(0, false), MasterOut::default()]);
     }
 }
