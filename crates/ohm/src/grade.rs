@@ -24,7 +24,8 @@
 //! run by area.
 //!
 //! A grade that could not be given, as when a tool is missing, is an error
-//! and writes no score: it says nothing of the candidate.
+//! and writes no score, and the exit status is 2 and not the 1 of a candidate
+//! that scored 0: it says nothing of the candidate.
 
 use crate::project::Project;
 use crate::synth::{self, Synth};

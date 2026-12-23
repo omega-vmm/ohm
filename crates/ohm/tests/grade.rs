@@ -68,7 +68,8 @@ impl Candidate {
         let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned();
         let score = fs::read_to_string(json).unwrap_or_else(|_| panic!("no score: {said}"));
         let score: BTreeMap<String, f64> = serde_json::from_str(&score).unwrap();
-        assert_eq!(out.status.success(), score["reward"] > 0.0, "{said}");
+        let code = i32::from(score["reward"] <= 0.0);
+        assert_eq!(out.status.code(), Some(code), "{said}");
         (score, said)
     }
 
@@ -193,4 +194,22 @@ fn a_ram_read_with_no_clock_is_no_macro() {
         .edit(RTL, "  logic unused;", ram)
         .edit(RTL, error, read)
         .fails("synth");
+}
+
+/// It is no candidate's fault, and no score.
+#[test]
+fn a_grader_that_fails_is_not_a_score_of_0() {
+    let json = Path::new(env!("CARGO_TARGET_TMPDIR")).join("none.json");
+    fs::write(&json, "an earlier grade's").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ohm"))
+        .arg("-C")
+        .arg(gemm0())
+        .args(["grade", "--from", "/no/such/candidate", "--work"])
+        .arg(json.with_extension("work"))
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!json.exists());
 }

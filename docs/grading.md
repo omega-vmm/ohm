@@ -66,8 +66,8 @@ ohm_test::metric("cycles", cycles);
 `--json` writes an object of numbers: `reward`, `gates_passed`, `gate_*`, each
 metric, and each `*_gain`. The exit status is 0 for a candidate that passed and
 1 for one that scored 0. When the grader itself fails, as with a tool missing,
-the status is also 1 but there is **no JSON**: retry it, and do not teach a
-model that it was a 0.
+it is 2 and there is **no JSON**: retry it, and do not teach a model that it
+was a 0.
 
 ## Why the tests run on the netlist
 
