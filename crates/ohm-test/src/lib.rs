@@ -7,8 +7,9 @@
 //! function of a chip as its driver has it. `PcieLink` is the chip's
 //! server on a thread of its own, at the far end of a link. `App` is the
 //! device that tests of the AXI bridges drive. `wide` is a host to measure a
-//! chip's rate by, `metric` reports it to `ohm grade`, and `seed` gives a
-//! test data that a candidate has not seen.
+//! chip's rate by, `metric` reports it to `ohm grade`, `seed` gives a
+//! test data that a candidate has not seen, and `sandboxed` runs a
+//! candidate's compiler.
 
 mod app;
 #[doc(hidden)]
@@ -17,11 +18,13 @@ mod grade;
 mod link;
 pub mod mem;
 pub mod rc;
+mod sandbox;
 pub mod wide;
 
 pub use app::{App, AppReq, Dma, IDENTITY, SECOND};
 pub use grade::{metric, period_ps, seed};
 pub use link::PcieLink;
+pub use sandbox::sandboxed;
 
 use ohm_sim::endpoint::Simulated;
 use pci_host::{HOST_SIZE, IOVA};

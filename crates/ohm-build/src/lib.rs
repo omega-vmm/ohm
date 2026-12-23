@@ -542,6 +542,8 @@ fn try_build(dir: &Path, config: Option<&str>, logic: &Logic<'_>) -> Result<(), 
         println!("cargo::rerun-if-changed={}", path.display());
     }
     println!("cargo::rerun-if-env-changed=OHM_CACHE");
+    // For a test that runs something of the chip's, as its compiler.
+    println!("cargo::rustc-env=OHM_CHIP={}", chip.dir.display());
     let modeled = matches!(logic, Logic::Model);
     if !modeled && chip.only_model() {
         let why = "the chip has a model and no rtl/ yet: --model builds it from that";

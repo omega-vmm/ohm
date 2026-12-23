@@ -5,6 +5,8 @@ use std::io::Write as _;
 
 /// The file `ohm grade` reads metrics from.
 const METRICS: &str = "OHM_METRICS";
+/// What begins a line that is no metric, but why there can be none.
+const BROKEN: &str = "! ";
 const SEED: &str = "OHM_SEED";
 const PERIOD: &str = "OHM_PERIOD_PS";
 
@@ -14,13 +16,23 @@ const PERIOD: &str = "OHM_PERIOD_PS";
 /// Measure in simulated cycles, or time by `period_ps`, by the test's own
 /// count of them and not a register of the chip's, which a candidate may have
 /// say anything.
-pub fn metric(name: &str, value: u64) {
+pub fn metric<V: std::fmt::Display>(name: &str, value: V) {
     println!("metric {name} = {value}");
+    report(&format!("{name} {value}\n"));
+}
+
+/// Ends a test that could not be run, by no fault of the chip's, for `why`:
+/// `ohm grade` then fails, and gives the candidate no score.
+pub(crate) fn broken(why: &str) -> ! {
+    report(&format!("{BROKEN}{}\n", why.replace('\n', " ")));
+    panic!("{why}");
+}
+
+fn report(line: &str) {
     let Some(path) = std::env::var_os(METRICS) else {
         return;
     };
     // One write, whole, beside those of other tests.
-    let line = format!("{name} {value}\n");
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)

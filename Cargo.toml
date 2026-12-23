@@ -16,6 +16,7 @@ e2e-protocol = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480
 e2e-runner = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
 env_logger = "0.11.13"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+landlock = "0.4.8"
 libc = "0.2.191"
 log = "0.4.35"
 nvme-spec = { git = "https://github.com/omega-vmm/omega-vmm", rev = "aa172480147acbea35e449d17fccd894b20f1a3e" }
