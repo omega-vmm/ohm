@@ -1,0 +1,86 @@
+# Writing a chip
+
+A chip is a directory with an `ohm.toml`. What ohm generates from it goes in
+`target/`, and the driver's headers in `driver/gen/`; commit neither.
+
+## `ohm.toml`
+
+`[chip.pcie]` is what the chip presents on PCI Express:
+
+```toml
+[package]
+name = "mychip"
+version = "0.1.0"
+
+[chip.pcie]
+vendor-id = 0x1234
+device-id = 0x0001
+class-code = 0xff0000
+bar0 = 0x4000
+bar2 = 0x200000                                       # optional, as are these
+msix = { vectors = 4, table-offset = 0x2000 }
+sriov = { total-vfs = 2, vf-device-id = 0x0002 }
+ats = true
+```
+
+### Parameters
+
+Constants in `[chip.params]` reach the RTL as the package
+`mychip_params_pkg`, the tests as the module `params`, and a
+[check](lab.md#checks) as `{NAME}`.
+
+A `[chip.config.NAME]` gives some of them other values. The chip can then be
+small to simulate and full size to synthesize:
+
+```toml
+[chip.params]
+QSIZE = 128
+
+[chip.config.full.params]
+QSIZE = 1024
+```
+
+```sh
+ohm --config full synth
+```
+
+## Logic
+
+The logic is a module with the AXI ports of an AWS F2 custom logic. ohm puts
+it behind a model of AMD's PCIe hard IP and a shell that turns PCIe into AXI.
+The module names the port groups it uses, and the shell ties off the rest:
+
+```systemverilog
+module mychip (
+    input logic clk,
+    input logic rst_n,
+    `PCIE_BAR0,  // BAR0, on AXI4-Lite: F2's OCL
+    `PCIE_DMA,   // DMA, a 512-bit AXI4 master: F2's PCIM
+    `PCIE_MSIX   // MSI-X: F2's apppf_irq
+);
+```
+
+[`pcie_core.svh`](../ip/axi/rtl/pcie_core.svh) lists every group. The shell
+runs in Rust, for speed; [`pcie_axi_bridge`](../ip/pcie_axi_bridge) is the
+same shell in RTL, and passes the same tests.
+
+`ohm new mychip --template rust` writes the logic in Rust instead, in
+`src/lib.rs`.
+
+## Driver
+
+A chip that no driver in Linux binds keeps its own in `driver/`, as a
+`Kbuild` and C sources. `ohm build` builds it, and `ohm up` loads it.
+[`accel0`](../examples/accel0) has one.
+
+## Dependencies
+
+```sh
+ohm add spram                                   # from the standard IP
+ohm add common_cells --git https://github.com/pulp-platform/common_cells
+ohm add mylib --path ../mylib
+```
+
+The [standard IP](../ip) has AXI blocks, virtio's PCI transport, RAMs, a FIFO
+and an arbiter. A dependency can also be a Bender package or a FuseSoC core.
+`ohm.lock` pins each git dependency until `ohm update`.

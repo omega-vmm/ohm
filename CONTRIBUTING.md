@@ -32,13 +32,14 @@ images.
 | [`ip`](ip) | The standard IP |
 | [`examples`](examples) | The example chips |
 | [`harbor`](harbor) | `ohm grade` as a Harbor task, and a swarm and a search that use it |
+| [`docs`](docs) | The guides to chips, the lab, timing and grading |
 
 ## Pull requests
 
 1. Open an issue before starting a new chip, IP block or feature.
 2. Keep each pull request to one change.
 3. Run `make test`. For each example you touch, also run
-   `cargo ohm -C examples/<chip> check` and `cargo ohm -C examples/<chip> e2e`.
+   `cargo ohm -C examples/<chip> check` and `cargo ohm -C examples/<chip> ci`.
    Run `make e2e` if you touch chips behind switches. `make check` runs
    all of it.
 4. Answer review by amending and force-pushing, so that every commit

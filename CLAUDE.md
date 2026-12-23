@@ -1,9 +1,9 @@
 # CLAUDE.md
 
 ohm builds PCI Express devices for omega-vmm. [README.md](README.md)
-describes the tool and [CONTRIBUTING.md](CONTRIBUTING.md) covers the
-layout, pull requests and commits. Each component's design notes are in its header
-comment.
+introduces the tool, [docs/](docs) has a guide to each part of using it, and
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the layout, pull requests and
+commits. Each component's design notes are in its header comment.
 
 - `make test` runs every RTL and simulator test in about a minute, with no
   VM. `cargo ohm -C examples/<chip> test` runs one chip's tests.
