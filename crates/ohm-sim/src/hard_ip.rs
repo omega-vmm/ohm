@@ -69,6 +69,10 @@ struct ExtWrite {
 #[derive(Debug)]
 pub struct HardIp {
     config: Config,
+    /// `cfg_in`, until `config` changes; and whether it has since it was
+    /// last updated.
+    cfg: Option<CfgIn>,
+    changed: bool,
     inbound: VecDeque<Vec<u32>>,
     outbound: VecDeque<Vec<u32>>,
     cq: Outbox<CqBeats>,
@@ -86,6 +90,8 @@ impl HardIp {
     pub fn new(pfs: &'static [Identity]) -> Self {
         Self {
             config: Config::new(pfs),
+            cfg: None,
+            changed: true,
             inbound: VecDeque::new(),
             outbound: VecDeque::new(),
             cq: Outbox::default(),
@@ -147,7 +153,8 @@ impl HardIp {
 
     /// `cfg_in`, with the `cfg_ext` request there is.
     pub(crate) fn cfg_request(&mut self) -> CfgIn {
-        let mut cfg = self.cfg_in();
+        let mut cfg = self.cfg.unwrap_or_else(|| self.cfg_in());
+        self.cfg = Some(cfg);
         if let Some(read) = &mut self.ext_read
             && !read.asked
         {
@@ -240,6 +247,13 @@ impl HardIp {
     /// The chip's FLR, MSI-X and Table Size outputs, and the MSI-X messages
     /// they send.
     fn update_config(&mut self, cfg: &CfgOut) {
+        self.changed |= cfg.flr_done != 0
+            || cfg.interrupt_msix_int
+            || cfg.msix_table_size != self.config.msix_table_size;
+        if !self.changed {
+            return;
+        }
+        (self.cfg, self.changed) = (None, false);
         for f in 0..MAX_FNS {
             if cfg.flr_done >> f & 1 != 0 {
                 self.config.flr_done(f);
@@ -315,6 +329,7 @@ impl HardIp {
     }
 
     fn receive(&mut self, tlp: &[u32]) {
+        (self.cfg, self.changed) = (None, true);
         let dw = |i: usize| tlp.get(i).copied().unwrap_or(0);
         let h = Header::decode(dw(0), dw(1));
         let prefix = h.dw0.fmt & FMT_PREFIX != 0;
