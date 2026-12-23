@@ -27,6 +27,14 @@ const RAM_PIN_FF: f64 = 2.0;
 /// And its area for each bit, in um2, which it has for its one port.
 const RAM_BIT_UM2: f64 = 2751.883 / 65536.0;
 
+/// The bits that a RAM of `words` of `width` bits takes the area of. The
+/// least macro of that platform has 32 words, and 1280 bits. One less than it
+/// is that, or flip-flops with multiplexers to read them, whose area for a
+/// bit is that of 9 of a macro's: whichever is less.
+pub(crate) fn ram_bits(words: u64, width: u64) -> u64 {
+    (words.max(32) * width).max(1280).min(9 * words * width)
+}
+
 pub(crate) const RAM: &str = "$mem_v2";
 
 /// The library's cells: each one's area and outputs.
@@ -224,11 +232,11 @@ impl Netlist {
                 }
             } else if cell.kind == RAM {
                 size.rams += 1;
-                let bits = cell.parameter("WIDTH") * cell.parameter("SIZE");
+                let (words, width) = (cell.parameter("SIZE"), cell.parameter("WIDTH"));
                 let ports = cell.parameter("RD_PORTS") + cell.parameter("WR_PORTS");
-                size.ram_bits += bits;
+                size.ram_bits += words * width;
                 #[expect(clippy::cast_precision_loss, reason = "a count of bits")]
-                let bits = (bits * ports.div_ceil(2).max(1)) as f64;
+                let bits = (ram_bits(words, width) * ports.div_ceil(2).max(1)) as f64;
                 size.ram_area += bits * RAM_BIT_UM2;
             }
         }
@@ -596,6 +604,14 @@ library (l) {
         let mut library = Library::default();
         library.add(LIBERTY);
         library
+    }
+
+    #[test]
+    fn a_ram_is_no_less_than_a_macro_or_flops() {
+        assert_eq!(ram_bits(256, 512), 256 * 512);
+        assert_eq!(ram_bits(8, 128), 32 * 128);
+        assert_eq!(ram_bits(64, 4), 1280);
+        assert_eq!(ram_bits(4, 8), 9 * 32);
     }
 
     #[test]

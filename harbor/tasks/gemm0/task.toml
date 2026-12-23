@@ -6,7 +6,7 @@ artifacts = [
 
 [task]
 name = "ohm/gemm0"
-version = "1.0.0"
+version = "2.0.0"
 description = "Make a matrix multiply engine, its compiler and its driver faster and smaller"
 keywords = ["hardware", "rtl", "optimization"]
 

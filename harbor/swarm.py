@@ -7,7 +7,9 @@
 Each generation is a Harbor job, and what follows -- is `harbor run`'s: the
 agent, its model, how many run at once. Each of its tasks is the task of
 --task, but begins from a parent: a candidate of a generation before, whose
-score and rivals the instruction gives. --samples agents take each.
+score and rivals the instruction gives. --samples agents take each, and each is
+given a line of the task's directions.txt to begin by, if it has one: agents of
+one model, told the same, make the same design.
 
 Parents are of the Pareto front of --objectives, speed and area, and not the best few by
 reward: those are soon all one design, and what is small and slow may be what
@@ -38,7 +40,7 @@ def arguments():
     p.add_argument("--generations", type=int, default=3)
     p.add_argument("--parents", type=int, default=3, help="tasks a generation, each from a parent of its own")
     p.add_argument("--samples", type=int, default=4, help="agents on each task")
-    p.add_argument("--objectives", default="cycles_gain*period_ps_gain,area_um2_gain",
+    p.add_argument("--objectives", default="time_ns_gain,area_um2_gain",
                    help="what is traded, more being better: keys of the score, or products of them")
     p.add_argument("harbor", nargs="*", help="arguments of `harbor run`")
     return p.parse_args()
@@ -90,9 +92,13 @@ class Archive:
         return front[:1] + sorted(front[1:], key=chosen)[: count - 1]
 
 
-def make_task(args, archive, parent, to):
+def make_task(args, archive, parent, direction, to):
     """The task, from `parent`, or as it is if that is None."""
-    shutil.copytree(args.task, to)
+    shutil.copytree(args.task, to, ignore=shutil.ignore_patterns("directions.txt"))
+    if direction:
+        with (to / "instruction.md").open("a") as f:
+            f.write(f"\n## Your direction\n\nOthers work on this at the same time, each from another side. {direction}\n"
+                    "Go on from there to whatever else raises the score.\n")
     if parent is None:
         return
     config = tomllib.loads((args.task / "task.toml").read_text())
@@ -124,11 +130,15 @@ def generation(args, archive, n):
     # As many agents, if there are fewer parents.
     samples = -(-args.parents * args.samples // len(parents))
     of = {}
-    for parent in parents:
-        name = parent["id"] if parent else "first"
-        make_task(args, archive, parent, out / "tasks" / name)
-        of[name] = parent and parent["id"]
-    command = ["harbor", "run", "-p", out / "tasks", "-k", samples, "-o", out, "--job-name", "job", "-y", "-q"]
+    told = args.task / "directions.txt"
+    directions = told.read_text().splitlines() if told.exists() else [None]
+    for i, parent in enumerate(p for p in parents for _ in range(samples)):
+        name = f"{parent['id'] if parent else 'first'}-{i % samples}"
+        # On from where the last generation ended, so that all are had.
+        direction = directions[((n - 1) * samples * len(parents) + i) % len(directions)]
+        make_task(args, archive, parent, direction, out / "tasks" / name)
+        of[name] = (parent and parent["id"], direction)
+    command = ["harbor", "run", "-p", out / "tasks", "-o", out, "--job-name", "job", "-y", "-q"]
     with (out / "harbor.log").open("w") as log:
         subprocess.run([*map(str, command), *args.harbor], check=True, stdout=log, stderr=log)
 
@@ -146,8 +156,8 @@ def generation(args, archive, n):
             passed += 1
             # What the rewards were made of.
             score = json.loads((result.parent / "verifier/ohm.json").read_text()) | score
-            parent = of[Path(trial["config"]["task"]["path"]).name]
-            entry = {"generation": n, "parent": parent, "trial": trial["trial_name"], "score": score}
+            parent, direction = of[Path(trial["config"]["task"]["path"]).name]
+            entry = {"generation": n, "parent": parent, "direction": direction, "trial": trial["trial_name"], "score": score}
             archive.add(entry, result.parent / "artifacts" / work, edited(args.chip))
     print(f"generation {n}: {passed} passed, {failed} scored 0, {errors} errors")
     for e in archive.front():

@@ -3,7 +3,7 @@
 
 use ohm_test::function;
 use ohm_test::rc::RootComplex;
-use ohm_test::wide::{self, On};
+use ohm_test::wide::{self, Link, On};
 use pci_host::{BAR0, pattern};
 use pcie_link::tlp::Request;
 use virtio_host::driver::net::{HDR_LEN, Net, TXQ};
@@ -19,8 +19,10 @@ fn doorbell(net: &mut Net<Chip>, q: u16) -> Request {
     Request::mem_wr(at & !3, 0x3 << lane, u32::from(q) << (8 * lane))
 }
 
-/// The cycles a memory is off.
+/// The cycles a memory is off, and the clock's period in ps, of 1 GHz.
 const LATENCY: u64 = 500;
+const PERIOD: u64 = 1000;
+const LINK: Link = Link::ideal(LATENCY * PERIOD);
 
 /// A frame goes each way in the cycles 400 Gb/s has for one at 1 GHz, or, of
 /// a chip of few chains, as often as those let it: each is under way for the
@@ -38,7 +40,7 @@ fn frames_flow_each_way_at_once() {
         net.d.add(TXQ, &[buf]);
     }
     let kick = doorbell(&mut net, TXQ);
-    let (sent, at) = wide::run(&mut net.d.dev, LATENCY, |rc| {
+    let (sent, at) = wide::run(&mut net.d.dev, LINK, PERIOD, |rc| {
         rc.queue(&kick);
         let (mut sent, mut at) = (Vec::new(), Vec::new());
         let mut cycle = 0;
@@ -85,7 +87,7 @@ fn short_frames_flow_each_way_at_once() {
         net.d.add(TXQ, &[buf]);
     }
     let kick = doorbell(&mut net, TXQ);
-    let sent = wide::run(&mut net.d.dev, LATENCY, |rc| {
+    let sent = wide::run(&mut net.d.dev, LINK, PERIOD, |rc| {
         rc.queue(&kick);
         let mut sent = Vec::new();
         let mut cycle = 0;
@@ -129,7 +131,7 @@ fn a_used_ring_at_any_dw_has_its_elements() {
             })
             .collect();
         let kick = doorbell(&mut net, TXQ);
-        let sent = wide::run(&mut net.d.dev, LATENCY, |rc| {
+        let sent = wide::run(&mut net.d.dev, LINK, PERIOD, |rc| {
             rc.queue(&kick);
             rc.run_for(1);
             while rc.busy() {

@@ -19,7 +19,7 @@
 //! `pcie_axi_bridge` is the same bridge in RTL.
 
 use crate::atc::{Atc, AtcRequest};
-use crate::axi::{AxiError, AxiResult, Burst, Op, Response};
+use crate::axi::{AxiError, AxiResult, Burst, MAX_DWS, Op, Response};
 use crate::axis::{self, Axis, Cc, Cq, Msg, Rc, Rq, cq_user, req, rq_user};
 use crate::chip::{
     CfgIn, CfgOut, Chip, ChipIn, ChipOut, EthIn, EthOut, LinkIn, LinkOut, MAX_LINKS,
@@ -78,6 +78,8 @@ pub struct Bus {
     config_data: Option<u32>,
     /// The device has work in progress and needs its clock.
     pub busy: bool,
+    /// The host has as many writes as it can hold: the device's wait.
+    pub hold_writes: bool,
     /// The MSI-X Table Size each function offers, 0 for the configured one.
     pub msix_table_size: [u8; MAX_FNS],
 }
@@ -202,6 +204,11 @@ pub trait Device: std::fmt::Debug + Sized + 'static {
 
     /// One clock cycle, on the bus of each link and the Ethernet port.
     fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut;
+
+    /// The DWs of a beat on the bus it masters.
+    fn width(&self) -> usize {
+        MAX_DWS
+    }
 
     fn flush_trace(&mut self) {}
 }

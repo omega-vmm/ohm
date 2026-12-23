@@ -11,6 +11,7 @@ mod commands;
 mod deps;
 mod device_plugin;
 mod driver;
+mod fault;
 mod forward;
 mod glue;
 mod grade;
@@ -189,11 +190,18 @@ enum LabCmd {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    let grades = matches!(cli.command, Cmd::Grade(_));
+    match run(cli) {
         Ok(code) => code,
         Err(e) => {
             ui::error(&format!("{e:#}"));
-            ExitCode::FAILURE
+            if grades {
+                // 1 is of a candidate that scored 0, which this one did not.
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
         }
     }
 }

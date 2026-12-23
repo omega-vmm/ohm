@@ -1,0 +1,6 @@
+Begin with memory: what the engine keeps, and why.
+Begin with the clock: what sets it, and what a faster one would cost.
+Begin with bandwidth: what goes over the host's link, and how full it is.
+Begin with latency: what the engine waits for, and when.
+Begin with the commands and the compiler: what a program says, and what the engine works out.
+Begin with arithmetic: how the products are made and summed.

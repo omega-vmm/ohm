@@ -20,7 +20,7 @@ pub mod rc;
 pub mod wide;
 
 pub use app::{App, AppReq, Dma, IDENTITY, SECOND};
-pub use grade::{metric, seed};
+pub use grade::{metric, period_ps, seed};
 pub use link::PcieLink;
 
 use ohm_sim::chip::Chip;

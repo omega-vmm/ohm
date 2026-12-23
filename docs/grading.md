@@ -22,11 +22,8 @@ The chip's `ohm.toml` says, and never the candidate's:
 [grade]
 edit = ["rtl/", "sw/", "driver/"]  # taken from the candidate, and nothing else
 
-[grade.metric.cycles]              # reported by a test
-baseline = 46244
-
-[grade.metric.period_ps]           # measured by OpenSTA
-baseline = 2394.1
+[grade.metric.time_ns]             # reported by a test
+baseline = 1079150
 
 [grade.metric.area_um2]            # of the library's cells, and RAMs
 baseline = 7698.7
@@ -39,15 +36,14 @@ A candidate goes through these gates in order, and scores 0 if it fails one:
 | --- | --- |
 | `files` | Its files are plain ones, with plain names |
 | `synth` | Yosys makes a netlist of it, with no latch, loop or black box |
-| `sim` | The chip's tests pass, on that netlist |
 | `timing` | If a metric is of it: OpenSTA times the same RTL, mapped to ASAP7's cells |
+| `sim` | The chip's tests pass, on that netlist |
 | `metrics` | Each metric is within its limit |
 | `lab` | With `--lab`, the chip's checks pass in a guest, with the candidate's driver on its netlist |
 
 The reward of one that passes is the product of each metric's gain over its
 baseline to the power of its `weight`, 1 unless set. The baseline scores 1.
-Cycles by the clock's period is the time a program takes, so with those and
-`area_um2` the reward is the gain in run time by area. `goal = "higher"` is for a
+gemm0's is the gain in run time by that in area. `goal = "higher"` is for a
 metric of which more is better.
 
 `period_ps` and `area_um2` need OpenSTA, `sta` on the `PATH` or built by
@@ -56,18 +52,19 @@ metric of which more is better.
 each time: one map of gemm0, unchanged, gives periods 12% apart.
 
 With no OpenSTA, synthesis alone measures `area`, in NAND2 equivalents,
-`cells`, `flops`, `ram_bits` and `depth`. A test reports anything else, and draws its data from the grader's `--seed`:
+`cells`, `flops`, `ram_bits` and `depth`. A test reports anything else, and
+draws its data from the grader's `--seed`:
 
 ```rust
 let data = pattern(ohm_test::seed(), LEN);
-ohm_test::metric("cycles", cycles);
+ohm_test::metric("time_ns", cycles * ohm_test::period_ps() / 1000);
 ```
 
 `--json` writes an object of numbers: `reward`, `gates_passed`, `gate_*`, each
 metric, and each `*_gain`. The exit status is 0 for a candidate that passed and
 1 for one that scored 0. When the grader itself fails, as with a tool missing,
-the status is also 1 but there is **no JSON**: retry it, and do not teach a
-model that it was a 0.
+it is 2 and there is **no JSON**: retry it, and do not teach a model that it
+was a 0.
 
 ## Why the tests run on the netlist
 
@@ -90,11 +87,20 @@ these, and checks that each scores 0. Add one there when you find another.
 - Test what a chip does when things go wrong: transfers that fail, stalls,
   resets. Logic no test needs is area to be saved. To find it, break lines of
   the RTL one at a time and see which the tests let pass.
+- Have a host with limits, in time and not in cycles. `wide::run` has a `Link`
+  of a rate and a latency, and `period_ps()` is what `ohm grade` measured. With
+  a host that answers at once and without end, agents took all the memory out of
+  gemm0 and read its matrices again and again, for nothing.
+- Test more shapes than you need, and odd ones. With two, agents made an engine
+  for those two.
+- Run once with `jitter`, which has reads come in another order, and on a slow
+  link, which has writes wait.
 - Fix the interface, and leave what is behind it free. gemm0's tests know its
   registers and memory layout, and not its instructions, so hardware and
   compiler can change together.
-- Score what a gain could be bought with, or give it a `limit`. Without
-  `period_ps`, fewer cycles come from logic no clock could run.
+- Score time and not cycles. Fewer cycles come from logic no fast clock could
+  run, and on such a link from a slow clock alone.
+- Score what a gain could be bought with, or give it a `limit`.
 - Take baselines from a design worth beating. A poor one makes any change a
   large gain.
 
@@ -113,7 +119,7 @@ something else of a candidate, as by a judge, add a directory, and a
 
 ```sh
 make harbor-image    # once, and when ohm changes
-make harbor          # its solution scores 5.8, and doing nothing 1
+make harbor          # its solution scores 6.6, and doing nothing 1
 harbor run -p harbor/tasks/gemm0 -a claude-code -m anthropic/claude-opus-5-6 -k 4
 ```
 
@@ -124,7 +130,8 @@ image has the chips of `examples/`.
 
 [`harbor/swarm.py`](../harbor/swarm.py) runs generations of agents. Each begins
 from a design of an earlier one's, chosen from the Pareto front of speed
-and area.
+and area, and with a line of the task's `directions.txt`: agents told the same
+make the same design.
 
 ```sh
 harbor/swarm.py -o runs/a --generations 4 --parents 3 --samples 4 -- \
@@ -158,7 +165,8 @@ built. What others have found, in training models on RTL:
 ## What it does not say
 
 - **The speed of silicon.** The period is before layout, in a predictive 7 nm
-  library that no foundry makes, and every RAM has one delay whatever its size.
+  library that no foundry makes, and every RAM has one delay whatever its size. A RAM is
+  charged for 1280 bits at the least, or as flip-flops if that is less.
   Compare designs by it, and sign nothing off. There is no power.
 - **Small differences.** Yosys gives [different results to RTL that differs
   only in style](https://arxiv.org/pdf/2601.01765). Take 5% as noise.
