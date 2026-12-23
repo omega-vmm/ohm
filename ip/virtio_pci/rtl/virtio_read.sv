@@ -63,10 +63,12 @@ module virtio_read
   typedef logic [LB-1:0] lane_t;
   typedef logic [LB:0]   count_t;
 
-  // What a burst's beats are for.
+  // What a burst's beats are for: its bytes from lane of the first to before
+  // upto, of it and those after.
   typedef struct packed {
     lane_t       lane;
-    logic [12:0] len;
+    logic [13:0] upto;
+    logic        one;  // there are none after
     logic        last;
     logic        nil;
     logic        err;
@@ -96,9 +98,10 @@ module virtio_read
 
   logic        full, some, get_v, pop;
   get_t        get;
-  logic [13:0] reach;
+  logic [13:0] upto, reach;
 
-  assign reach     = 14'(seg.addr[LB-1:0]) + 14'(seg.len) - 14'd1;
+  assign upto      = 14'(seg.addr[LB-1:0]) + 14'(seg.len);
+  assign reach     = upto - 14'd1;
   assign ar_valid  = seg_valid && !seg.nil && !full;
   assign ar_addr   = {seg.addr[63:2], 2'd0};
   assign ar_len    = 8'(reach >> LB);
@@ -112,7 +115,7 @@ module virtio_read
       .clk,
       .rst_n,
       .push (seg_valid && seg_ready),
-      .wdata({seg.addr[LB-1:0], seg.len, seg.last, seg.nil, seg.err, seg.at, seg.fin, seg.used}),
+      .wdata({seg.addr[LB-1:0], upto, upto <= 14'(B), seg.last, seg.nil, seg.err, seg.at, seg.fin, seg.used}),
       .full (full),
       .some (some),
       .valid(get_v),
@@ -120,8 +123,8 @@ module virtio_read
       .pop  (pop)
   );
 
-  // The beat coming in: of rest bytes of its burst, n from lane, after n_q
-  // of the operation's waiting.
+  // The beat coming in: n bytes from lane, of its burst's up to rest from the
+  // beat's first, after have_q of the operation's waiting.
   typedef struct packed {
     lane_t       have;
     count_t      n;
@@ -132,22 +135,22 @@ module virtio_read
     logic [31:0] used;
   } beat_t;
 
-  logic              take, nil, flush_q, a_v_q, b_v_q, err_q, first_q, fin_q;
-  logic [12:0]       rest_q, rest;
+  logic              take, nil, flush_q, open_q, a_v_q, b_v_q, err_q, first_q, fin_q, few, few_q;
+  logic [13:0]       rest_q, rest;
   lane_t             have_q, lane, a_rot_q;
   count_t            n;
   beat_t             a, a_q, b_q;
-  logic [DATA_W-1:0] a_data_q, b_data_q, acc_q, low, merged;
+  logic [DATA_W-1:0] a_data_q, a_turned, b_data_q, acc_q, low, merged;
   count_t            total;
 
-  assign nil     = get_v && get.nil && !flush_q;
-  assign r_ready = get_v && !get.nil && !flush_q;
+  assign nil     = get_v && get.nil && open_q;
+  assign r_ready = get_v && !get.nil && open_q;
   assign take    = r_valid && r_ready;
   assign pop     = nil || (take && r_last);
   assign lane    = first_q ? get.lane : '0;
-  assign rest    = first_q ? get.len : rest_q;
-  assign n       = nil ? '0 : rest < 13'(B - int'(lane)) ? count_t'(rest)
-                                                         : count_t'(B - int'(lane));
+  assign rest    = first_q ? get.upto : rest_q;
+  assign few     = first_q ? get.one : few_q;
+  assign n       = nil ? '0 : (few ? count_t'(rest) : count_t'(B)) - count_t'(lane);
   assign a = '{
       have: have_q,
       n:    n,
@@ -158,6 +161,13 @@ module virtio_read
       used: get.used
   };
 
+  // a_data_q, its bytes a_rot_q higher, around.
+  always_comb begin
+    a_turned = a_data_q;
+    for (int i = 0; i < LB; i++)
+      if (a_rot_q[i]) a_turned = a_turned << (8 << i) | a_turned >> (DATA_W - (8 << i));
+  end
+
   assign total  = count_t'(b_q.have) + b_q.n;
   assign low    = ~(ONES << {b_q.have, 3'b0});
   assign merged = acc_q & low | b_data_q & ~low;
@@ -167,6 +177,7 @@ module virtio_read
       a_v_q    <= 1'b0;
       b_v_q    <= 1'b0;
       flush_q  <= 1'b0;
+      open_q   <= 1'b1;
       have_q   <= '0;
       err_q    <= 1'b0;
       first_q  <= 1'b1;
@@ -179,6 +190,7 @@ module virtio_read
       fin      <= 1'b0;
       if (flush_q) begin
         flush_q  <= 1'b0;
+        open_q   <= 1'b1;  // as !flush_q, for what comes in
         rs_valid <= 1'b1;
         rs_data  <= acc_q;
         rs_end   <= 1'b1;
@@ -190,14 +202,15 @@ module virtio_read
           a_q      <= a;
           a_data_q <= r_data;
           a_rot_q  <= have_q - lane;
-          rest_q   <= rest - 13'(n);
+          rest_q   <= rest - 14'(B);
+          few_q    <= rest <= 14'(2 * B);
           first_q  <= pop;
           have_q   <= a.last ? '0 : have_q + n[LB-1:0];
           err_q    <= !a.last && a.err;
         end
         if (a_v_q) begin
           b_q      <= a_q;
-          b_data_q <= a_data_q << {a_rot_q, 3'b0} | a_data_q >> DATA_W - 8 * int'(a_rot_q);
+          b_data_q <= a_turned;
         end
         if (b_v_q) begin
           acc_q    <= total >= count_t'(B) ? b_data_q : merged;
@@ -210,6 +223,7 @@ module virtio_read
           fin_q    <= b_q.fin;
           if (b_q.last) begin
             flush_q <= total > count_t'(B);
+            open_q  <= total <= count_t'(B);
             rs_end  <= total <= count_t'(B);
             fin     <= total <= count_t'(B) && b_q.fin;
           end

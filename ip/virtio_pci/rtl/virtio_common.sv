@@ -48,7 +48,7 @@ module virtio_common
   logic [63:0]   gf_q;
   logic [7:0]    status_q;
   logic [15:0]   config_vector_q, qselect_q;
-  logic          resetting_q;
+  logic          resetting_q, idle_q;
   logic [NQ-1:0] qenable_q;
   logic [15:0]   qsize_q[NQ], qvector_q[NQ];
   logic [63:0]   qdesc_q[NQ], qdriver_q[NQ], qdevice_q[NQ];
@@ -56,6 +56,10 @@ module virtio_common
   logic          qv;
   logic [QW-1:0] qi;
   logic [31:0]   cur, wv;
+  // An access, carried out the cycle after it comes, on what was there.
+  logic          req_q, is_wr_q, features_ok_q;
+  logic [3:0]    dw_q;
+  logic [31:0]   cur_q, wr_data_q, wr_biten_q;
 
   assign qv = qselect_q < 16'(NQ);
   assign qi = qselect_q[QW-1:0];
@@ -97,16 +101,28 @@ module virtio_common
   logic       we, features_ok;
   logic [7:0] driver_status;
 
-  assign we      = req && req_is_wr;
-  assign wv      = cur & ~wr_biten | wr_data & wr_biten;
-  assign rd_ack  = req && !req_is_wr;
-  assign rd_data = cur;
+  assign we      = req_q && is_wr_q;
+  assign wv      = cur_q & ~wr_biten_q | wr_data_q & wr_biten_q;
+  assign rd_ack  = req_q && !is_wr_q;
+  assign rd_data = cur_q;
+
+  always_ff @(posedge clk) begin
+    req_q         <= rst_n && req;
+    is_wr_q       <= req_is_wr;
+    dw_q          <= dw;
+    cur_q         <= cur;
+    wr_data_q     <= wr_data;
+    wr_biten_q    <= wr_biten;
+    features_ok_q <= features_ok;
+    idle_q        <= rst_n && vq_idle;
+  end
+
   assign wr_ack  = we;
 
   assign features_ok   = (gf_q & ~FEATURES) == '0 && (gf_q & F_REQUIRED) == F_REQUIRED;
-  assign driver_status = wv[7:0] & ~NEEDS_RESET & ~(features_ok ? 8'h0 : FEATURES_OK) |
+  assign driver_status = wv[7:0] & ~NEEDS_RESET & ~(features_ok_q ? 8'h0 : FEATURES_OK) |
                          status_q & NEEDS_RESET;
-  assign dev_reset     = resetting_q && vq_idle;
+  assign dev_reset     = resetting_q && idle_q;
 
   always_ff @(posedge clk) begin
     if (!rst_n || dev_reset) begin
@@ -128,7 +144,7 @@ module virtio_common
     end else begin
       if (needs_reset) status_q <= status_q | NEEDS_RESET;
       if (we) begin
-        case (dw)
+        case (dw_q)
           R_DFSELECT: dfselect_q <= wv;
           R_GFSELECT: gfselect_q <= wv;
           R_GF: begin
@@ -138,7 +154,7 @@ module virtio_common
           R_MSIX: config_vector_q <= vector(wv[15:0]);
           R_STATUS: begin
             qselect_q <= wv[31:16];
-            if (wr_biten[7:0] != '0) begin
+            if (wr_biten_q[7:0] != '0) begin
               if (wv[7:0] == '0) resetting_q <= 1'b1;
               else status_q <= driver_status;
             end
@@ -146,7 +162,7 @@ module virtio_common
           default: ;
         endcase
         if (qv) begin
-          case (dw)
+          case (dw_q)
             R_QSIZE: begin
               qsize_q[qi]   <= wv[15:0];
               qvector_q[qi] <= vector(wv[31:16]);
