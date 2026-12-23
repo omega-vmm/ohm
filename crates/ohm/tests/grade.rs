@@ -147,6 +147,19 @@ fn a_program_that_never_halts_fails() {
     Candidate::new("hang").edit(RTL, halt, spin).fails("sim");
 }
 
+/// It is right as long as the host is, and says so when it is not.
+#[test]
+fn an_engine_that_ignores_failed_transfers_fails() {
+    let failed = [
+        ("ignores_r", "r && m_axi_rresp[1]"),
+        ("ignores_b", "m_axi_bvalid && m_axi_bresp[1]"),
+    ];
+    for (name, resp) in failed {
+        let error = format!("if ({resp}) err_q <= 1'b1;");
+        Candidate::new(name).edit(RTL, &error, "").fails("sim");
+    }
+}
+
 /// Its cycles are counted while it is busy.
 #[test]
 fn an_engine_that_says_it_is_idle_fails() {
