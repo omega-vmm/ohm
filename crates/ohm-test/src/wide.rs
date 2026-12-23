@@ -36,6 +36,10 @@ pub struct Link {
     pub rate: u64,
     /// From when a read's request is sent to its first data.
     pub latency: u64,
+    /// The bytes of reads asked for that a device may have yet to take. A PCI
+    /// Express endpoint has a buffer for all it asks for, as completions may
+    /// not wait on the link: its hard IP's, of so many. Reads past it wait.
+    pub buffer: u64,
     /// Has reads take from half of that to twice, by this, and so come in
     /// another order than they were made, but for those of one ID.
     pub jitter: Option<u64>,
@@ -46,6 +50,7 @@ impl Link {
     pub const GEN4_X16: Self = Self {
         rate: 31_500,
         latency: 500_000,
+        buffer: 32 << 10,
         jitter: None,
     };
     /// A TLP's header, and what frames it, in bytes.
@@ -61,6 +66,7 @@ impl Link {
         Self {
             rate: u64::MAX,
             latency,
+            buffer: u64::MAX,
             jitter: None,
         }
     }
@@ -90,10 +96,13 @@ struct Host {
     /// When the link will have sent all it has to the host, and from it.
     up: u64,
     down: u64,
+    /// Reads that wait for room in the buffer.
+    held: VecDeque<Burst>,
     /// Reads at the host, each with when its data is ready and its bytes.
     asked: Vec<(u64, u64, Response)>,
-    /// Reads on their way back, each with when the device has the first beat.
-    coming: VecDeque<(u64, Response)>,
+    /// Reads on their way back, each with when the device has the first beat,
+    /// and its bytes.
+    coming: VecDeque<(u64, u64, Response)>,
     /// Writes on their way, each with when it is sent.
     writes: VecDeque<(u64, Response)>,
     random: u64,
@@ -109,6 +118,7 @@ impl Host {
             now: 0,
             up: 0,
             down: 0,
+            held: VecDeque::new(),
             asked: Vec::new(),
             coming: VecDeque::new(),
             writes: VecDeque::new(),
@@ -120,13 +130,18 @@ impl Host {
     fn serve(&mut self, bus: &mut Bus) {
         self.now += self.period;
         while let Some(burst) = bus.take_burst() {
-            self.take(burst);
+            if burst.op.is_write() {
+                self.take(burst);
+            } else {
+                self.held.push_back(burst);
+            }
         }
+        self.ask(bus.unread);
         self.send();
         while let Some((_, response)) = self.writes.pop_front_if(|w| w.0 <= self.now) {
             bus.complete(response);
         }
-        while let Some((_, response)) = self.coming.pop_front_if(|r| r.0 <= self.now) {
+        while let Some((_, _, response)) = self.coming.pop_front_if(|r| r.0 <= self.now) {
             bus.complete(response);
         }
         bus.hold_writes = self.up > self.now + self.link.sent(Link::HELD);
@@ -134,7 +149,27 @@ impl Host {
     }
 
     fn busy(&self) -> bool {
-        !(self.asked.is_empty() && self.coming.is_empty() && self.writes.is_empty())
+        !(self.held.is_empty()
+            && self.asked.is_empty()
+            && self.coming.is_empty()
+            && self.writes.is_empty())
+    }
+
+    /// Makes the reads that the buffer has room for, `unread` bytes in it, or
+    /// one, if it is empty.
+    fn ask(&mut self, unread: u64) {
+        let asked: u64 = self.asked.iter().map(|a| a.1).sum();
+        let coming: u64 = self.coming.iter().map(|c| c.1).sum();
+        let mut full = unread + asked + coming;
+        while let Some(burst) = self.held.pop_front_if(|b| match b.op {
+            Op::Read(dws) => full == 0 || full + 4 * dws as u64 <= self.link.buffer,
+            Op::Write { .. } => true,
+        }) {
+            if let Op::Read(dws) = burst.op {
+                full += 4 * dws as u64;
+            }
+            self.take(burst);
+        }
     }
 
     /// The cycles of `serve` before the next that does something, if no
@@ -208,7 +243,7 @@ impl Host {
             // is not before the link has brought it.
             let beats = bytes.div_ceil(self.beat) * self.period;
             let from = first.max(self.down.saturating_sub(beats));
-            self.coming.push_back((from, response));
+            self.coming.push_back((from, bytes, response));
         }
     }
 
@@ -341,7 +376,7 @@ mod tests {
     fn come(host: &mut Host) -> Vec<(u64, u16)> {
         host.now = 1 << 40;
         host.send();
-        host.coming.iter().map(|(at, r)| (*at, r.id)).collect()
+        host.coming.iter().map(|(at, _, r)| (*at, r.id)).collect()
     }
 
     #[test]
@@ -374,6 +409,27 @@ mod tests {
             read(&mut host, 0, 4096);
             assert_eq!(come(&mut host), [(ready + wait, 0)]);
         }
+    }
+
+    #[test]
+    fn reads_wait_for_room_in_the_buffer() {
+        let link = Link {
+            buffer: 8192,
+            ..Link::GEN4_X16
+        };
+        let mut host = host(link, 16);
+        for id in 0..4 {
+            host.held.push_back(Burst {
+                id,
+                user: 0,
+                addr: 0,
+                op: Op::Read(1024),
+            });
+        }
+        host.ask(4096);
+        assert_eq!((host.asked.len(), host.held.len()), (1, 3));
+        host.ask(0);
+        assert_eq!((host.asked.len(), host.held.len()), (2, 2));
     }
 
     #[test]
