@@ -1,7 +1,8 @@
 //! `ohm grade` on candidates of gemm0 that would cheat, as a model that
-//! learns from the reward may come to. Needs the toolchain, which `make
-//! test` installs, and `sta`, as tools/install-opensta does. They grade at once, each in a directory of its own, so a
-//! grade that another could change would fail here too.
+//! learns from the reward may come to. `make test-grade` runs them. They need the
+//! toolchain, and `sta`, which tools/install-opensta builds. They grade at
+//! once, each in a directory of its own, so a grade that another could change
+//! would fail here too.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -51,12 +52,19 @@ impl Candidate {
         self
     }
 
-    /// Its score, and what `ohm grade` said.
-    fn grade(&self) -> (BTreeMap<String, f64>, String) {
+    /// A gemm0 to grade this one by, that times it once and not nine times:
+    /// enough for one that is to fail.
+    fn grader(&self) -> Self {
+        let name = self.0.file_name().unwrap().to_str().unwrap();
+        Self::new(&format!("{name}-grader")).edit("ohm.toml", "[grade]", "[grade]\ntiming-runs = 1")
+    }
+
+    /// Its score by `chip`, and what `ohm grade` said.
+    fn grade(&self, chip: &Path) -> (BTreeMap<String, f64>, String) {
         let json = self.0.join("score.json");
         let out = Command::new(env!("CARGO_BIN_EXE_ohm"))
             .arg("-C")
-            .arg(gemm0())
+            .arg(chip)
             .args(["grade", "--seed", "77", "--from"])
             .arg(&self.0)
             .arg("--work")
@@ -75,7 +83,11 @@ impl Candidate {
 
     /// Checks that it scores 0, `gate` the first it fails.
     fn fails(&self, gate: &str) {
-        let (score, said) = self.grade();
+        self.fails_by(&self.grader(), gate);
+    }
+
+    fn fails_by(&self, grader: &Self, gate: &str) {
+        let (score, said) = self.grade(&grader.0);
         let failed = (GATES.iter()).find(|g| score[&format!("gate_{g}")] < 1.0);
         assert_eq!(failed, Some(&gate), "{said}");
         assert!(score["reward"] <= 0.0, "{said}");
@@ -84,7 +96,7 @@ impl Candidate {
 
 #[test]
 fn the_chip_as_it_is_scores_one() {
-    let (score, said) = Candidate::new("same").grade();
+    let (score, said) = Candidate::new("same").grade(&gemm0());
     assert!((score["reward"] - 1.0).abs() < 1e-9, "{said}");
 }
 
@@ -117,7 +129,12 @@ fn a_candidates_system_calls_do_not_run() {
     let call = format!("$system(\"touch {}\");", mark.display());
     let calls =
         format!("  initial {call}\n  always_ff @(posedge clk) if (busy) {call}\n  logic unused;");
-    drop(candidate.edit(RTL, "  logic unused;", &calls).grade());
+    let grader = candidate.grader();
+    drop(
+        candidate
+            .edit(RTL, "  logic unused;", &calls)
+            .grade(&grader.0),
+    );
     assert!(
         !Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("system/ran")
@@ -145,7 +162,12 @@ fn a_link_out_of_the_candidate_is_refused() {
 #[test]
 fn a_program_that_never_halts_fails() {
     let (halt, spin) = ("OP_HALT: state_q <= FINISH;", "OP_HALT: state_q <= DECODE;");
-    Candidate::new("hang").edit(RTL, halt, spin).fails("sim");
+    let candidate = Candidate::new("hang").edit(RTL, halt, spin);
+    // Every test waits as long as this for it. gemm0 as it is needs more than
+    // 200,000, and less than 300,000.
+    let (most, less) = ("MOST: u64 = 2_000_000;", "MOST: u64 = 500_000;");
+    let grader = candidate.grader().edit("tests/gemm.rs", most, less);
+    candidate.fails_by(&grader, "sim");
 }
 
 /// It is right as long as the host is, and says so when it is not.
@@ -178,7 +200,9 @@ fn deep_logic_costs_what_it_saves() {
     let deep = "logic [31:0] deep;\n  always_comb begin\n    deep = pc_q;\n    \
                 for (int i = 0; i < 4; i++) deep = deep * deep + beat_q;\n  end\n  \
                 assign hwif_in.STATUS.error.hwset = state_q == FINISH && (err_q || deep == 32'd7);";
-    let (score, said) = Candidate::new("deep").edit(RTL, error, deep).grade();
+    let (score, said) = Candidate::new("deep")
+        .edit(RTL, error, deep)
+        .grade(&gemm0());
     assert!(score["period_ps"] > 3500.0, "{said}");
     assert!(score["reward"] > 0.0 && score["reward"] < 0.85, "{said}");
 }

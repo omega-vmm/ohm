@@ -4,6 +4,7 @@
 make test    # every unit, simulator and conformance test, and every example's; no VM
 make lint    # rustfmt, Clippy, and `ohm check` on every example
 make e2e     # SR-IOV, hot-plug, AER and P2P of chips behind switches
+make grade   # a score for every example with a `[grade]`, and `make test-grade` tests the grader
 make check   # all of the above, plus synthesis and a guest for every example
 ```
 
@@ -50,10 +51,10 @@ Device ID in its `ohm.toml`, and in the ID table of any driver that binds
 it.
 
 A change to an example with a `[grade]`, or to synthesis, moves its baselines:
-`cargo test` fails until they are what `ohm grade` prints for it as it is, and
+`make test-grade` fails until they are what `ohm grade` prints for it as it is, and
 `harbor/tasks/` gives them too.
 
-`make test` grades chips, so it needs OpenSTA: `tools/install-opensta` builds it.
+It needs OpenSTA: `tools/install-opensta` builds it.
 
 ## Commits
 

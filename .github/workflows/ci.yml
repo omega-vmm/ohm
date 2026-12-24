@@ -9,25 +9,72 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
+  # `make check`, in parts that run at once.
   check:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        make: [lint test, test-grade, grade, e2e]
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.make }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/setup
-      - run: make check
+      - run: make ${{ matrix.make }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: check-logs
+          name: ${{ matrix.make }}-logs
           path: |
             target/e2e/*/*.log
             examples/*/target/test/
           if-no-files-found: ignore
 
-  dist:
+  examples:
     runs-on: ubuntu-24.04
+    outputs:
+      chips: ${{ steps.list.outputs.chips }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: list
+        run: echo "chips=$(ls examples | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  chip:
+    needs: examples
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: ${{ fromJSON(needs.examples.outputs.chips) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/setup
+      - run: make chips CHIPS=examples/${{ matrix.chip }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ${{ matrix.chip }}-logs
+          path: examples/*/target/test/
+          if-no-files-found: ignore
+
+  dist:
+    needs: examples
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        chip: ${{ fromJSON(needs.examples.outputs.chips) }}
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
@@ -39,10 +86,10 @@ jobs:
             target/dist/cache/tools
             target/dist/cache/python
           key: dist-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'toolchain.toml', 'crates/ohm-build/rdl/uv.lock', 'crates/ohm/Dockerfile') }}
-      - run: make dist-ci
+      - run: make dist-ci CHIPS=examples/${{ matrix.chip }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: dist-logs
+          name: dist-${{ matrix.chip }}-logs
           path: examples/*/target/test/
           if-no-files-found: ignore

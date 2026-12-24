@@ -9,6 +9,11 @@ publish.workspace = true
 name = "ohm"
 path = "src/main.rs"
 
+# It takes minutes, so `make test-grade` runs it and `cargo test` does not.
+[[test]]
+name = "grade"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 e2e-protocol.workspace = true

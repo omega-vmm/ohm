@@ -17,6 +17,7 @@ toolchain: ## Install Verilator, Yosys and PeakRDL into ohm's cache
 lint: toolchain ## rustfmt, Clippy, and `ohm check` on every chip
 	cargo fmt --all --check
 	cargo clippy --all-targets -- -D warnings
+	cargo clippy -p ohm --test grade -- -D warnings
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) check &&) true
 
 test: toolchain templates ## Unit, simulator and conformance tests, and every chip's (no VM)
@@ -40,9 +41,13 @@ e2e: toolchain ## SR-IOV, hot-plug, AER and P2P of chips behind switches
 	target/release/ohm-e2e --module examples/accel0/driver/accel.ko fabric
 	target/release/ohm-e2e p2p
 
-check: lint test ## All of it: lint, test, synthesize every chip, check it in a lab, and e2e
+check: lint test chips test-grade grade e2e ## All of it
+
+chips: toolchain ## Synthesize every chip, and check it in a lab
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) synth && $(OHM) -C $(c) ci &&) true
-	$(MAKE) grade e2e
+
+test-grade: toolchain ## `ohm grade` on candidates that cheat
+	cargo test -p ohm --test grade
 
 grade: toolchain ## Score every chip with a [grade] as it is, its lab too
 	$(foreach c,$(GRADED),$(OHM) -C $(c) grade --lab &&) true
@@ -64,4 +69,4 @@ clean: ## Remove what was built; keeps ohm's cache
 	cargo clean
 	rm -rf $(addsuffix /target,$(CHIPS))
 
-.PHONY: help toolchain lint test templates e2e check grade harbor-image harbor dist dist-ci clean
+.PHONY: help toolchain lint test templates e2e check chips test-grade grade harbor-image harbor dist dist-ci clean
