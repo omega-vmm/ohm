@@ -5,6 +5,7 @@ MODELED := $(patsubst %/model/lib.rs,%,$(wildcard examples/*/model/lib.rs))
 GRADED := $(patsubst %/ohm.toml,%,$(shell grep -l '^\[grade\]' examples/*/ohm.toml))
 OHM := cargo ohm
 MUSL := x86_64-unknown-linux-musl
+DIST := $(CURDIR)/target/dist
 
 .DEFAULT_GOAL := help
 
@@ -65,8 +66,20 @@ dist: ## Static release binaries of every chip, in target/dist (needs Docker)
 dist-ci: dist ## `ohm ci` with each release binary
 	$(foreach c,$(CHIPS),$(OHM) -C $(c) ci --bin target/dist/omega-$(notdir $(c))-x86_64-linux &&) true
 
+release: ## A static `ohm`, as a release has it, in target/dist (needs Docker)
+	docker build -q -t ohm-dist -f crates/ohm/Dockerfile . >/dev/null
+	mkdir -p $(DIST)
+	docker run --rm --user $$(id -u):$$(id -g) -v $(CURDIR):$(CURDIR) -w $(CURDIR) \
+		-e HOME=/tmp -e CARGO_HOME=$(DIST)/cargo -e CARGO_TARGET_DIR=$(DIST)/target \
+		-e OHM_COMMIT=$$(git rev-parse HEAD) ohm-dist \
+		sh -c 'cargo build --release --locked --quiet -p ohm && strip -o $(DIST)/ohm $(DIST)/target/release/ohm'
+	tar -C $(DIST) --owner=0 --group=0 -czf $(DIST)/ohm-x86_64-linux.tar.gz ohm
+
+test-release: release ## Install that `ohm` on a clean Ubuntu, and test a new chip with it
+	tools/test-install
+
 clean: ## Remove what was built; keeps ohm's cache
 	cargo clean
 	rm -rf $(addsuffix /target,$(CHIPS))
 
-.PHONY: help toolchain lint test templates e2e check chips test-grade grade harbor-image harbor dist dist-ci clean
+.PHONY: help toolchain lint test templates e2e check chips test-grade grade harbor-image harbor dist dist-ci release test-release clean

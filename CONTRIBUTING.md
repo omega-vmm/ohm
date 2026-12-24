@@ -56,6 +56,16 @@ A change to an example with a `[grade]`, or to synthesis, moves its baselines:
 
 It needs OpenSTA: `tools/install-opensta` builds it.
 
+## Releases
+
+1. Set the version in `crates/ohm/Cargo.toml`, and give it a section in
+   [`CHANGELOG.md`](CHANGELOG.md).
+2. Once CI passes on `main`, tag that commit `v` and the version, and push the
+   tag.
+
+CI runs again on the tag, `make test-release` included, and publishes the
+release if all of it passes.
+
 ## Commits
 
 ```

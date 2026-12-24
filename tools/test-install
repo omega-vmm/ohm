@@ -1,0 +1,21 @@
+#!/bin/sh
+# Installs target/dist's ohm on a clean Ubuntu, with only what README.md says
+# it needs, and makes a chip and tests it. ohm clones its kit from GitHub, so
+# the commit it was built from must be there.
+set -eu
+cd "$(dirname "$0")/.."
+
+exec docker run --rm \
+    -v "$PWD/target/dist/ohm-x86_64-linux.tar.gz:/ohm.tar.gz:ro" \
+    ubuntu:24.04 bash -euxc '
+        apt-get update -qq
+        DEBIAN_FRONTEND=noninteractive apt-get install -yqq ca-certificates curl g++ git make >/dev/null
+        curl -fsSL --retry 5 https://sh.rustup.rs | sh -s -- -yq --profile minimal
+        . ~/.cargo/env
+        tar xzf /ohm.tar.gz -C ~/.cargo/bin
+        cd
+        ohm --version
+        ohm new mychip </dev/null
+        cd mychip
+        ohm test
+    '

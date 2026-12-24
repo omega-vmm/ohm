@@ -616,7 +616,7 @@ source = "git+https://github.com/omega-vmm/omega-vmm?rev=aa172480147acbea35e449d
 
 [[package]]
 name = "ohm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",

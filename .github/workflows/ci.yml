@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -10,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref_name, github.sha) }}
   cancel-in-progress: true
 
 jobs:
@@ -93,3 +94,45 @@ jobs:
           name: dist-${{ matrix.chip }}-logs
           path: examples/*/target/test/
           if-no-files-found: ignore
+
+  # The `ohm` a release has, installed as README.md says.
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - if: github.ref_type == 'tag'
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -qx "version = \"$version\"" crates/ohm/Cargo.toml
+          grep -q "^## $version - " CHANGELOG.md
+      - run: make test-release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ohm
+          path: target/dist/ohm-x86_64-linux.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [check, chip, dist, install]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    # Pinned by commit, as they can write to the repository.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ohm
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: ohm-x86_64-linux.tar.gz
+      - run: |
+          awk -v heading="## ${GITHUB_REF_NAME#v} - " \
+            '/^## / { on = index($0, heading) == 1; next } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md ohm-x86_64-linux.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}

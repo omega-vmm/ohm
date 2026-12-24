@@ -4,15 +4,18 @@ ohm is a toolchain for PCI Express devices. Write a chip in SystemVerilog or
 Rust, test it in seconds, and boot it under Linux before there is silicon.
 
 ```sh
-cargo install --git https://github.com/omega-vmm/ohm ohm
+curl -fsSL https://github.com/omega-vmm/ohm/releases/latest/download/ohm-x86_64-linux.tar.gz |
+  tar xz -C ~/.cargo/bin
 
 ohm new mychip && cd mychip
 ohm test     # on a simulated root complex
 ohm up       # in a Linux guest, updated on every save
 ```
 
-ohm needs Linux on x86-64, Rust and a C++ compiler. `ohm up` also needs
-`/dev/kvm` and Docker. ohm fetches Verilator, Yosys and PeakRDL itself.
+ohm needs Linux on x86-64, [rustup](https://rustup.rs), git, make and a C++
+compiler. `ohm up` also needs `/dev/kvm` and Docker. ohm fetches Verilator,
+Yosys and PeakRDL itself. [CHANGELOG.md](CHANGELOG.md) has what each release
+changes.
 
 ## A chip
 

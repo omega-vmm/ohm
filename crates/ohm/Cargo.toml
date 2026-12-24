@@ -1,5 +1,6 @@
 [package]
 name = "ohm"
+version = "0.1.0"
 description = "Build, test and run PCI Express devices"
 edition.workspace = true
 license.workspace = true

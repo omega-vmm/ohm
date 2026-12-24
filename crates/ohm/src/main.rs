@@ -43,7 +43,7 @@ const TAP: &str = "omega-tap0";
 #[derive(Parser)]
 #[command(
     name = "ohm",
-    version,
+    version = env!("OHM_VERSION"),
     about = "Build, test and run PCI Express devices",
     after_help = "Each command works on the chip in the current directory; -C picks another."
 )]
