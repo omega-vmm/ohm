@@ -15,7 +15,7 @@ runs:
         # And OpenSTA's, which tools/install-opensta builds.
         sudo apt-get install -y -q $(cat apt-requirements.txt) bison cmake flex g++ libeigen3-dev libfl-dev libfmt-dev swig tcl-dev zlib1g-dev
         echo "pins=$(cat toolchain.toml Cargo.lock tools/install-opensta | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache@v4
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cache/ohm/bin

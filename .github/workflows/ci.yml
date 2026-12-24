@@ -23,14 +23,14 @@ jobs:
       matrix:
         make: [lint test, test-grade, grade, e2e]
     steps:
-      - uses: actions/checkout@v5
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.make }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/setup
       - run: make ${{ matrix.make }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ matrix.make }}-logs
@@ -44,7 +44,7 @@ jobs:
     outputs:
       chips: ${{ steps.list.outputs.chips }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: list
         run: echo "chips=$(ls examples | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
 
@@ -56,13 +56,13 @@ jobs:
       matrix:
         chip: ${{ fromJSON(needs.examples.outputs.chips) }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/setup
       - run: make chips CHIPS=examples/${{ matrix.chip }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: ${{ matrix.chip }}-logs
@@ -77,9 +77,9 @@ jobs:
       matrix:
         chip: ${{ fromJSON(needs.examples.outputs.chips) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             target/dist/cargo
@@ -88,7 +88,7 @@ jobs:
             target/dist/cache/python
           key: dist-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'toolchain.toml', 'crates/ohm-build/rdl/uv.lock', 'crates/ohm/Dockerfile') }}
       - run: make dist-ci CHIPS=examples/${{ matrix.chip }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: dist-${{ matrix.chip }}-logs
@@ -99,14 +99,14 @@ jobs:
   install:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: github.ref_type == 'tag'
         run: |
           version=${GITHUB_REF_NAME#v}
           grep -qx "version = \"$version\"" crates/ohm/Cargo.toml
           grep -q "^## $version - " CHANGELOG.md
       - run: make test-release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ohm
           path: target/dist/ohm-x86_64-linux.tar.gz
@@ -120,13 +120,12 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    # Pinned by commit, as they can write to the repository.
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ohm
-      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ohm-x86_64-linux.tar.gz
       - run: |
