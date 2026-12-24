@@ -11,10 +11,12 @@ description = "Make a matrix multiply engine, its compiler and its driver faster
 keywords = ["hardware", "rtl", "optimization"]
 
 # The network is for Harbor to install an agent. While it works, it reaches
-# its model, which Harbor adds to this, and nothing else.
+# its model and nothing else. Harbor adds the model's host to these by its API
+# key, and has none to go by with a token of Claude Code's: so that is here.
 [agent]
 timeout_sec = 3600.0
-network_mode = "no-network"
+network_mode = "allowlist"
+allowed_hosts = ["api.anthropic.com"]
 
 [environment]
 network_mode = "public"

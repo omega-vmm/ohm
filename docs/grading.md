@@ -137,9 +137,6 @@ make harbor          # its solution scores about 8, and doing nothing 1
 harbor run -p harbor/tasks/gemm0 -a claude-code -m anthropic/claude-opus-5-6 -k 4
 ```
 
-Harbor finds the host of an agent's model by its API key. With another login, as
-a token of Claude Code's, name it: `--allow-agent-host api.anthropic.com`.
-
 For a task of your own chip, copy that directory and change the paths. The
 image has the chips of `examples/`.
 
