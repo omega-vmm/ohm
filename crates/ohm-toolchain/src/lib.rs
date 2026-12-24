@@ -12,6 +12,8 @@
 //! Finding a tool never downloads anything, so a Cargo build script may do
 //! it. Installing is behind the `install` feature.
 
+#[cfg(feature = "install")]
+mod fetch;
 mod guest;
 #[cfg(feature = "install")]
 mod install;

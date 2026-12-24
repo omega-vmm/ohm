@@ -1,11 +1,10 @@
 //! Installing a component: downloads, checked against their pins, unpacked
 //! into the cache; omega-vmm, cloned and built.
 
-use crate::{Component, Pin, Toolchain, ToolchainError as Error, hex, io, prefix, short};
+use crate::fetch::{BACKOFF, FetchError, fetch};
+use crate::{Component, Pin, Toolchain, ToolchainError as Error, io, prefix, short};
 use ohm_cache::run;
-use sha2::Digest as _;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -155,47 +154,36 @@ impl Toolchain {
         };
         report("Downloading", &what);
         let start = Instant::now();
-        let fail = |message: String| Error::Download {
-            url: pin.url.clone(),
-            message,
-        };
-        let response = ureq::get(&pin.url)
-            .call()
-            .map_err(|e| fail(e.to_string()))?;
         let dir = file.parent().unwrap_or(&file);
         fs::create_dir_all(dir).map_err(io(dir))?;
         // This process's own, as another may be at the same file.
         let partial = file.with_extension(format!("{}.part", std::process::id()));
-        let mut out = BufWriter::new(File::create(&partial).map_err(io(&partial))?);
-        let mut body = response.into_body().into_reader();
-        let mut hasher = sha2::Sha256::new();
-        let mut buf = vec![0; 1 << 16];
-        let mut size = 0_u64;
-        loop {
-            let n = body.read(&mut buf).map_err(|e| fail(e.to_string()))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n]).map_err(io(&partial))?;
-            size += n as u64;
-        }
-        out.flush().map_err(io(&partial))?;
-        let actual = hex(&hasher.finalize());
-        if actual != pin.sha256 {
-            drop(fs::remove_file(&partial));
-            return Err(Error::Checksum {
-                url: pin.url.clone(),
-                expected: pin.sha256.clone(),
-                actual,
-            });
-        }
+        let fetched = fetch(&pin.url, &partial, &BACKOFF)
+            .map_err(|e| match e {
+                FetchError::Write(source) => io(&partial)(source),
+                FetchError::Http(_) | FetchError::Body(_) => Error::Download {
+                    url: pin.url.clone(),
+                    message: e.to_string(),
+                },
+            })
+            .and_then(|fetched| {
+                if fetched.sha256 == pin.sha256 {
+                    Ok(fetched)
+                } else {
+                    Err(Error::Checksum {
+                        url: pin.url.clone(),
+                        expected: pin.sha256.clone(),
+                        actual: fetched.sha256,
+                    })
+                }
+            })
+            .inspect_err(|_| drop(fs::remove_file(&partial)))?;
         fs::rename(&partial, &file).map_err(io(&file))?;
         report(
             "Downloaded",
             &format!(
                 "{what} ({} MiB in {:.1}s)",
-                size >> 20,
+                fetched.size >> 20,
                 start.elapsed().as_secs_f32()
             ),
         );
