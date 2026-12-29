@@ -70,6 +70,7 @@ pub struct ConfigAccess {
 pub struct Bus {
     rst_n: bool,
     fn_active: u8,
+    masters: u8,
     accesses: VecDeque<Access>,
     results: VecDeque<AxiResult<Vec<u32>>>,
     bursts: VecDeque<Burst>,
@@ -94,6 +95,11 @@ impl Bus {
     /// Each function that is enabled and not in FLR.
     pub const fn fn_active(&self) -> u8 {
         self.fn_active
+    }
+
+    /// Each function with Bus Master Enable, without which its bursts fail.
+    pub const fn bus_master(&self) -> u8 {
+        self.masters
     }
 
     /// The oldest BAR access not yet taken. Accesses are answered with
@@ -133,8 +139,14 @@ impl Bus {
 }
 
 impl Bus {
-    pub const fn set_state(&mut self, rst_n: bool, fn_active: u8) {
-        (self.rst_n, self.fn_active) = (rst_n, fn_active);
+    pub const fn set_state(&mut self, rst_n: bool, fn_active: u8, bus_master: u8) {
+        (self.rst_n, self.fn_active, self.masters) = (rst_n, fn_active, bus_master);
+    }
+
+    /// Has the device see link `pfs` out of reset, as `cfg` has its functions.
+    pub(crate) fn configure(&mut self, pfs: &[Identity], cfg: &CfgIn) {
+        let fn_active = (cfg.vf_enable | pf_mask(pfs)) & !cfg.flr_in_process;
+        self.set_state(true, fn_active, bus_master(cfg));
     }
 
     /// Offers `access` to the device, to take with `access`.
@@ -657,9 +669,7 @@ impl Requester {
 
     /// Makes the requests it can, and answers the bursts that are done.
     fn advance(&mut self, cfg: &CfgIn) {
-        let bus_master = (0..MAX_FNS as u32).fold(0, |all, f| {
-            all | u8::from(cfg.function_status >> (4 * f + 2) & 1 != 0) << f
-        });
+        let bus_master = bus_master(cfg);
         self.atc.update(cfg.ats_control_enable, bus_master);
         if let Some(request) = self.atc.request(!self.flights.is_empty(), bus_master) {
             self.atc.sent(request);
@@ -844,9 +854,11 @@ pub const fn pf_mask(pfs: &[Identity]) -> u8 {
     u8::MAX >> (MAX_FNS - pfs.len())
 }
 
-/// Each function of link `pfs` that is enabled and not in FLR.
-pub(crate) const fn fn_active(pfs: &[Identity], cfg: &CfgIn) -> u8 {
-    (cfg.vf_enable | pf_mask(pfs)) & !cfg.flr_in_process
+/// Each function with Bus Master Enable.
+fn bus_master(cfg: &CfgIn) -> u8 {
+    (0..MAX_FNS as u32).fold(0, |all, f| {
+        all | u8::from(cfg.function_status >> (4 * f + 2) & 1 != 0) << f
+    })
 }
 
 /// The standard shell: on each link, `Completer` and `Requester` between
@@ -1019,10 +1031,11 @@ impl<D: Device> Chip for AxiBridge<D> {
             .zip(&input.links)
             .zip(D::LINKS)
         {
-            if !l.rst_n {
+            if l.rst_n {
+                bus.configure(pfs, &l.cfg);
+            } else {
                 (*bus, *bridge) = Default::default();
             }
-            bus.set_state(l.rst_n, if l.rst_n { fn_active(pfs, &l.cfg) } else { 0 });
             bus.config_in(&l.cfg);
         }
         let mut out = ChipOut {

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// The ports a core may declare on each link outside the groups.
-const SINGLES: [&str; 3] = ["rst_n", "fn_active", "cfg_msix_table_size"];
+const SINGLES: [&str; 4] = ["rst_n", "fn_active", "bus_master", "cfg_msix_table_size"];
 
 /// The chip's own ports outside the groups.
 const CHIP_SINGLES: [&str; 2] = ["clk", "busy"];
@@ -304,8 +304,10 @@ impl Cycle {
                     writeln!(cycle.sample, "output.{at}bar0.rlast = true;").unwrap();
                 }
             }
-            if model.port(&format!("{p}fn_active")).is_some() {
-                writeln!(cycle.drive, "self.{p}fn_active = input.{at}fn_active;").unwrap();
+            for port in ["fn_active", "bus_master"] {
+                if model.port(&format!("{p}{port}")).is_some() {
+                    writeln!(cycle.drive, "self.{p}{port} = input.{at}{port};").unwrap();
+                }
             }
             if model.port(&format!("{p}cfg_msix_table_size")).is_some() {
                 writeln!(

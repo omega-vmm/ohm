@@ -29,6 +29,7 @@ pub struct CoreLinkIn {
     pub bar2: MasterOut,
     pub dma: SlaveOut,
     pub fn_active: u8,
+    pub bus_master: u8,
     /// Its `cfg_ext_*` requests.
     pub cfg: CfgIn,
 }
@@ -242,6 +243,7 @@ impl Agents {
                 ..dma
             },
             fn_active: bus.fn_active(),
+            bus_master: bus.bus_master(),
             cfg,
         }
     }

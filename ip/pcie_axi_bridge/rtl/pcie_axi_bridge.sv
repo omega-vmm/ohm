@@ -15,7 +15,8 @@
 // as the bus and 16-bit IDs; the BAR2 master's are 0. cfg_max_payload and
 // cfg_max_read_req are Device Control's Max Payload Size and Max Read
 // Request Size. fn_active holds each function the hard IP has enabled, the
-// PFS PFs from function 0 and the VFs of cfg_vf_enable, not in an FLR; the bridge completes an FLR at once. busy holds while a
+// PFS PFs from function 0 and the VFs of cfg_vf_enable, not in an FLR, and
+// bus_master those with Bus Master Enable; the bridge completes an FLR at once. busy holds while a
 // request arrives or is in progress.
 module pcie_axi_bridge
   import pcie_axis_pkg::*;
@@ -170,12 +171,12 @@ module pcie_axi_bridge
     input  logic [4:0]           irq_vector,
 
     output logic [MAX_FNS-1:0]   fn_active,
+    output logic [MAX_FNS-1:0]   bus_master,
     output logic                 busy
 );
 
   localparam logic [1:0] INCR = 2'b01;
 
-  logic [MAX_FNS-1:0] bus_master;
   for (genvar i = 0; i < MAX_FNS; i++) begin : g_fn
     assign bus_master[i] = cfg_function_status[4*i+2];
   end

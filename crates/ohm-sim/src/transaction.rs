@@ -10,7 +10,7 @@
 //! which all there is to do is wait go by at once.
 
 use crate::Links;
-use crate::bridge::{Bridge, Bus, Device, fn_active};
+use crate::bridge::{Bridge, Bus, Device};
 use crate::chip::{EthIn, MAX_LINKS};
 use crate::endpoint::{Simulated, Step};
 use crate::hard_ip::HardIp;
@@ -59,7 +59,7 @@ impl<D: Device> Simulated for TransactionBridge<D> {
             }
             hard_ip.arrive(stall);
             let cfg = hard_ip.cfg_request();
-            bus.set_state(true, fn_active(D::LINKS[i], &cfg));
+            bus.configure(D::LINKS[i], &cfg);
             bus.config_in(&cfg);
             cfgs[i] = Some(cfg);
         }

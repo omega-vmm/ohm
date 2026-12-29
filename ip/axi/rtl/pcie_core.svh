@@ -26,6 +26,8 @@
 //
 //   input  pcie_pkg::fns_t fn_active            the functions out of reset
 //                                               and FLR
+//   input  pcie_pkg::fns_t bus_master           those with Bus Master Enable,
+//                                               without which DMA fails
 //   output logic [47:0]    cfg_msix_table_size  each function's MSI-X Table
 //                                               Size, 0 for the configured one
 //   output logic           busy                 its clock request
@@ -34,8 +36,8 @@
 //
 // These are link 0's. A chip with more links has each one's groups, but
 // PCIE_ETH, under the link's name: `PCIE_BAR0_OF(ecpf_, ECPF_BAR0_W) is
-// link ecpf's BAR0, on ecpf_s_axil_*, and ecpf_rst_n, ecpf_fn_active and
-// ecpf_cfg_msix_table_size are its own. A link's reset resets what the
+// link ecpf's BAR0, on ecpf_s_axil_*, and ecpf_rst_n, ecpf_fn_active,
+// ecpf_bus_master and ecpf_cfg_msix_table_size are its own. A link's reset resets what the
 // core keeps for it.
 
 `define PCIE_BAR0_OF(p, BAR0_W) \

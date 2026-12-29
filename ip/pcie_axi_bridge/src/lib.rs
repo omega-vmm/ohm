@@ -183,6 +183,7 @@ impl<D: Device> Chip for Rtl<D> {
         self.bus.set_state(
             link.rst_n,
             if link.rst_n { self.model.fn_active } else { 0 },
+            if link.rst_n { self.model.bus_master } else { 0 },
         );
         self.bus.config_in(&link.cfg);
         let eth = self

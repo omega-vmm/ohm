@@ -7,6 +7,13 @@ use, and says here how to move to it. A patch release changes none of them.
 A release has its own standard IP, simulator and tools, so a chip builds the
 same until you update ohm.
 
+## Unreleased
+
+- `virtio_pci` 0.4.0 waits for Bus Master Enable, where it had failed and asked
+  for a reset. It takes a new input, `bus_master`: declare
+  `input pcie_pkg::fns_t bus_master` at the chip's top, connect each function's
+  bit as `fn_active`'s is, and set `virtio_pci = "0.4"` in `ohm.toml`.
+
 ## 0.1.0 - 2026-12-24
 
 The first release.

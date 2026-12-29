@@ -6,7 +6,8 @@
 // block, from virtio_pci.rdl, its own on m_axil_*, as `VIRTIO_PCI_REGS
 // (virtio_pci.svh) connects it: offsets past it read as zero. The
 // capabilities (CAPS) and each function's virtio_pci_cfg_cap are on
-// cfg_ext_* (see virtio_caps). A function is reset while fn_active is low;
+// cfg_ext_* (see virtio_caps). A function is reset while fn_active is low,
+// and starts on nothing while bus_master, its Bus Master Enable, is;
 // the PF of VFs offers VIRTIO_F_SR_IOV beyond FEATURES. The chip's datapath
 // takes chains and makes its operations as in virtio_vq, of CHAINS chains a
 // queue and READS bursts, and holds busy with fn_busy.
@@ -32,6 +33,7 @@ module virtio_pci
     input  logic                  rst_n,
 
     input  logic [NF-1:0]         fn_active,
+    input  logic [NF-1:0]         bus_master,
 
     `PCIE_BAR0,
     `PCIE_DMA,
