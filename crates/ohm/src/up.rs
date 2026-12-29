@@ -43,7 +43,7 @@ use crate::ui;
 use crate::watch::{Files, changes, tree};
 use anyhow::{Context, Result, bail};
 use ohm_build::{Chart, CheckTable, DevicePluginTable, Fetch, Image, Kit, Trigger};
-use ohm_toolchain::Component;
+use ohm_toolchain::{Component, GUEST_TARGET};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -65,8 +65,6 @@ const BIN: &str = "/opt/ohm/bin";
 
 /// Where each guest has the directories `[guest]` adds.
 const DATA: &str = "/opt/ohm/chip";
-
-const MUSL: &str = "x86_64-unknown-linux-musl";
 
 /// What a resource is.
 enum Kind {
@@ -272,7 +270,7 @@ impl<'a> Up<'a> {
         ];
         project::install(kit, &components)?;
         ui::status("Building", "ohm-guest");
-        project::build_kit(kit, &["ohm-guest"], Some(MUSL))?;
+        project::build_kit(kit, &["ohm-guest"], Some(GUEST_TARGET))?;
         fs::create_dir_all(lab.path("live"))?;
         fs::create_dir_all(lab.path("log"))?;
         let lock = fs::File::create(lab.path("up.lock"))?;
@@ -292,10 +290,12 @@ impl<'a> Up<'a> {
             lab,
             base,
             programs: vec![
-                (project.target).join(MUSL).join("release/ohm-guest"),
+                (project.target)
+                    .join(GUEST_TARGET)
+                    .join("release/ohm-guest"),
                 (kit.toolchain.omega_vmm()?)
                     .join("target")
-                    .join(MUSL)
+                    .join(GUEST_TARGET)
                     .join("release/e2e-guest"),
             ],
             registry,
@@ -329,7 +329,8 @@ impl<'a> Up<'a> {
                 .map(|f| f.parse())
                 .collect::<Result<Vec<Forward>>>()?;
             forward::start(&self.agent, &forwards)?;
-            if self.project.chip.manifest.ethernet {
+            // Without taps, the lab's supervisor has a host of its own.
+            if self.project.chip.manifest.ethernet && cfg!(target_os = "linux") {
                 forward::echo()?;
             }
             self.view.event(&format!("ready in {}", ui::since(start)));

@@ -4,6 +4,8 @@
 //! OSS CAD Suite, and the uv that installs PeakRDL and its Python from
 //! `crates/ohm-build/rdl`. Each is installed once per version into ohm's cache,
 //! `~/.cache/ohm` (or `$OHM_CACHE`), and shared by every chip and checkout.
+//! A tool's pin is of its build for this machine, and what a guest runs is
+//! Linux's of the same architecture, which the guest has.
 //!
 //! omega-vmm, which boots a guest with the chip in it, is built from source
 //! at the commit the kit's `Cargo.lock` pins, also in the cache; `OMEGA_VMM`
@@ -23,12 +25,21 @@ pub use guest::{REGISTRY, REGISTRY_PORT, overlay};
 pub use install::Report;
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::env::consts::{ARCH, OS};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The kit's pin file, at its root.
 pub const SPEC: &str = "toolchain.toml";
+
+/// The target a guest's programs are built for, static.
+pub const GUEST_TARGET: &str = if cfg!(target_arch = "aarch64") {
+    "aarch64-unknown-linux-musl"
+} else {
+    "x86_64-unknown-linux-musl"
+};
 
 /// A tool a chip's build runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +116,12 @@ pub enum ToolchainError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("{}: no {tool} for {platform}", path.display())]
+    Platform {
+        path: PathBuf,
+        tool: &'static str,
+        platform: String,
+    },
     #[error("{tool} is not installed: run `ohm toolchain install {component}`")]
     Missing {
         tool: &'static str,
@@ -127,7 +144,7 @@ pub enum ToolchainError {
 }
 
 /// A pinned download.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Pin {
     pub version: String,
     pub url: String,
@@ -141,15 +158,14 @@ pub struct Item {
     pub sha256: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Ubuntu {
     pub pool: String,
     pub debs: Vec<Item>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct K3s {
-    #[serde(flatten)]
     pub pin: Pin,
     /// The image of the registry on the host, by digest.
     pub registry: String,
@@ -164,16 +180,94 @@ pub struct Asap7 {
     pub libs: Vec<Item>,
 }
 
-/// `toolchain.toml`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+/// What `toolchain.toml` pins for this machine and its guests.
+#[derive(Clone, Debug)]
 pub struct Spec {
     pub oss_cad_suite: Pin,
     pub uv: Pin,
     pub ubuntu: Ubuntu,
     pub k3s: K3s,
+    /// The host's.
     pub helm: Pin,
+    pub guest_helm: Pin,
     pub asap7: Asap7,
+}
+
+/// `toolchain.toml`.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct SpecFile {
+    oss_cad_suite: Builds,
+    uv: Builds,
+    ubuntu: UbuntuFile,
+    k3s: K3sFile,
+    helm: Builds,
+    asap7: Asap7,
+}
+
+/// A tool's version, and its build for each platform, `ARCH-OS`.
+#[derive(Deserialize)]
+struct Builds {
+    version: String,
+    #[serde(flatten)]
+    of: BTreeMap<String, Build>,
+}
+
+#[derive(Deserialize)]
+struct Build {
+    url: String,
+    sha256: String,
+}
+
+#[derive(Deserialize)]
+struct UbuntuFile {
+    pool: String,
+    debs: BTreeMap<String, Vec<Item>>,
+}
+
+#[derive(Deserialize)]
+struct K3sFile {
+    registry: String,
+    images: Vec<String>,
+    #[serde(flatten)]
+    builds: Builds,
+}
+
+impl SpecFile {
+    /// What the file, at `path`, pins for `host` and for its guests, of
+    /// platform `guest`.
+    fn resolve(self, path: &Path, host: &str, guest: &str) -> Result<Spec, ToolchainError> {
+        let missing = |tool, platform: &str| ToolchainError::Platform {
+            path: path.to_path_buf(),
+            tool,
+            platform: platform.to_owned(),
+        };
+        let pin = |tool, builds: &Builds, platform: &str| -> Result<Pin, ToolchainError> {
+            let build = (builds.of.get(platform)).ok_or_else(|| missing(tool, platform))?;
+            Ok(Pin {
+                version: builds.version.clone(),
+                url: build.url.clone(),
+                sha256: build.sha256.clone(),
+            })
+        };
+        let mut debs = self.ubuntu.debs;
+        Ok(Spec {
+            oss_cad_suite: pin("oss-cad-suite", &self.oss_cad_suite, host)?,
+            uv: pin("uv", &self.uv, host)?,
+            ubuntu: Ubuntu {
+                pool: self.ubuntu.pool,
+                debs: (debs.remove(guest)).ok_or_else(|| missing("ubuntu.debs", guest))?,
+            },
+            k3s: K3s {
+                pin: pin("k3s", &self.k3s.builds, guest)?,
+                registry: self.k3s.registry,
+                images: self.k3s.images,
+            },
+            helm: pin("helm", &self.helm, host)?,
+            guest_helm: pin("helm", &self.helm, guest)?,
+            asap7: self.asap7,
+        })
+    }
 }
 
 /// A kit's tools, in a cache.
@@ -189,7 +283,11 @@ impl Toolchain {
     pub fn load(kit: &Path) -> Result<Self, ToolchainError> {
         let path = kit.join(SPEC);
         let text = std::fs::read_to_string(&path).map_err(io(&path))?;
-        let spec = toml::from_str(&text).map_err(|source| ToolchainError::Spec { path, source })?;
+        let spec: SpecFile = toml::from_str(&text).map_err(|source| ToolchainError::Spec {
+            path: path.clone(),
+            source,
+        })?;
+        let spec = spec.resolve(&path, &format!("{ARCH}-{OS}"), &format!("{ARCH}-linux"))?;
         Ok(Self {
             kit: kit.to_path_buf(),
             cache: ohm_cache::dir(),
@@ -230,7 +328,8 @@ impl Toolchain {
             Component::Ubuntu => {
                 return ohm_cache::is_done(&self.debs())
                     && ohm_cache::is_done(&self.k3s_dir())
-                    && ohm_cache::is_done(&self.helm_dir())
+                    && ohm_cache::is_done(&self.helm_dir(&self.spec.helm))
+                    && ohm_cache::is_done(&self.helm_dir(&self.spec.guest_helm))
                     && self.cloudimg().is_ok_and(|d| ohm_cache::is_done(&d));
             }
         };
@@ -284,13 +383,17 @@ impl Toolchain {
         (self.tools()).join(format!("k3s-{}-{}", pin.version, short(&pin.sha256)))
     }
 
-    /// Helm, for the host and a guest on Ubuntu's cloud image.
+    /// Helm, for the host.
     pub fn helm(&self) -> PathBuf {
-        self.helm_dir().join("helm")
+        self.helm_dir(&self.spec.helm).join("helm")
     }
 
-    fn helm_dir(&self) -> PathBuf {
-        let pin = &self.spec.helm;
+    /// Helm, for a guest on Ubuntu's cloud image.
+    pub fn guest_helm(&self) -> PathBuf {
+        self.helm_dir(&self.spec.guest_helm).join("helm")
+    }
+
+    fn helm_dir(&self, pin: &Pin) -> PathBuf {
         (self.tools()).join(format!("helm-{}-{}", pin.version, short(&pin.sha256)))
     }
 
@@ -386,6 +489,23 @@ mod tests {
                     .starts_with(ohm_cache::dir().join("tools"))
             );
         }
+    }
+
+    #[test]
+    fn the_kit_pins_every_platform() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(SPEC);
+        let text = std::fs::read_to_string(&path).unwrap();
+        for host in ["x86_64-linux", "aarch64-linux", "aarch64-macos"] {
+            let guest = format!("{}-linux", host.split_once('-').unwrap().0);
+            let file: SpecFile = toml::from_str(&text).unwrap();
+            let spec = file.resolve(&path, host, &guest).unwrap();
+            assert_eq!(spec.ubuntu.debs.len(), 7);
+        }
+        let file: SpecFile = toml::from_str(&text).unwrap();
+        let none = file.resolve(&path, "x86_64-macos", "x86_64-linux");
+        assert!(matches!(none, Err(ToolchainError::Platform { .. })));
     }
 
     #[test]

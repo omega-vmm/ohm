@@ -2,6 +2,7 @@
 //! registry, a Docker container on the host that k3s in a guest pulls the
 //! image from as `ohm.local/NAME`; and the chip's Helm chart, packaged.
 
+use crate::linux;
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use ohm_build::Kit;
@@ -61,7 +62,8 @@ pub(crate) fn build(
 /// Makes `path` a disk for k3s's images, unless it is there.
 pub(crate) fn disk(path: &Path) -> Result<()> {
     if !path.exists() {
-        run(Command::new("mke2fs")
+        let dir = path.parent().context("a disk's directory")?;
+        run(linux::mke2fs(dir)?
             .args(["-q", "-t", "ext4", "-L", "ohm-images"])
             .arg(path)
             .arg("64G"))?;

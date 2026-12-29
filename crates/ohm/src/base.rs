@@ -32,7 +32,7 @@ pub(crate) const CMDLINE: &str = "console=ttyS0 root=LABEL=cloudimg-rootfs ro pa
 
 /// The size of a base's disk, which its root file system grows to fill as
 /// it is baked. Images are on a disk of their own.
-const SIZE: &str = "16G";
+const SIZE: u64 = 16 << 30;
 
 /// Units of the cloud image a lab has no use for, masked.
 const MASKED: &[&str] = &[
@@ -157,7 +157,7 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
     for part in [
         cloudimg.display().to_string(),
         toolchain.spec.k3s.pin.sha256.clone(),
-        toolchain.spec.helm.sha256.clone(),
+        toolchain.spec.guest_helm.sha256.clone(),
         toolchain.debs().display().to_string(),
         CMDLINE.to_owned(),
         config.clone(),
@@ -184,13 +184,13 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
     fs::create_dir_all(&tmp)?;
     let disk = tmp.join("disk.raw");
     copy_disk(&cloudimg.join("disk.raw"), &disk)?;
-    run(Command::new("truncate").args(["--size", SIZE]).arg(&disk))?;
+    (fs::File::options().write(true).open(&disk)?).set_len(SIZE)?;
     let seed = tmp.join("seed");
     fs::create_dir_all(&seed)?;
     fs::write(seed.join("user-data"), config)?;
     fs::write(seed.join("meta-data"), "instance-id: ohm-lab\n")?;
     fs::copy(toolchain.k3s(), seed.join("k3s"))?;
-    fs::copy(toolchain.helm(), seed.join("helm"))?;
+    fs::copy(toolchain.guest_helm(), seed.join("helm"))?;
     // Open vSwitch, for a DPU's guest.
     let debs = seed.join("debs");
     fs::create_dir_all(&debs)?;
@@ -228,18 +228,34 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
 
 /// Copies the disk `from` to `to`, its holes holes.
 pub(crate) fn copy_disk(from: &Path, to: &Path) -> Result<()> {
-    run(Command::new("cp")
-        .args(["--reflink=auto", "--sparse=always"])
-        .arg(from)
-        .arg(to))?;
+    let mut cp = Command::new("cp");
+    if cfg!(target_os = "macos") {
+        // A clone, which keeps the holes.
+        cp.arg("-c");
+    } else {
+        cp.args(["--reflink=auto", "--sparse=always"]);
+    }
+    run(cp.arg(from).arg(to))?;
     Ok(())
 }
 
-/// Writes an ISO 9660 image of `dir`, labelled `label`, to `out`.
+/// Writes an ISO 9660 image of `dir`, labelled `label`, to `out`. macOS's
+/// has no Rock Ridge: Linux then has every file executable.
 pub(crate) fn iso9660(dir: &Path, label: &str, out: &Path) -> Result<()> {
-    run(Command::new("genisoimage")
-        .args(["-quiet", "-volid", label, "-joliet", "-rock", "-output"])
-        .arg(out)
-        .arg(dir))?;
+    // hdiutil overwrites none.
+    drop(fs::remove_file(out));
+    let mut iso;
+    if cfg!(target_os = "macos") {
+        iso = Command::new("hdiutil");
+        iso.args(["makehybrid", "-quiet", "-iso", "-joliet"]).args([
+            "-default-volume-name",
+            label,
+            "-o",
+        ]);
+    } else {
+        iso = Command::new("genisoimage");
+        iso.args(["-quiet", "-volid", label, "-joliet", "-rock", "-output"]);
+    }
+    run(iso.arg(out).arg(dir))?;
     Ok(())
 }

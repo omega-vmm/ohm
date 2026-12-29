@@ -1,3 +1,4 @@
+use crate::uplink::Uplink;
 use anyhow::{Context, Result};
 use log::{info, warn};
 use ohm_sim::endpoint::{Endpoint, Simulated};
@@ -16,30 +17,38 @@ enum Event {
 }
 
 /// Runs `chip` with a link on each of `listeners`, link 0's first, and its
-/// Ethernet port on tap `tap`, until every link has connected and closed.
+/// Ethernet port on `uplink`, until every link has connected and closed.
 ///
 /// A link is down until its far end connects, and the port until the tap
 /// is free, which another program, as a server this one replaces, may
 /// hold; what the chip sends on either meanwhile is lost. The chip is
 /// clocked only while it needs to be.
-pub fn serve<C: Simulated>(listeners: Vec<Listener>, chip: C, tap: Option<&str>) -> Result<()> {
+pub fn serve<C: Simulated>(
+    listeners: Vec<Listener>,
+    chip: C,
+    uplink: Option<&Uplink>,
+) -> Result<()> {
     assert_eq!(listeners.len(), C::LINKS.len(), "a listener for each link");
     let (tx, events) = mpsc::channel();
     for (link, listener) in listeners.into_iter().enumerate() {
         accept(link, listener, tx.clone());
     }
-    let tap = match tap.map(|name| (name, tap::open(name))) {
+    let tap = match uplink.map(|uplink| (uplink, uplink.open())) {
         None => None,
         Some((_, Ok(tap))) => {
-            read_frames(tap.try_clone().context("tap")?, tx, Event::Frame);
+            read_frames(
+                tap.try_clone().context("the Ethernet port")?,
+                tx,
+                Event::Frame,
+            );
             Some(tap)
         }
-        Some((name, Err(e))) if e.kind() == io::ErrorKind::ResourceBusy => {
-            info!("tap {name} is busy: the Ethernet port is down until it is free");
-            wait_for(name.to_owned(), tx);
+        Some((uplink, Err(e))) if e.kind() == io::ErrorKind::ResourceBusy => {
+            info!("{uplink} is busy: the Ethernet port is down until it is free");
+            wait_for(uplink.clone(), tx);
             None
         }
-        Some((name, Err(e))) => return Err(e).with_context(|| format!("tap {name}")),
+        Some((uplink, Err(e))) => return Err(e).with_context(|| uplink.to_string()),
     };
     let mut server = Server {
         ep: Endpoint::new(chip),
@@ -50,25 +59,25 @@ pub fn serve<C: Simulated>(listeners: Vec<Listener>, chip: C, tap: Option<&str>)
     Ok(())
 }
 
-/// Opens tap `name` once it is free, on a thread of its own, which then
+/// Opens `uplink`, a tap, once it is free, on a thread of its own, which then
 /// reads it.
-fn wait_for(name: String, tx: Sender<Event>) {
+fn wait_for(uplink: Uplink, tx: Sender<Event>) {
     std::thread::spawn(move || {
         let tap = loop {
             std::thread::sleep(Duration::from_millis(20));
-            match tap::open(&name) {
+            match uplink.open() {
                 Ok(tap) => break tap,
                 Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {}
-                Err(e) => return warn!("tap {name}: {e}"),
+                Err(e) => return warn!("{uplink}: {e}"),
             }
         };
         match tap.try_clone() {
             Ok(reader) => {
-                info!("Ethernet port up on tap {name}");
+                info!("Ethernet port up on {uplink}");
                 drop(tx.send(Event::Tap(tap)));
                 read_frames(reader, tx, Event::Frame);
             }
-            Err(e) => warn!("tap {name}: {e}"),
+            Err(e) => warn!("{uplink}: {e}"),
         }
     });
 }
@@ -200,7 +209,7 @@ fn read_frames<E: Send + 'static>(mut tap: File, tx: Sender<E>, event: fn(Vec<u8
                     }
                 }
                 Err(e) => {
-                    warn!("reading tap: {e}");
+                    warn!("reading a frame: {e}");
                     return;
                 }
             }
@@ -211,7 +220,7 @@ fn read_frames<E: Send + 'static>(mut tap: File, tx: Sender<E>, event: fn(Vec<u8
 fn write_frames(tap: &mut File, frames: Vec<Vec<u8>>) {
     for frame in frames {
         if let Err(e) = tap.write_all(&frame) {
-            warn!("writing tap: {e}");
+            warn!("a frame dropped: {e}");
         }
     }
 }

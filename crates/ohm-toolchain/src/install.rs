@@ -5,6 +5,7 @@ use crate::fetch::{BACKOFF, FetchError, fetch};
 use crate::{Component, Pin, Toolchain, ToolchainError as Error, io, prefix, short};
 use ohm_cache::run;
 use std::fs::{self, File};
+use std::io::Error as IoError;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,7 +32,7 @@ impl Toolchain {
         let pin = &self.spec.oss_cad_suite;
         let archive = self.download(pin, "oss-cad-suite", report)?;
         report("Unpacking", &format!("oss-cad-suite {}", pin.version));
-        Self::unpack(&archive, "oss-cad-suite", &self.cad())
+        Self::unpack(&archive, &self.cad())
     }
 
     fn install_rdl(&self, report: Report<'_>) -> Result<(), Error> {
@@ -39,7 +40,7 @@ impl Toolchain {
         if !ohm_cache::is_done(&uv) {
             let pin = &self.spec.uv;
             let archive = self.download(pin, "uv", report)?;
-            Self::unpack(&archive, "uv-x86_64-unknown-linux-musl", &uv)?;
+            Self::unpack(&archive, &uv)?;
         }
         let env = self.rdl();
         report("Installing", "PeakRDL");
@@ -104,10 +105,13 @@ impl Toolchain {
             fs::set_permissions(&to, fs::Permissions::from_mode(0o755)).map_err(io(&to))?;
             mark(&k3s)?;
         }
-        let helm = self.helm_dir();
-        if !ohm_cache::is_done(&helm) {
-            let archive = self.download(&self.spec.helm, "helm", report)?;
-            Self::unpack(&archive, "linux-amd64", &helm)?;
+        // The same but on macOS, whose guests are Linux.
+        for pin in [&self.spec.helm, &self.spec.guest_helm] {
+            let helm = self.helm_dir(pin);
+            if !ohm_cache::is_done(&helm) {
+                let archive = self.download(pin, "helm", report)?;
+                Self::unpack(&archive, &helm)?;
+            }
         }
         report("Fetching", "Ubuntu's cloud image");
         run(Command::new("make")
@@ -190,14 +194,19 @@ impl Toolchain {
         Ok(file)
     }
 
-    /// Unpacks `top`, the directory of tar.gz `archive`, as `dir`.
-    fn unpack(archive: &Path, top: &str, dir: &Path) -> Result<(), Error> {
+    /// Unpacks the one directory of tar.gz `archive` as `dir`.
+    fn unpack(archive: &Path, dir: &Path) -> Result<(), Error> {
         ohm_cache::fill(dir, |scratch| {
             let file = File::open(archive).map_err(io(archive))?;
             let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
             tar.set_preserve_permissions(true);
             tar.unpack(scratch).map_err(io(archive))?;
-            let unpacked = scratch.join(top);
+            let unpacked = fs::read_dir(scratch)
+                .and_then(|mut entries| {
+                    let none = || IoError::other("an empty archive");
+                    Ok(entries.next().ok_or_else(none)??.path())
+                })
+                .map_err(io(archive))?;
             for entry in fs::read_dir(&unpacked).map_err(io(&unpacked))? {
                 let from = entry.map_err(io(&unpacked))?.path();
                 let to = scratch.join(from.file_name().unwrap_or_default());

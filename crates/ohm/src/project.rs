@@ -212,6 +212,11 @@ pub(crate) fn build_kit(kit: &Kit, packages: &[&str], target: Option<&str>) -> R
     }
     if let Some(target) = target {
         cargo.args(["--target", target]);
+        if cfg!(target_os = "macos") {
+            // Its cc links no ELF; the toolchain's own linker does.
+            let target = target.replace('-', "_").to_uppercase();
+            cargo.env(format!("CARGO_TARGET_{target}_LINKER"), "rust-lld");
+        }
     }
     crate::status(&mut cargo)
 }

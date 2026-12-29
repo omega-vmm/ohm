@@ -9,6 +9,7 @@ same until you update ohm.
 
 ## Unreleased
 
+- ohm runs on macOS on Apple silicon, its lab's guests arm64.
 - `virtio_pci` 0.4.0 waits for Bus Master Enable, where it had failed and asked
   for a reset. It takes a new input, `bus_master`: declare
   `input pcie_pkg::fns_t bus_master` at the chip's top, connect each function's

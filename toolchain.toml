@@ -1,23 +1,41 @@
 # The tools ohm builds chips with, each pinned by its SHA-256. `ohm toolchain
 # install` puts them in ohm's cache, ~/.cache/ohm.
+#
+# A tool has a build for each platform it runs on, ARCH-OS: the host's, or for
+# what a guest runs, Linux on the host's architecture.
 
 [oss-cad-suite]
 version = "2026-12-12"
+[oss-cad-suite.x86_64-linux]
 url = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-12/oss-cad-suite-linux-x64-20261212.tgz"
 sha256 = "a39b1e1d22e99f2e180e93f2d537931b4e5b4b61752653af1086033e562a8484"
+[oss-cad-suite.aarch64-linux]
+url = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-12/oss-cad-suite-linux-arm64-20261212.tgz"
+sha256 = "8a5dec2cbdbd92961bd19dc445c41d18c1247a1a2ec1127780e647eefe565f0f"
+[oss-cad-suite.aarch64-macos]
+url = "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-12/oss-cad-suite-darwin-arm64-20261212.tgz"
+sha256 = "7669bdfd5d633c51cb7c9fb2d91d1e5166cb52ee48e279d007b2cd0fcb3bf1ad"
 
-# Installs the Python and PeakRDL of crates/ohm-build/rdl. Static, so that it runs
-# on Alpine too, where `ohm dist` builds.
+# Installs the Python and PeakRDL of crates/ohm-build/rdl. Static on Linux, so that it
+# runs on Alpine too, where `ohm dist` builds.
 [uv]
 version = "0.12.5"
+[uv.x86_64-linux]
 url = "https://github.com/astral-sh/uv/releases/download/0.12.5/uv-x86_64-unknown-linux-musl.tar.gz"
 sha256 = "a4742988791c9aeae68c78150d6cba762062ad2a47e53738c2779d2b596bfcdb"
+[uv.aarch64-linux]
+url = "https://github.com/astral-sh/uv/releases/download/0.12.5/uv-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "8767a0e77f2cd45436401b1b42bf7e9ed5a4a91a74a5305d6fe93249d0f6dbc5"
+[uv.aarch64-macos]
+url = "https://github.com/astral-sh/uv/releases/download/0.12.5/uv-aarch64-apple-darwin.tar.gz"
+sha256 = "5bb0e5fe008a773c3dbcb97ff79cd89e1241464fe9d2f986d52ad8f1b037bd62"
 
 # Open vSwitch for a guest on Ubuntu's cloud image, and the libraries it
 # needs that the image lacks.
 [ubuntu]
 pool = "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main"
-debs = [
+[ubuntu.debs]
+x86_64-linux = [
     { path = "o/openvswitch/openvswitch-switch_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "7a9a359d6a3bc207b210ef2cf6b9f11244f89eb2a910b4ba863ebef08e85dd0a" },
     { path = "o/openvswitch/openvswitch-common_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "5f6a21e2b1b1695549a11506e1b686cd00236a65813515a3e0629028e791e941" },
     { path = "o/openvswitch/python3-openvswitch_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "7b19b7fd243c13ddf97adc57caf59510da549778072ea1b90e65109df71ceb91" },
@@ -26,26 +44,46 @@ debs = [
     { path = "s/sortedcontainers/python3-sortedcontainers_2.4.0-2_all.deb", sha256 = "b7db13098aa10059e8fc252d0ebdd786604c3fde75036cec12565871af6959ad" },
     { path = "x/xdp-tools/libxdp1_1.4.2-1ubuntu4_amd64.deb", sha256 = "6eaf69551fd4d4a97ef454a5dc9c8a47a53ab072079a8bf6230832c9bcf11aaa" },
 ]
+aarch64-linux = [
+    { path = "o/openvswitch/openvswitch-switch_3.3.9-0ubuntu0.24.04.1_arm64.deb", sha256 = "0bc31001d400e96cd60666059a04b16bc18dc2c2e8638dd66c16da20bb3467c7" },
+    { path = "o/openvswitch/openvswitch-common_3.3.9-0ubuntu0.24.04.1_arm64.deb", sha256 = "087671646dee4bedc9de360ff803f6fd39c48e2141294f20819cf569147259c9" },
+    { path = "o/openvswitch/python3-openvswitch_3.3.9-0ubuntu0.24.04.1_arm64.deb", sha256 = "ed1aa87526344a2eebea3bb7a7f5b4bb705c3f606e833d815b1d98c219fb29dd" },
+    { path = "u/unbound/libunbound8_1.19.2-1ubuntu3.12_arm64.deb", sha256 = "6cc65ae8ff67197c41b2c3d36db3818008f3bc5a43d2202a9163c85be29b4442" },
+    { path = "libe/libevent/libevent-2.1-7t64_2.1.12-stable-9ubuntu2.3_arm64.deb", sha256 = "b0af470a6d8f4280b4250655e67628ea21e7197b024146fc91bf0d401e50374a" },
+    { path = "s/sortedcontainers/python3-sortedcontainers_2.4.0-2_all.deb", sha256 = "b7db13098aa10059e8fc252d0ebdd786604c3fde75036cec12565871af6959ad" },
+    { path = "x/xdp-tools/libxdp1_1.4.2-1ubuntu4_arm64.deb", sha256 = "0dfa45ca1c55032c1f2ce6b860f7884edc508489cabda3c79e0ba1242a9d5de5" },
+]
 
 # Kubernetes, as k3s, for a guest on Ubuntu's cloud image; the registry on
 # the host its pods' images come from, and the images of k3s's own pods,
 # its pause container and CoreDNS, by digest.
 [k3s]
 version = "v1.37.4+k3s1"
-url = "https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s"
-sha256 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
 registry = "docker.io/library/registry:3@sha256:5899cc96578f6bebce9d7cf8a910ced5f15b42ca5914544d2552ba8e89cfb92a"
 images = [
     "docker.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4",
     "docker.io/rancher/mirrored-coredns-coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26",
 ]
+[k3s.x86_64-linux]
+url = "https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s"
+sha256 = "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
+[k3s.aarch64-linux]
+url = "https://github.com/k3s-io/k3s/releases/download/v1.37.4%2Bk3s1/k3s-arm64"
+sha256 = "01b36617b995c4f796072a711c52eb82631cb7340e0de07884b80ff6125118f0"
 
 # Helm, which packages a chip's chart on the host and installs it in the
 # guest's Kubernetes.
 [helm]
 version = "v4.3.3"
+[helm.x86_64-linux]
 url = "https://get.helm.sh/helm-v4.3.3-linux-amd64.tar.gz"
 sha256 = "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656"
+[helm.aarch64-linux]
+url = "https://get.helm.sh/helm-v4.3.3-linux-arm64.tar.gz"
+sha256 = "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637"
+[helm.aarch64-macos]
+url = "https://get.helm.sh/helm-v4.3.3-darwin-arm64.tar.gz"
+sha256 = "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462"
 
 # ASAP7, a predictive 7 nm standard-cell library, for `ohm timing`, which
 # downloads those of a threshold and corner as it needs them.

@@ -13,7 +13,7 @@ commit that `Cargo.lock` pins. To work on both at once, set
 `OMEGA_VMM=../omega-vmm` and patch its crates in with
 `[patch."https://github.com/omega-vmm/omega-vmm"]`. Guests need the packages
 in [`apt-requirements.txt`](apt-requirements.txt) to build drivers and
-images.
+images; on macOS, Docker has them.
 
 ## Layout
 

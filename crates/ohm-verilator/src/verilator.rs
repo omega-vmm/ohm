@@ -10,6 +10,10 @@ use crate::{BuildError, Tool, Toolchain, output, read, run, write};
 /// size, as tests run millions of cycles.
 const OPTIMIZE: [&str; 2] = ["OPT_FAST=-O2", "OPT_GLOBAL=-O2"];
 
+/// Has a model's time be its context's alone, and not `sc_time_stamp`'s,
+/// a weak symbol, which macOS's linker takes for one that is missing.
+pub(crate) const TIME: &str = "VL_TIME_CONTEXT";
+
 /// Where a model's build records what it was built from.
 const STAMP: &str = "verilate.stamp";
 
@@ -65,7 +69,9 @@ impl Verilator {
         run(command
             .args(["--cc", "--build", "-j", "0", "-Wall", "--trace", "--prefix"])
             .arg(prefix)
-            .args(["-CFLAGS", "-fPIC", "-Mdir"])
+            .args(["-CFLAGS", "-fPIC", "-CFLAGS"])
+            .arg(format!("-D{TIME}"))
+            .arg("-Mdir")
             .arg(obj_dir)
             .args(args))
     }
@@ -92,7 +98,7 @@ impl Verilator {
     /// time of each input it read.
     fn stamp(&self, obj_dir: &Path, prefix: &str, args: &[String]) -> Result<String, BuildError> {
         let mut stamp = format!(
-            "{}\n{} {}",
+            "{}\n{} {TIME} {}",
             self.bin.display(),
             OPTIMIZE.join(" "),
             args.join(" ")

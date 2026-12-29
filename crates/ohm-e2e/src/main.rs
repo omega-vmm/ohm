@@ -8,13 +8,12 @@ use e2e_protocol::step::{
     INJECT_ERRORS, KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1,
 };
 use e2e_runner::{Image, Run, free_port, run_ok};
-use ohm_toolchain::Toolchain;
+use ohm_toolchain::{GUEST_TARGET, Toolchain};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const MUSL: &str = "x86_64-unknown-linux-musl";
 
 #[derive(Parser, Debug)]
 struct Args {
@@ -91,7 +90,7 @@ fn modules() -> &'static [PathBuf] {
 }
 
 fn ohm_guest() -> PathBuf {
-    top().join(format!("target/{MUSL}/release/ohm-guest"))
+    top().join(format!("target/{GUEST_TARGET}/release/ohm-guest"))
 }
 
 /// The hierarchy `ohm-guest fabric` describes, hot-plugging at each step it

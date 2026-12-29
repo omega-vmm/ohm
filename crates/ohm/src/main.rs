@@ -19,8 +19,10 @@ mod image;
 mod kit;
 mod kube;
 mod lab;
+mod linux;
 mod netlist;
 mod new;
+mod peer;
 mod project;
 mod synth;
 mod terminal;
@@ -37,8 +39,13 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-/// The tap that omega-vmm's `tools/tap-pair.sh` makes.
-const TAP: &str = "omega-tap0";
+/// The tap that omega-vmm's `tools/tap-pair.sh` makes. Where there are no
+/// taps, the chip's Ethernet port connects to a host of the lab's, `peer`.
+const TAP: Option<&str> = if cfg!(target_os = "linux") {
+    Some("omega-tap0")
+} else {
+    None
+};
 
 #[derive(Parser)]
 #[command(
@@ -75,7 +82,7 @@ enum Cmd {
         model: bool,
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
-        tap: String,
+        tap: Option<String>,
         /// Arguments for the test harness, such as a test's name
         #[arg(last = true)]
         args: Vec<String>,
@@ -85,7 +92,7 @@ enum Cmd {
     Ci {
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
-        tap: String,
+        tap: Option<String>,
         /// Check this server program, such as a release binary, instead of
         /// building one
         #[arg(long, value_name = "PROGRAM", conflicts_with = "model")]
@@ -108,7 +115,7 @@ enum Cmd {
         model: bool,
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
-        tap: String,
+        tap: Option<String>,
         /// Arguments for the chip's server, such as plusargs: +serial=0002
         #[arg(last = true)]
         args: Vec<String>,
@@ -240,7 +247,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Cmd::Up { model, tap, args } => {
             let project = built(model)?;
-            done(up::run(&kit, &project, &server_args(&project, &tap, args)))
+            done(up::run(
+                &kit,
+                &project,
+                &server_args(&project, tap.as_deref(), args),
+            ))
         }
         Cmd::Test {
             sim,
@@ -254,15 +265,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             let lab = lab::Lab::of(&project.chip);
             if !lab.is_running() {
-                check_tap(&project, &tap)?;
+                check_tap(&project, tap.as_deref())?;
             }
-            let server = server_args(&project, &tap, Vec::new());
+            let server = server_args(&project, tap.as_deref(), Vec::new());
             Ok(passed(up::once(&kit, &project, lab, &server, None, &args)?))
         }
         Cmd::Ci { tap, bin, model } => {
             let project = built(model)?;
-            check_tap(&project, &tap)?;
-            let server = server_args(&project, &tap, Vec::new());
+            check_tap(&project, tap.as_deref())?;
+            let server = server_args(&project, tap.as_deref(), Vec::new());
             Ok(passed(up::ci(&kit, &project, &server, bin)?))
         }
         Cmd::Forward { forwards } => done(forward::run(&chip()?, &forwards)),
@@ -299,15 +310,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 /// The server's arguments: its tap, if the chip has an Ethernet port, and
 /// `args`.
-fn server_args(project: &Project, tap: &str, args: Vec<String>) -> Vec<OsString> {
-    let tap = project.tap(tap).into_iter().map(OsString::from);
+fn server_args(project: &Project, tap: Option<&str>, args: Vec<String>) -> Vec<OsString> {
+    let tap = (tap.map(|t| project.tap(t)).unwrap_or_default())
+        .into_iter()
+        .map(OsString::from);
     tap.chain(args.into_iter().map(Into::into)).collect()
 }
 
 /// Fails if the chip has an Ethernet port, and another lab has the tap it is
 /// to connect to: the chip would come up with no link.
-fn check_tap(project: &Project, tap: &str) -> Result<()> {
-    if project.chip.manifest.ethernet
+#[cfg(target_os = "linux")]
+fn check_tap(project: &Project, tap: Option<&str>) -> Result<()> {
+    if let Some(tap) = tap
+        && project.chip.manifest.ethernet
         && let Err(e) = tap::open(tap)
     {
         ensure!(
@@ -315,6 +330,13 @@ fn check_tap(project: &Project, tap: &str) -> Result<()> {
             "tap {tap} is another lab's: name a free one with --tap or OHM_TAP"
         );
     }
+    Ok(())
+}
+
+/// Fails if a tap is named: only Linux has them.
+#[cfg(not(target_os = "linux"))]
+fn check_tap(_: &Project, tap: Option<&str>) -> Result<()> {
+    ensure!(tap.is_none(), "only Linux has taps");
     Ok(())
 }
 
