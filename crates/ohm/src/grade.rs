@@ -66,7 +66,7 @@ pub(crate) struct Args {
     lab: bool,
     /// The tap the lab's chip connects to, if it has an Ethernet port
     #[arg(long, env = "OHM_TAP", default_value = crate::TAP)]
-    tap: String,
+    tap: Option<String>,
     /// Build here, and not in the chip's target/grade, which one grade at a
     /// time has: a directory to each that is to run beside others
     #[arg(long, value_name = "DIR")]
@@ -198,8 +198,8 @@ fn gates(
     score.passed += 1;
 
     if args.lab {
-        crate::check_tap(&project, &args.tap)?;
-        let server = server_args(&project, &args.tap, Vec::new());
+        crate::check_tap(&project, args.tap.as_deref())?;
+        let server = server_args(&project, args.tap.as_deref(), Vec::new());
         if !up::ci(kit, &project, &server, None)? {
             return Err(Fault("a check failed: see above".to_owned()).into());
         }

@@ -40,6 +40,7 @@ module virtio_vq
     input  logic                  clk,
     input  logic                  rst_n,
 
+    input  logic [NF-1:0]         bus_master,
     input  logic [NF-1:0]         live,
     input  logic [N-1:0]          q_enable,
     input  logic [15:0]           q_size[N],

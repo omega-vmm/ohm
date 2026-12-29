@@ -18,6 +18,10 @@
 // descriptor, a readable descriptor after a writable one, or a failed read is
 // a failure of the function, on fail. What comes for a function not up is
 // dropped.
+//
+// Without its function's Bus Master Enable a queue begins no read: what it was
+// notified of waits, and is read once that is set. A read already begun when it
+// is cleared fails, as any may.
 module virtio_ring
   import virtio_pkg::*;
 #(
@@ -36,6 +40,7 @@ module virtio_ring
     input  logic                     rst_n,
 
     input  logic [NF-1:0]            up,
+    input  logic [NF-1:0]            bus_master,
     input  logic [N-1:0]             on,
     input  logic [15:0]              q_size[N],
     input  logic [15:0]              q_mask[N],  // its size, less one
@@ -136,7 +141,7 @@ module virtio_ring
 
   for (genvar q = 0; q < N; q++) begin : g_q
     assign heads[q] = next_q[q] != avail_q[q] && next_q[q] - freed_q[q] < 16'(CHAINS);
-    assign ready[q] = on[q] && (kick_q[q] || flags_q[q] || heads[q]);
+    assign ready[q] = on[q] && bus_master[q/NQ] && (kick_q[q] || flags_q[q] || heads[q]);
   end
 
   // The queues' reads: whose turn it is, then what it has, then of what and

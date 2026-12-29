@@ -12,10 +12,16 @@ ohm test     # on a simulated root complex
 ohm up       # in a Linux guest, updated on every save
 ```
 
-ohm needs Linux on x86-64, [rustup](https://rustup.rs), git, make and a C++
-compiler. `ohm up` also needs `/dev/kvm` and Docker. ohm fetches Verilator,
-Yosys and PeakRDL itself. [CHANGELOG.md](CHANGELOG.md) has what each release
-changes.
+ohm needs Linux on x86-64 or macOS on Apple silicon,
+[rustup](https://rustup.rs), git, make and a C++ compiler. `ohm up` also needs
+Docker, and on Linux `/dev/kvm`. ohm fetches Verilator, Yosys and PeakRDL
+itself. [CHANGELOG.md](CHANGELOG.md) has what each release changes.
+
+A release's binary is for Linux. On macOS, install ohm from its source:
+
+```sh
+cargo install --locked --git https://github.com/omega-vmm/ohm ohm
+```
 
 ## A chip
 
@@ -88,7 +94,7 @@ write, by reinforcement learning, a swarm of agents or an evolutionary search.
 | | |
 | --- | --- |
 | [`nvme0`](examples/nvme0) | NVMe 1.2 controller with 2 VFs, ATS and a 2 MiB controller memory buffer |
-| [`virtio_net0`](examples/virtio_net0) | virtio-net on a host tap |
+| [`virtio_net0`](examples/virtio_net0) | virtio-net on a host tap, or on macOS a simulated network |
 | [`virtio_blk0`](examples/virtio_blk0) | virtio-blk on on-chip RAM |
 | [`accel0`](examples/accel0) | SR-IOV accelerator with an out-of-tree driver |
 | [`gemm0`](examples/gemm0) | Matrix multiply engine with a compiler and driver, for models to optimize |

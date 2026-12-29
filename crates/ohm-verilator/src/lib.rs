@@ -127,13 +127,14 @@ impl Verilate {
         let source = cpp::shim(top, &ports);
         let header = read(&obj_dir.join(format!("{prefix}.h")))?;
         let stamp = obj_dir.join(format!("{shim}.stamp"));
-        let made = format!("{:x}", hash(&(&source, &header)));
+        let made = format!("{:x}", hash(&(&source, &header, verilator::TIME)));
         if read(&stamp).ok().as_deref() != Some(&made) {
             let path = obj_dir.join(format!("{shim}.cpp"));
             write(&path, &source)?;
             cc::Build::new()
                 .cpp(true)
                 .std("c++17")
+                .define(verilator::TIME, None)
                 .file(&path)
                 .include(&obj_dir)
                 .include(&include)
@@ -176,6 +177,8 @@ pub fn link() -> Result<(), BuildError> {
             lib.parent().unwrap().display()
         );
         println!("cargo::rustc-link-lib=static=stdc++");
+    } else if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        println!("cargo::rustc-link-lib=dylib=c++");
     } else {
         println!("cargo::rustc-link-lib=dylib=stdc++");
     }

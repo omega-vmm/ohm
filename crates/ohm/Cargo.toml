@@ -28,6 +28,8 @@ ohm-toolchain = { workspace = true, features = ["install"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+smoltcp.workspace = true
+socket2.workspace = true
 tap.workspace = true
 tar.workspace = true
 toml.workspace = true

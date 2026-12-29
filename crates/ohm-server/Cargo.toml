@@ -14,6 +14,7 @@ ohm-sim.workspace = true
 pci-host.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
+socket2.workspace = true
 tap.workspace = true
 
 [lints]

@@ -12,6 +12,7 @@ module virtio_blk0
     input  logic       clk,
     input  logic       rst_n,
     input  pcie_pkg::fns_t fn_active,
+    input  pcie_pkg::fns_t bus_master,
     output logic       busy,
     `PCIE_BAR0,
     `PCIE_DMA,
@@ -62,6 +63,7 @@ module virtio_blk0
   ) u_virtio (
       .*,
       .fn_active  (fn_active[0]),
+      .bus_master (bus_master[0]),
       .fn_busy    (chain),
       .want       (vq_want),
       .chain_valid(vq_chain_valid),
@@ -106,6 +108,6 @@ module virtio_blk0
   );
 
   logic unused;
-  assign unused = ^fn_active[7:1];
+  assign unused = ^{fn_active[7:1], bus_master[7:1]};
 
 endmodule

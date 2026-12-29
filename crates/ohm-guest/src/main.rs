@@ -4,56 +4,25 @@
 //! agent`, ohm's agent in a guest, and `ohm-guest registry`, the host's
 //! registry in a guest on Ubuntu.
 
+#[cfg(target_os = "linux")]
 mod accel;
+#[cfg(target_os = "linux")]
 mod agent;
+#[cfg(target_os = "linux")]
+mod cli;
+#[cfg(target_os = "linux")]
 mod fabric;
+#[cfg(target_os = "linux")]
 mod p2p;
+#[cfg(target_os = "linux")]
 mod registry;
 
-use clap::{Parser, Subcommand};
-use e2e_protocol::Line;
-use std::process::ExitCode;
-
-#[derive(Parser, Debug)]
-struct Args {
-    #[command(subcommand)]
-    test: Test,
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    cli::main()
 }
 
-#[derive(Subcommand, Debug)]
-enum Test {
-    /// accel0 through the accel driver.
-    Accel,
-    /// ohm's agent: loads drivers, removes devices before they are swapped,
-    /// writes files and runs commands, as ohm asks, until the guest powers
-    /// off.
-    Agent,
-    /// SR-IOV and hot-plug on accel0s behind switches.
-    Fabric,
-    /// Peer-to-peer DMA between two NVM Express controllers' namespaces and
-    /// Controller Memory Buffers.
-    P2p {
-        /// The controllers have ATS on: an IOMMU translates for them.
-        #[arg(long)]
-        ats: bool,
-    },
-    /// The host's registry, at the guest's port 5000, for k3s.
-    Registry,
-}
-
-fn main() -> ExitCode {
-    let result = match Args::parse().test {
-        Test::Accel => accel::run(),
-        Test::Agent => agent::run(),
-        Test::Fabric => fabric::run(),
-        Test::P2p { ats } => p2p::run(ats),
-        Test::Registry => registry::run(),
-    };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            println!("{}", Line::Fail(format_args!("{e:#}")));
-            ExitCode::FAILURE
-        }
-    }
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    panic!("a Linux guest runs this: ohm builds it for one");
 }

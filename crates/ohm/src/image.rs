@@ -2,11 +2,12 @@
 //! registry, a Docker container on the host that k3s in a guest pulls the
 //! image from as `ohm.local/NAME`; and the chip's Helm chart, packaged.
 
+use crate::linux;
 use crate::ui;
 use anyhow::{Context, Result, bail};
 use ohm_build::Kit;
 use ohm_cache::run;
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -61,7 +62,8 @@ pub(crate) fn build(
 /// Makes `path` a disk for k3s's images, unless it is there.
 pub(crate) fn disk(path: &Path) -> Result<()> {
     if !path.exists() {
-        run(Command::new("mke2fs")
+        let dir = path.parent().context("a disk's directory")?;
+        run(linux::mke2fs(dir)?
             .args(["-q", "-t", "ext4", "-L", "ohm-images"])
             .arg(path)
             .arg("64G"))?;
@@ -98,6 +100,11 @@ fn start(image: &str) -> Result<String> {
     if state.ok().as_deref() != Some(&format!("{image} true")) {
         drop(run(&mut docker(&["rm", "--force", REGISTRY])));
         ui::status("Starting", "the registry");
+        // A port of its own choice Docker Desktop has at the host alone, and
+        // not in its virtual machine, which images are pushed from.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
         run(docker(&[
             "run",
             "--detach",
@@ -106,7 +113,7 @@ fn start(image: &str) -> Result<String> {
             "--restart",
             "unless-stopped",
         ])
-        .args(["--publish", "127.0.0.1::5000"])
+        .args(["--publish", &format!("127.0.0.1:{port}:5000")])
         .args(["--volume", &format!("{REGISTRY}:/var/lib/registry"), image]))?;
     }
     let ports = run(&mut docker(&["port", REGISTRY, "5000/tcp"]))?;

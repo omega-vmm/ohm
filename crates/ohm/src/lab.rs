@@ -17,6 +17,7 @@
 
 use crate::agent::Agent;
 use crate::base::{self, Base};
+use crate::peer;
 use crate::project::Project;
 use crate::ui;
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -46,6 +47,10 @@ const LISTEN: Duration = Duration::from_secs(10);
 /// numbers its root ports' slots from 1, in order. The lab's disks, which
 /// may be functions of the chip's IDs, are in the slots after it.
 pub(crate) const SLOT: &str = "1";
+
+/// The socket, in a lab's directory, of the host on the chip's Ethernet,
+/// where there are no taps. A server's end is `UPLINK.PID`.
+const UPLINK: &str = "uplink.sock";
 
 /// The name of link 0's guest.
 pub(crate) const HOST: &str = "host";
@@ -388,7 +393,13 @@ pub(crate) fn serve(
     join_registry(&host.path("vsock"), registry)?;
     let mut vmms = Vec::new();
     let log = lab.path("server.log");
-    let server = Slot::start(program, args, &log, &guests, 0)?;
+    let mut args = args.to_owned();
+    if project.chip.manifest.ethernet && !args.iter().any(|a| a == "--tap" || a == "--net-socket") {
+        let uplink = lab.path(UPLINK);
+        peer::serve(&uplink)?;
+        args.splice(0..0, ["--net-socket".into(), uplink.into()]);
+    }
+    let server = Slot::start(program, &args, &log, &guests, 0)?;
     for guest in &guests {
         let link = guest.path("link-0.sock");
         let mut vmm = Command::new(omega_vmm.join("target/release/omega-vmm"));
@@ -432,7 +443,7 @@ pub(crate) fn serve(
     let slot = Arc::new(Mutex::new(Slot {
         server,
         program: program.to_owned(),
-        args: args.to_owned(),
+        args,
         log,
         guests: lab.guests(),
         generation: 0,
@@ -454,6 +465,11 @@ pub(crate) fn serve(
     let mut leftovers = vec![control, registry.into(), lab.path("pid")];
     for guest in &guests {
         leftovers.extend([guest.path("vsock"), guest.path("api.sock")]);
+    }
+    for entry in fs::read_dir(&lab.dir)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(UPLINK) {
+            leftovers.push(entry.path());
+        }
     }
     for path in links.into_iter().chain(leftovers) {
         drop(fs::remove_file(path));

@@ -17,6 +17,10 @@ A chip with several links has a guest on each, as a DPU has its own OS beside
 its host's. `host`, on link 0, is the one with Kubernetes; `ohm exec --guest
 LINK` runs a command on another.
 
+On macOS the guests are arm64, and Docker builds the chip's driver. There are
+no taps: a chip's Ethernet port connects to a simulated host, which answers
+pings and echoes UDP and TCP.
+
 ## Resources
 
 Each part of the chip is a resource. `ohm up` builds it, makes it live in the

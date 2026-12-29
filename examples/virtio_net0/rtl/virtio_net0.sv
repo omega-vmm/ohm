@@ -12,6 +12,7 @@ module virtio_net0
     input  logic       clk,
     input  logic       rst_n,
     input  pcie_pkg::fns_t fn_active,
+    input  pcie_pkg::fns_t bus_master,
     output logic       busy,
     `PCIE_BAR0,
     `PCIE_DMA,
@@ -51,8 +52,9 @@ module virtio_net0
       .DATA_W   (DATA_W)
   ) u_virtio (
       .*,
-      .fn_active(fn_active[0]),
-      .fn_busy  (eth_busy)
+      .fn_active (fn_active[0]),
+      .bus_master(bus_master[0]),
+      .fn_busy   (eth_busy)
   );
 
   virtio_net #(
@@ -76,6 +78,6 @@ module virtio_net0
   );
 
   logic unused;
-  assign unused = ^{fn_active[7:1], up, rs_queue, ws_queue, ws_end, ws_err};
+  assign unused = ^{fn_active[7:1], bus_master[7:1], up, rs_queue, ws_queue, ws_end, ws_err};
 
 endmodule

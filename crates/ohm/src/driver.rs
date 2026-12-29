@@ -3,6 +3,7 @@
 //! `driver/gen/`, as PeakRDL writes them for the kernel, and builds the
 //! module against the guest's kernel.
 
+use crate::linux::{self, BUILDS_MODULES, CC};
 use crate::project::Project;
 use crate::watch::{Files, tree, walk};
 use anyhow::{Context, Result};
@@ -12,16 +13,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-/// The compiler the guest's kernel is built with.
-const CC: &str = "x86_64-linux-gnu-gcc-13";
-
 pub(crate) struct Driver {
     pub(crate) dir: PathBuf,
     /// The module's name, its Kbuild's `obj-m`.
     pub(crate) name: String,
     /// Each register file, `<file>.rdl`, and the header it becomes.
     headers: Vec<(PathBuf, PathBuf)>,
-    /// The guest kernel's build directory.
+    /// The guest kernel's version, and its build directory where the host
+    /// builds modules for it.
+    kver: String,
     kernel: PathBuf,
 }
 
@@ -33,6 +33,8 @@ impl Driver {
         let Some((dir, name)) = chip.driver()? else {
             return Ok(None);
         };
+        let kver = kver(omega_vmm)?;
+        let kernel = omega_vmm.join(format!("build/kernel/{kver}/build"));
         let files = std::iter::once("regs").chain(chip.manifest.link.keys().map(String::as_str));
         let headers = files
             .map(|file| {
@@ -45,7 +47,8 @@ impl Driver {
             dir,
             name,
             headers,
-            kernel: kernel(omega_vmm)?,
+            kver,
+            kernel,
         }))
     }
 
@@ -73,9 +76,15 @@ impl Driver {
             ];
             run(&mut kit.rdl(Tool::Peakrdl, args)?)?;
         }
-        run(Command::new("make")
+        let (mut make, kernel) = if BUILDS_MODULES {
+            (Command::new("make"), self.kernel.clone())
+        } else {
+            let make = linux::make(kit, &self.kver, &self.dir)?;
+            (make, linux::headers(&self.kver).into())
+        };
+        run(make
             .arg("-C")
-            .arg(&self.kernel)
+            .arg(&kernel)
             .arg(format!("M={}", self.dir.display()))
             .arg(format!("CC={CC}"))
             .args(["modules", "compile_commands.json"]))?;
@@ -108,8 +117,8 @@ impl Driver {
     }
 }
 
-/// The build directory of the guest's kernel, in omega-vmm's build.
-fn kernel(omega_vmm: &Path) -> Result<PathBuf> {
+/// The version of the guest's kernel, omega-vmm's.
+fn kver(omega_vmm: &Path) -> Result<String> {
     let versions = omega_vmm.join("versions.env");
     let text = std::fs::read_to_string(&versions)
         .with_context(|| format!("{}: omega-vmm's versions", versions.display()))?;
@@ -117,7 +126,7 @@ fn kernel(omega_vmm: &Path) -> Result<PathBuf> {
         .find_map(|l| l.strip_prefix("KVER="))
         .with_context(|| format!("{}: no KVER", versions.display()))?
         .trim_matches('"');
-    Ok(omega_vmm.join(format!("build/kernel/{kver}/build")))
+    Ok(kver.to_owned())
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

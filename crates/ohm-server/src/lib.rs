@@ -3,5 +3,6 @@
 
 pub mod link;
 pub mod server;
+pub mod uplink;
 
 pub use server::main;

@@ -1,3 +1,4 @@
+use crate::uplink::Uplink;
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use log::info;
@@ -22,6 +23,10 @@ struct Args {
     /// Connect the device's Ethernet port, if it has one, to this tap interface
     #[arg(long)]
     tap: Option<String>,
+    /// Connect the device's Ethernet port, if it has one, to the Unix
+    /// datagram socket at this path, a frame a datagram
+    #[arg(long, value_name = "PATH", conflicts_with = "tap")]
+    net_socket: Option<PathBuf>,
     /// Verilog plusargs for the device, such as +serial=0002
     #[arg(value_name = "+NAME=VALUE", value_parser = plusarg)]
     plusargs: Vec<String>,
@@ -57,13 +62,14 @@ fn serve<C: Simulated>(args: Args) -> Result<()> {
     if args.pcie_link.len() != links {
         bail!("give a --pcie-link for each link: the chip has {links}");
     }
-    let tap = match args.tap {
-        Some(name) if C::ETH => {
-            info!("Ethernet port on tap {name}");
-            Some(name)
+    let uplink = (args.tap.map(Uplink::Tap)).or_else(|| args.net_socket.map(Uplink::Socket));
+    let uplink = match uplink {
+        Some(uplink) if C::ETH => {
+            info!("Ethernet port on {uplink}");
+            Some(uplink)
         }
-        Some(name) => {
-            info!("no Ethernet port to connect to tap {name}");
+        Some(uplink) => {
+            info!("no Ethernet port to connect to {uplink}");
             None
         }
         None => None,
@@ -75,7 +81,7 @@ fn serve<C: Simulated>(args: Args) -> Result<()> {
         listeners.push(addr.listen().with_context(|| addr.to_string())?);
         info!("link {link} listening on {addr}");
     }
-    crate::link::serve(listeners, chip, tap.as_deref())?;
+    crate::link::serve(listeners, chip, uplink.as_ref())?;
     info!("client disconnected");
     Ok(())
 }

@@ -136,6 +136,7 @@ module pcie_axi_bridge_tb
     input  logic [4:0]           irq_vector,
 
     output logic [MAX_FNS-1:0]   fn_active,
+    output logic [MAX_FNS-1:0]   bus_master,
     output logic                 busy
 );
 
