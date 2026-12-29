@@ -6,7 +6,7 @@ use crate::ui;
 use anyhow::{Context, Result, bail};
 use ohm_build::Kit;
 use ohm_cache::run;
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -98,6 +98,11 @@ fn start(image: &str) -> Result<String> {
     if state.ok().as_deref() != Some(&format!("{image} true")) {
         drop(run(&mut docker(&["rm", "--force", REGISTRY])));
         ui::status("Starting", "the registry");
+        // A port of its own choice Docker Desktop has at the host alone, and
+        // not in its virtual machine, which images are pushed from.
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port();
         run(docker(&[
             "run",
             "--detach",
@@ -106,7 +111,7 @@ fn start(image: &str) -> Result<String> {
             "--restart",
             "unless-stopped",
         ])
-        .args(["--publish", "127.0.0.1::5000"])
+        .args(["--publish", &format!("127.0.0.1:{port}:5000")])
         .args(["--volume", &format!("{REGISTRY}:/var/lib/registry"), image]))?;
     }
     let ports = run(&mut docker(&["port", REGISTRY, "5000/tcp"]))?;
