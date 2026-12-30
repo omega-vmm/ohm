@@ -334,8 +334,7 @@ impl Slot {
     }
 
     /// Swaps the server for a new start of its program, plugged into root
-    /// port rp0 of each guest's VMM, once the guest's agent has removed the
-    /// chip's devices in the old.
+    /// port rp0 of each guest's VMM, once the guest has let go of the old.
     fn swap(&mut self, omega_vmm: &Path) -> Result<()> {
         let generation = self.generation + 1;
         let server = Self::start(
@@ -349,15 +348,15 @@ impl Slot {
         let olds: Vec<PathBuf> = self.guests.iter().map(|g| self.link(g)).collect();
         self.generation = generation;
         for guest in &self.guests {
-            // Without the agent, a driver that lets go of a device gone
-            // still lets go.
-            drop(guest.agent().unplug(SLOT));
+            let api = guest.path("api.sock");
+            // A slot that is off empties at once. Without the agent, the
+            // guest hears of it by the slot's button, and takes 5 s.
+            drop(guest.agent().power_off(SLOT));
+            // It is empty already if the old server died; if it is not
+            // now, `plug` says so.
+            drop(remote(omega_vmm, &api, &["unplug", "rp0"]));
             let addr = format!("addr=unix:{}", self.link(guest).display());
-            remote(
-                omega_vmm,
-                &guest.path("api.sock"),
-                &["plug", "rp0", "--pcie-link", &addr],
-            )?;
+            remote(omega_vmm, &api, &["plug", "rp0", "--pcie-link", &addr])?;
         }
         drop(old);
         for link in olds {
