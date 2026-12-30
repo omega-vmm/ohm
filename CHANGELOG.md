@@ -10,6 +10,13 @@ same until you update ohm.
 ## Unreleased
 
 - ohm runs on macOS on Apple silicon, its lab's guests arm64.
+- omega-vmm's crates that a chip's tests use have new names: in `tests/`,
+  `pci_host` is now `pci_testing`, `virtio_host` is `virtio_testing`, and
+  `pcie_link::ats` is `pci_spec::ats`.
+- A lab's agent is omega-vmm's `guest-agent`. Run `ohm down` before you update
+  ohm: a lab that an older ohm started does not answer the new one, which
+  can only kill it. Its disks stay. A command of `ohm exec`, `ohm kubectl` or
+  `ohm logs` now ends when ohm does.
 - `virtio_pci` 0.4.0 waits for Bus Master Enable, where it had failed and asked
   for a reset. It takes a new input, `bus_master`: declare
   `input pcie_pkg::fns_t bus_master` at the chip's top, connect each function's

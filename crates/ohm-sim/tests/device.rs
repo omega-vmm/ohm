@@ -9,7 +9,7 @@ use ohm_sim::endpoint::Simulated;
 use ohm_sim::transaction::TransactionBridge;
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function, HOST, enable_msix, iova};
+use pci_testing::{BAR0, Function, HOST, enable_msix, iova};
 use std::path::Path;
 
 const SRC: u64 = 0x00;

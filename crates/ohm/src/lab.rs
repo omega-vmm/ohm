@@ -351,7 +351,7 @@ impl Slot {
         for guest in &self.guests {
             // Without the agent, a driver that lets go of a device gone
             // still lets go.
-            drop(guest.agent().unplug(Some(SLOT)));
+            drop(guest.agent().unplug(SLOT));
             let addr = format!("addr=unix:{}", self.link(guest).display());
             remote(
                 omega_vmm,

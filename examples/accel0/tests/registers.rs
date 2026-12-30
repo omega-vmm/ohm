@@ -1,7 +1,7 @@
 use accel0::Top;
 use accel0::regs::*;
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function};
+use pci_testing::{BAR0, Function};
 use pcie_link::tlp::{CplStatus, Request};
 
 fn rc() -> RootComplex<Top> {
@@ -49,13 +49,13 @@ fn each_function_has_its_own_registers() {
     let ports = ohm_test::vfs::<Top>();
     let [pf, vf0, vf1] = [0, 1, 2].map(|f| ports[0].function(f));
     for (n, mut f) in [pf, vf0, vf1].into_iter().enumerate() {
-        pci_host::enable_bar0(&mut f);
+        pci_testing::enable_bar0(&mut f);
         assert_eq!(f.mem_read(BAR0 + MAGIC, 0xf), MAGIC_RESET, "function {n}");
         f.mem_write(BAR0 + SCRATCH, 0xf, n as u32);
     }
     for n in 0..3 {
         let mut f = ports[0].function(n);
-        pci_host::enable_bar0(&mut f);
+        pci_testing::enable_bar0(&mut f);
         assert_eq!(f.mem_read(BAR0 + SCRATCH, 0xf), n.into(), "function {n}");
     }
 }

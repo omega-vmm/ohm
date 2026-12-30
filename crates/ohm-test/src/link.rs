@@ -1,9 +1,9 @@
 use crate::rc::EP_BDF;
 use ohm_sim::endpoint::Simulated;
-use pci_host::{Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW};
 use pci_spec::Bdf;
+use pci_testing::{Function, HOST, HOST_SIZE, IOVA, MSI_WINDOW};
 use pcie_link::tlp::{CplStatus, Request};
-use pcie_link::{Addr, DownstreamPort, Host};
+use pcie_link::{Addr, DownstreamPort};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,7 +63,7 @@ impl Ram {
 
 struct Upstream(Arc<Ram>);
 
-impl Host for Upstream {
+impl pcie_link::Upstream for Upstream {
     fn read(&mut self, _: Bdf, addr: u64, data: &mut [u8]) -> bool {
         let Some(r) = Ram::range(addr, data.len()) else {
             return false;

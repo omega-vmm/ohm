@@ -11,7 +11,7 @@ clap.workspace = true
 e2e-guest.workspace = true
 e2e-protocol.workspace = true
 libc.workspace = true
-pci-host.workspace = true
+pci-testing.workspace = true
 
 [lints]
 workspace = true

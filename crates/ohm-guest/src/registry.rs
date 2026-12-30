@@ -24,7 +24,7 @@ pub(crate) fn run() -> Result<()> {
 }
 
 /// Copies each way between `tcp` and `vsock` until either way ends.
-pub(crate) fn join(tcp: &TcpStream, vsock: &File) {
+fn join(tcp: &TcpStream, vsock: &File) {
     thread::scope(|s| {
         s.spawn(|| {
             drop(io::copy(&mut &*tcp, &mut &*vsock));

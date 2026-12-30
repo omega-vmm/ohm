@@ -9,7 +9,7 @@ publish.workspace = true
 log.workspace = true
 ohm-server.workspace = true
 ohm-sim.workspace = true
-pci-host.workspace = true
+pci-testing.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
 

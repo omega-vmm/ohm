@@ -162,6 +162,9 @@ pub struct Item {
 pub struct Ubuntu {
     pub pool: String,
     pub debs: Vec<Item>,
+    /// The headers of the guest image's kernel: none but for x86-64 Linux,
+    /// for which are the programs in them.
+    pub headers: Vec<Item>,
 }
 
 #[derive(Clone, Debug)]
@@ -223,6 +226,7 @@ struct Build {
 struct UbuntuFile {
     pool: String,
     debs: BTreeMap<String, Vec<Item>>,
+    headers: BTreeMap<String, Vec<Item>>,
 }
 
 #[derive(Deserialize)]
@@ -251,12 +255,14 @@ impl SpecFile {
             })
         };
         let mut debs = self.ubuntu.debs;
+        let mut headers = self.ubuntu.headers;
         Ok(Spec {
             oss_cad_suite: pin("oss-cad-suite", &self.oss_cad_suite, host)?,
             uv: pin("uv", &self.uv, host)?,
             ubuntu: Ubuntu {
                 pool: self.ubuntu.pool,
                 debs: (debs.remove(guest)).ok_or_else(|| missing("ubuntu.debs", guest))?,
+                headers: headers.remove(host).unwrap_or_default(),
             },
             k3s: K3s {
                 pin: pin("k3s", &self.k3s.builds, guest)?,
@@ -324,7 +330,10 @@ impl Toolchain {
             Component::Cad => self.cad(),
             Component::Rdl => self.rdl(),
             Component::Vm if std::env::var_os("OMEGA_VMM").is_some() => return false,
-            Component::Vm => self.omega_vmm().unwrap_or_default(),
+            Component::Vm => {
+                return self.has_headers()
+                    && self.omega_vmm().is_ok_and(|d| ohm_cache::is_done(&d));
+            }
             Component::Ubuntu => {
                 return ohm_cache::is_done(&self.debs())
                     && ohm_cache::is_done(&self.k3s_dir())
@@ -367,10 +376,25 @@ impl Toolchain {
 
     /// The packages a guest on Ubuntu's cloud image adds.
     pub fn debs(&self) -> PathBuf {
-        let sums: Vec<&[u8]> = (self.spec.ubuntu.debs.iter())
-            .map(|d| d.sha256.as_bytes())
-            .collect();
-        self.tools().join(format!("debs-{}", short(&sha256(sums))))
+        let key = key(&self.spec.ubuntu.debs);
+        self.tools().join(format!("debs-{}", short(&key)))
+    }
+
+    /// The build directory of the guest image's kernel, `kver`, where the
+    /// host builds modules for it.
+    pub fn headers(&self, kver: &str) -> PathBuf {
+        let of = format!("usr/src/linux-headers-{kver}");
+        self.headers_dir().join(of)
+    }
+
+    fn headers_dir(&self) -> PathBuf {
+        let key = key(&self.spec.ubuntu.headers);
+        self.tools().join(format!("headers-{}", short(&key)))
+    }
+
+    /// Whether the headers are installed, if the host has a use for them.
+    fn has_headers(&self) -> bool {
+        self.spec.ubuntu.headers.is_empty() || ohm_cache::is_done(&self.headers_dir())
     }
 
     /// k3s, for a guest on Ubuntu's cloud image.
@@ -447,6 +471,11 @@ pub(crate) fn prefix(s: &str, n: usize) -> &str {
     s.get(..n).unwrap_or(s)
 }
 
+/// What names a directory of `items`.
+fn key(items: &[Item]) -> String {
+    sha256(items.iter().map(|i| i.sha256.as_bytes()))
+}
+
 /// The SHA-256 of `parts`, each length-prefixed, in hex.
 fn sha256<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
     use sha2::Digest as _;
@@ -502,6 +531,7 @@ mod tests {
             let file: SpecFile = toml::from_str(&text).unwrap();
             let spec = file.resolve(&path, host, &guest).unwrap();
             assert_eq!(spec.ubuntu.debs.len(), 7);
+            assert_eq!(spec.ubuntu.headers.is_empty(), host != "x86_64-linux");
         }
         let file: SpecFile = toml::from_str(&text).unwrap();
         let none = file.resolve(&path, "x86_64-macos", "x86_64-linux");

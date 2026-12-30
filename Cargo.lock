@@ -303,7 +303,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "e2e-guest"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 dependencies = [
  "anyhow",
  "clap",
@@ -312,8 +312,8 @@ dependencies = [
  "iommufd-ioctls",
  "libc",
  "nvme-spec",
- "pci-host",
  "pci-spec",
+ "pci-testing",
  "vfio-bindings",
  "vfio-ioctls",
  "virtio-bindings",
@@ -324,18 +324,7 @@ dependencies = [
 [[package]]
 name = "e2e-protocol"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
-
-[[package]]
-name = "e2e-runner"
-version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
-dependencies = [
- "anyhow",
- "clap",
- "e2e-protocol",
- "pci-host",
-]
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 
 [[package]]
 name = "encoding_rs"
@@ -387,7 +376,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -443,6 +432,25 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "guest-agent"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guest-client"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+dependencies = [
+ "guest-agent",
+ "serde_json",
 ]
 
 [[package]]
@@ -680,7 +688,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nvme-spec"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 
 [[package]]
 name = "ohm"
@@ -690,6 +698,7 @@ dependencies = [
  "clap",
  "e2e-protocol",
  "flate2",
+ "guest-client",
  "libc",
  "ohm-build",
  "ohm-cache",
@@ -734,8 +743,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "e2e-protocol",
- "e2e-runner",
+ "guest-client",
  "ohm-toolchain",
 ]
 
@@ -748,7 +756,7 @@ dependencies = [
  "e2e-guest",
  "e2e-protocol",
  "libc",
- "pci-host",
+ "pci-testing",
 ]
 
 [[package]]
@@ -772,8 +780,8 @@ dependencies = [
  "env_logger",
  "log",
  "ohm-sim",
- "pci-host",
  "pci-spec",
+ "pci-testing",
  "pcie-link",
  "socket2",
  "tap",
@@ -785,8 +793,8 @@ version = "0.0.0"
 dependencies = [
  "log",
  "ohm-test",
- "pci-host",
  "pci-spec",
+ "pci-testing",
  "pcie-link",
 ]
 
@@ -797,8 +805,8 @@ dependencies = [
  "log",
  "ohm-server",
  "ohm-sim",
- "pci-host",
  "pci-spec",
+ "pci-testing",
  "pcie-link",
 ]
 
@@ -845,17 +853,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "pci-host"
+name = "pci-spec"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+
+[[package]]
+name = "pci-testing"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 dependencies = [
  "pci-spec",
 ]
-
-[[package]]
-name = "pci-spec"
-version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
 
 [[package]]
 name = "pcie-axi-bridge"
@@ -864,19 +872,21 @@ dependencies = [
  "ohm-sim",
  "ohm-test",
  "ohm-verilator",
- "pci-host",
  "pci-spec",
+ "pci-testing",
  "pcie-link",
 ]
 
 [[package]]
 name = "pcie-link"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 dependencies = [
+ "libc",
  "log",
  "pci-spec",
  "serde",
+ "unix-socket",
 ]
 
 [[package]]
@@ -983,7 +993,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1181,7 +1191,7 @@ dependencies = [
 [[package]]
 name = "tap"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 dependencies = [
  "libc",
 ]
@@ -1282,6 +1292,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "unix-socket"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+
+[[package]]
 name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1363,7 +1378,7 @@ checksum = "091f1f09cfbf2a78563b562e7a949465cce1aef63b6065645188d995162f8868"
 [[package]]
 name = "virtio-spec"
 version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=96235f1930586c4568114edcb5ed26c5d5efa2e0#96235f1930586c4568114edcb5ed26c5d5efa2e0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 dependencies = [
  "pci-spec",
  "virtio-bindings",

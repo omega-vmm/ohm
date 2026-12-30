@@ -14,12 +14,8 @@ struct Args {
 enum Test {
     /// accel0 through the accel driver.
     Accel,
-    /// ohm's agent: loads drivers, removes devices before they are swapped,
-    /// writes files and runs commands, as ohm asks, until the guest powers
-    /// off.
+    /// omega-vmm's guest-agent, as ohm runs commands by it.
     Agent,
-    /// SR-IOV and hot-plug on accel0s behind switches.
-    Fabric,
     /// Peer-to-peer DMA between two NVM Express controllers' namespaces and
     /// Controller Memory Buffers.
     P2p {
@@ -35,7 +31,6 @@ pub(crate) fn main() -> ExitCode {
     let result = match Args::parse().test {
         Test::Accel => crate::accel::run(),
         Test::Agent => crate::agent::run(),
-        Test::Fabric => crate::fabric::run(),
         Test::P2p { ats } => crate::p2p::run(ats),
         Test::Registry => crate::registry::run(),
     };
