@@ -31,9 +31,15 @@ url = "https://github.com/astral-sh/uv/releases/download/0.12.5/uv-aarch64-apple
 sha256 = "5bb0e5fe008a773c3dbcb97ff79cd89e1241464fe9d2f986d52ad8f1b037bd62"
 
 # Open vSwitch for a guest on Ubuntu's cloud image, and the libraries it
-# needs that the image lacks.
+# needs that the image lacks. And the headers of omega-vmm's guest image's
+# kernel, which must be of its KVER, for a host that can build a driver itself.
 [ubuntu]
 pool = "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main"
+[ubuntu.headers]
+x86_64-linux = [
+    { path = "l/linux/linux-headers-6.8.0-155-generic_6.8.0-155.155_amd64.deb", sha256 = "a7d743238bd1a665e3fddef1dcc0c2bc01c5f4754f3aadc16c47c5768533e02c" },
+    { path = "l/linux/linux-headers-6.8.0-155_6.8.0-155.155_all.deb", sha256 = "8feeaf85114fee3f6f3313ac18f498e50387e43a701e6c10adcfd017ee1e1ca2" },
+]
 [ubuntu.debs]
 x86_64-linux = [
     { path = "o/openvswitch/openvswitch-switch_3.3.9-0ubuntu0.24.04.1_amd64.deb", sha256 = "7a9a359d6a3bc207b210ef2cf6b9f11244f89eb2a910b4ba863ebef08e85dd0a" },

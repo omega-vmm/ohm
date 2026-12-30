@@ -4,11 +4,11 @@ use ohm_sim::config;
 use ohm_sim::endpoint::{Endpoint, Simulated};
 use ohm_sim::eth;
 use ohm_sim::model::{CYCLE, Time};
-use pci_host::{BAR0, Function, MSI_WINDOW, Wire, iova};
+use pci_spec::ats::Translation;
 use pci_spec::{self as spec, Bdf};
-use pcie_link::ats::Translation;
+use pci_testing::{BAR0, Function, MSI_WINDOW, Wire, iova};
+use pcie_link::ROOT;
 use pcie_link::tlp::{self, Completion, CplStatus, DecodeError, Request};
-use pcie_link::{Host, ROOT};
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
 use std::fmt;
@@ -452,7 +452,7 @@ impl<C: Simulated> RootComplex<C> {
     }
 }
 
-impl Host for Upstream {
+impl pcie_link::Upstream for Upstream {
     fn read(&mut self, _: Bdf, addr: u64, data: &mut [u8]) -> bool {
         let read = self.memory.read(addr, data);
         if let Err(e) = &read {

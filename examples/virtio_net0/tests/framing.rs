@@ -5,10 +5,10 @@
 
 use ohm_test::function;
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, NOWHERE, pattern};
+use pci_testing::{BAR0, NOWHERE, pattern};
 use pcie_link::tlp::Request;
-use virtio_host::Buf;
-use virtio_host::driver::net::{HDR_LEN, Net, RXQ, TXQ};
+use virtio_testing::Buf;
+use virtio_testing::driver::net::{HDR_LEN, Net, RXQ, TXQ};
 use virtio_net0::Top;
 
 type Chip = RootComplex<Top>;

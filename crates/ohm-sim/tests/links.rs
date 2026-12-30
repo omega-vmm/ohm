@@ -7,7 +7,7 @@ use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::Port;
-use pci_host::{BAR0, Function, HOST, enable_master, enable_msix, iova};
+use pci_testing::{BAR0, Function, HOST, enable_master, enable_msix, iova};
 use std::path::Path;
 
 const ADDR: u64 = 0x00;

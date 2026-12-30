@@ -24,13 +24,13 @@ pub use grade::{metric, period_ps, seed};
 pub use link::PcieLink;
 
 use ohm_sim::endpoint::Simulated;
-use pci_host::{HOST_SIZE, IOVA};
+use pci_testing::{HOST_SIZE, IOVA};
 use rc::{Port, RootComplex};
 
 /// An endpoint with BAR0 on.
 pub fn endpoint<C: Simulated>() -> RootComplex<C> {
     let mut rc = RootComplex::new(C::new(None, &[]));
-    pci_host::enable_bar0(&mut rc);
+    pci_testing::enable_bar0(&mut rc);
     rc
 }
 
@@ -38,8 +38,8 @@ pub fn endpoint<C: Simulated>() -> RootComplex<C> {
 /// at `IOVA`, where `Function` puts it.
 pub fn master<C: Simulated>() -> RootComplex<C> {
     let mut rc = function();
-    pci_host::enable_bar0(&mut rc);
-    pci_host::enable_master(&mut rc);
+    pci_testing::enable_bar0(&mut rc);
+    pci_testing::enable_master(&mut rc);
     rc
 }
 
@@ -61,7 +61,7 @@ pub fn vfs<C: Simulated>() -> Vec<Port<C>> {
     for (port, pfs) in ports.iter_mut().zip(C::LINKS) {
         if pfs[0].total_vfs != 0 {
             let n = pfs[0].total_vfs.try_into().expect("up to 7 VFs");
-            pci_host::enable_vfs(port, n);
+            pci_testing::enable_vfs(port, n);
         }
     }
     ports

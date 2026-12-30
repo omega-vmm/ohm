@@ -11,7 +11,7 @@ use e2e_guest::check::{expect, ok, until};
 use e2e_guest::mem::{PAGE, Pages};
 use e2e_guest::pci;
 use e2e_guest::sys::{attr, names};
-use pci_host::pattern;
+use pci_testing::pattern;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};

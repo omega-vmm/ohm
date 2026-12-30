@@ -15,11 +15,11 @@ const DEPENDENCIES: &[&str] = &["ohm-server", "ohm-sim"];
 /// Those its tests do, with `ohm-server`'s `testing`.
 const DEV_DEPENDENCIES: &[&str] = &[
     "nvme-spec",
-    "pci-host",
+    "pci-testing",
     "pci-spec",
     "pcie-link",
     "virtio-bindings",
-    "virtio-host",
+    "virtio-testing",
 ];
 
 /// What a chip's crate is built from.

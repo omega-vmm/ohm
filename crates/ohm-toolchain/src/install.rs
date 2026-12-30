@@ -2,7 +2,7 @@
 //! into the cache; omega-vmm, cloned and built.
 
 use crate::fetch::{BACKOFF, FetchError, fetch};
-use crate::{Component, Pin, Toolchain, ToolchainError as Error, io, prefix, short};
+use crate::{Component, Item, Pin, Toolchain, ToolchainError as Error, Ubuntu, io, prefix, short};
 use ohm_cache::run;
 use std::fs::{self, File};
 use std::io::Error as IoError;
@@ -69,14 +69,39 @@ impl Toolchain {
             )?;
         }
         report("Building", "omega-vmm and its guest image");
-        run(Command::new("make")
-            .args(["-s", "-C"])
-            .arg(&dir)
-            .args(["vmm", "guest"]))?;
+        for task in ["vmm", "guest"] {
+            let mut cargo = Command::new("cargo");
+            run(cargo.args(["--quiet", "xtask", task]).current_dir(&dir))?;
+        }
+        self.install_headers(report)?;
         if std::env::var_os("OMEGA_VMM").is_none() {
             mark(&dir)?;
         }
         Ok(())
+    }
+
+    fn install_headers(&self, report: Report<'_>) -> Result<(), Error> {
+        if self.has_headers() {
+            return Ok(());
+        }
+        let ubuntu = &self.spec.ubuntu;
+        let mut debs = Vec::new();
+        for deb in &ubuntu.headers {
+            debs.push(self.download(&ubuntu.pin(deb), file_name(&deb.path), report)?);
+        }
+        ohm_cache::fill(&self.headers_dir(), |scratch| {
+            for deb in &debs {
+                // As dpkg-deb does, which only Debian has.
+                run(Command::new("sh")
+                    .args([
+                        "-c",
+                        r#"ar p "$1" data.tar.zst | zstd -dc | tar -xf - -C "$2""#,
+                        "sh",
+                    ])
+                    .args([deb, scratch]))?;
+            }
+            Ok(())
+        })
     }
 
     fn install_ubuntu(&self, report: Report<'_>) -> Result<(), Error> {
@@ -85,13 +110,8 @@ impl Toolchain {
         fs::create_dir_all(&dir).map_err(io(&dir))?;
         let ubuntu = &self.spec.ubuntu;
         for deb in &ubuntu.debs {
-            let name = deb.path.rsplit('/').next().unwrap_or(&deb.path);
-            let pin = Pin {
-                version: String::new(),
-                url: format!("{}/{}", ubuntu.pool, deb.path),
-                sha256: deb.sha256.clone(),
-            };
-            let file = self.download(&pin, name, report)?;
+            let name = file_name(&deb.path);
+            let file = self.download(&ubuntu.pin(deb), name, report)?;
             let link = dir.join(name);
             drop(fs::remove_file(&link));
             std::os::unix::fs::symlink(&file, &link).map_err(io(&link))?;
@@ -114,10 +134,7 @@ impl Toolchain {
             }
         }
         report("Fetching", "Ubuntu's cloud image");
-        run(Command::new("make")
-            .args(["-s", "-C"])
-            .arg(self.omega_vmm()?)
-            .arg("fetch-ubuntu"))?;
+        run(Command::new(self.omega_vmm()?.join("tools/fetch.sh")).arg("ubuntu"))?;
         mark(&self.cloudimg()?)?;
         mark(&dir)
     }
@@ -215,6 +232,16 @@ impl Toolchain {
             fs::remove_dir(&unpacked).map_err(io(&unpacked))?;
             Ok(())
         })
+    }
+}
+
+impl Ubuntu {
+    fn pin(&self, item: &Item) -> Pin {
+        Pin {
+            version: String::new(),
+            url: format!("{}/{}", self.pool, item.path),
+            sha256: item.sha256.clone(),
+        }
     }
 }
 

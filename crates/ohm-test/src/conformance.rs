@@ -5,8 +5,8 @@ use ohm_sim::config::{
     ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
 use ohm_sim::endpoint::Simulated;
-use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, BAR0 as BAR0_REG, Bdf, CMD_MEM};
+use pci_testing::{BAR0, Function, enable_bar0};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 

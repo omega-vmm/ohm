@@ -10,6 +10,9 @@ same until you update ohm.
 ## Unreleased
 
 - ohm runs on macOS on Apple silicon, its lab's guests arm64.
+- omega-vmm's crates that a chip's tests use have new names: in `tests/`,
+  `pci_host` is now `pci_testing`, `virtio_host` is `virtio_testing`, and
+  `pcie_link::ats` is `pci_spec::ats`.
 - `virtio_pci` 0.4.0 waits for Bus Master Enable, where it had failed and asked
   for a reset. It takes a new input, `bus_master`: declare
   `input pcie_pkg::fns_t bus_master` at the chip's top, connect each function's

@@ -6,7 +6,7 @@
 use crate::linux::{self, BUILDS_MODULES, CC};
 use crate::project::Project;
 use crate::watch::{Files, tree, walk};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use ohm_build::{Kit, Tool};
 use ohm_cache::run;
 use std::path::{Path, PathBuf};
@@ -19,10 +19,8 @@ pub(crate) struct Driver {
     pub(crate) name: String,
     /// Each register file, `<file>.rdl`, and the header it becomes.
     headers: Vec<(PathBuf, PathBuf)>,
-    /// The guest kernel's version, and its build directory where the host
-    /// builds modules for it.
+    /// The guest kernel's version.
     kver: String,
-    kernel: PathBuf,
 }
 
 impl Driver {
@@ -34,7 +32,6 @@ impl Driver {
             return Ok(None);
         };
         let kver = kver(omega_vmm)?;
-        let kernel = omega_vmm.join(format!("build/kernel/{kver}/build"));
         let files = std::iter::once("regs").chain(chip.manifest.link.keys().map(String::as_str));
         let headers = files
             .map(|file| {
@@ -48,7 +45,6 @@ impl Driver {
             name,
             headers,
             kver,
-            kernel,
         }))
     }
 
@@ -77,7 +73,14 @@ impl Driver {
             run(&mut kit.rdl(Tool::Peakrdl, args)?)?;
         }
         let (mut make, kernel) = if BUILDS_MODULES {
-            (Command::new("make"), self.kernel.clone())
+            let headers = kit.toolchain.headers(&self.kver);
+            ensure!(
+                headers.exists(),
+                "{} has no headers of the guest's kernel, {}",
+                ohm_toolchain::SPEC,
+                self.kver
+            );
+            (Command::new("make"), headers)
         } else {
             let make = linux::make(kit, &self.kver, &self.dir)?;
             (make, linux::headers(&self.kver).into())

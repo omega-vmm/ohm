@@ -6,7 +6,7 @@ use gemm0::regs::*;
 use ohm_test::mem::Memory;
 use ohm_test::rc::RootComplex;
 use ohm_test::wide::{self, Link};
-use pci_host::{BAR0, Function, HOST_SIZE, IOVA, enable_msix, pattern};
+use pci_testing::{BAR0, Function, HOST_SIZE, IOVA, enable_msix, pattern};
 use pcie_link::tlp::Request;
 use std::fs;
 use std::path::Path;
@@ -384,8 +384,8 @@ fn a_reset_ends_a_program() {
         // Before what waits for the engine to be idle.
         rc.run_for(50);
         assert!(!rc.busy(), "busy after a reset at {cycles}");
-        pci_host::enable_bar0(&mut rc);
-        pci_host::enable_master(&mut rc);
+        pci_testing::enable_bar0(&mut rc);
+        pci_testing::enable_master(&mut rc);
         rc.upstream().requests.clear();
         rc.run_for(50);
         assert!(

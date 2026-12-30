@@ -1,10 +1,10 @@
 use ohm_test::function;
 use ohm_test::rc::RootComplex;
-use pci_host::pattern;
+use pci_testing::pattern;
 use virtio_bindings::virtio_ids::VIRTIO_ID_NET;
-use virtio_host::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
-use virtio_host::suite::net::{self, FEATURES};
-use virtio_host::{Driver, Virtio};
+use virtio_testing::driver::net::{FRAME_MAX, HDR_LEN, Net, RXQ, TXQ};
+use virtio_testing::suite::net::{self, FEATURES};
+use virtio_testing::{Driver, Virtio};
 use virtio_net0::Top;
 use virtio_net0::params::{QSIZE, RX_FRAMES};
 
@@ -20,8 +20,8 @@ const VIRTIO: Virtio<Chip> = Virtio {
     drain: |rc| drop(rc.eth().take()),
 };
 
-virtio_host::virtio_conformance!(VIRTIO);
-virtio_host::virtio_net_tests!(function::<Top>);
+virtio_testing::virtio_conformance!(VIRTIO);
+virtio_testing::virtio_net_tests!(function::<Top>);
 
 fn net() -> Net<Chip> {
     Net::new(function())

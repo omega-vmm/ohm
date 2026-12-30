@@ -1,6 +1,6 @@
 use mychip::Top;
 use mychip::regs::*;
-use pci_host::{BAR0, Function};
+use pci_testing::{BAR0, Function};
 
 #[test]
 fn sums() {

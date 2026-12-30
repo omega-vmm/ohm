@@ -1,7 +1,7 @@
 use nvme0::Top;
 use nvme0::regs::*;
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function};
+use pci_testing::{BAR0, Function};
 
 #[test]
 fn registers() {
