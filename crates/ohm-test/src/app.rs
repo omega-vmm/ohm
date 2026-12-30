@@ -20,6 +20,8 @@ pub const IDENTITY: Identity = Identity {
     subsys_id: 0x0001,
     bar0_size: 1 << 16,
     bar2_size: 1 << 16,
+    bar1_size: 0,
+    bar3_size: 0,
     msix_vectors: 4,
     msix_offset: 0xe000,
     total_vfs: 2,
@@ -204,7 +206,7 @@ impl Device for App {
             bus.respond(match a.bar {
                 Bar::Bar0 if self.err => Err(AxiError::Slave),
                 Bar::Bar0 => Ok(access(&mut self.mem, dw, &a.op)),
-                Bar::Bar2 => Ok(access(&mut self.bar2, dw, &a.op)),
+                Bar::Bar1 | Bar::Bar2 | Bar::Bar3 => Ok(access(&mut self.bar2, dw, &a.op)),
             });
         }
 
