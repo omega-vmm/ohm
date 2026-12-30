@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// For the guest to boot, to answer, or to power off.
-const PATIENCE: Duration = Duration::from_mins(2);
+const TIMEOUT: Duration = Duration::from_mins(2);
 /// For an agent to answer that may not be up.
 const HELLO: Duration = Duration::from_secs(1);
 /// Between looks at what cannot be waited for.
@@ -104,8 +104,8 @@ impl Rig {
         let mut vmm = Kill(vmm.spawn().context("omega-vmm")?);
 
         let mut agent = Client::new(&vsock);
-        agent.set_patience(Some(HELLO));
-        let deadline = Instant::now() + PATIENCE;
+        agent.set_timeout(Some(HELLO));
+        let deadline = Instant::now() + TIMEOUT;
         while agent.boot_id().is_err() {
             if let Some(status) = vmm.0.try_wait()? {
                 bail!("omega-vmm: {status}: see {}", console.display());
@@ -117,7 +117,7 @@ impl Rig {
             );
             thread::sleep(TICK);
         }
-        agent.set_patience(Some(PATIENCE));
+        agent.set_timeout(Some(TIMEOUT));
         Ok(Guest {
             vmm,
             agent,
@@ -203,7 +203,7 @@ impl Guest {
         if let Err(e @ ClientError::Refused(_)) = off {
             return Err(e.into());
         }
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.vmm.0.try_wait()? {
                 ensure!(status.success(), "omega-vmm: {status}");

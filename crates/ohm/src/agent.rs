@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 /// How long the agent has for what takes no time.
-const PATIENCE: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long it has to say that it is there.
 const HELLO: Duration = Duration::from_secs(2);
@@ -23,13 +23,13 @@ pub(crate) struct Agent(Client);
 impl Agent {
     pub(crate) fn new(vsock: &Path) -> Self {
         let mut client = Client::new(vsock);
-        client.set_patience(Some(PATIENCE));
+        client.set_timeout(Some(TIMEOUT));
         Self(client)
     }
 
-    fn with_patience(&self, patience: Option<Duration>) -> Client {
+    fn with_timeout(&self, timeout: Option<Duration>) -> Client {
         let mut client = self.0.clone();
-        client.set_patience(patience);
+        client.set_timeout(timeout);
         client
     }
 
@@ -40,7 +40,7 @@ impl Agent {
 
     /// Whether the agent answers.
     pub(crate) fn answers(&self) -> bool {
-        self.with_patience(Some(HELLO)).boot_id().is_ok()
+        self.with_timeout(Some(HELLO)).boot_id().is_ok()
     }
 
     /// Loads `module`, the kernel module `name`, in place of the one loaded,
@@ -61,19 +61,11 @@ impl Agent {
         Ok(())
     }
 
-    /// Removes the devices in hot-plug slot `slot`, as `/sys/bus/pci/slots`
-    /// names it, while they can still answer, before their card is swapped.
-    /// A driver may not let go of a device that is gone: virtio's waits on
-    /// it.
-    pub(crate) fn unplug(&self, slot: &str) -> Result<()> {
-        // The last function first, for a PF's VFs go before it.
-        self.run(&format!(
-            "set -e
-            address=$(cat /sys/bus/pci/slots/{slot}/address)
-            for function in $(ls -dr /sys/bus/pci/devices/$address.*); do
-                if [ -e $function ]; then echo 1 > $function/remove; fi
-            done"
-        ))?;
+    /// Powers off hot-plug slot `slot`, as `/sys/bus/pci/slots` names it, once
+    /// the drivers have let go of its devices, which can still answer: a
+    /// driver may not let go of a device that is gone, as virtio's waits on it.
+    pub(crate) fn power_off(&self, slot: &str) -> Result<()> {
+        self.run(&format!("echo 0 > /sys/bus/pci/slots/{slot}/power"))?;
         Ok(())
     }
 
@@ -84,7 +76,7 @@ impl Agent {
         if let Some(dir) = path.parent() {
             self.run(&format!("mkdir -p {}", quote(&dir.to_string_lossy())))?;
         }
-        (self.with_patience(None).write(path, Some(mode), bytes))
+        (self.with_timeout(None).write(path, Some(mode), bytes))
             .with_context(|| format!("putting {}", path.display()))
     }
 
@@ -107,7 +99,7 @@ impl Agent {
             ..Start::default()
         }))
         .map_err(explain)?;
-        let client = self.with_patience(None);
+        let client = self.with_timeout(None);
         if let Some(mut input) = input {
             let mut to = client.input(process)?;
             thread::spawn(move || {

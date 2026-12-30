@@ -13,6 +13,8 @@ same until you update ohm.
 - omega-vmm's crates that a chip's tests use have new names: in `tests/`,
   `pci_host` is now `pci_testing`, `virtio_host` is `virtio_testing`, and
   `pcie_link::ats` is `pci_spec::ats`.
+- `virtio_testing`'s network driver, `Net`, drives one queue pair: `rx[0]` is
+  now `rx`, and the functions that took a pair are gone.
 - A lab's agent is omega-vmm's `guest-agent`. Run `ohm down` before you update
   ohm: a lab that an older ohm started does not answer the new one, which
   can only kill it. Its disks stay. A command of `ohm exec`, `ohm kubectl` or
