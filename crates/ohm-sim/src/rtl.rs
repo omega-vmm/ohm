@@ -208,7 +208,8 @@ impl Agents {
                     &mut self.bar0,
                     u64::from(a.func) << bar0_size.trailing_zeros() | a.offset,
                 ),
-                Bar::Bar2 => (&mut self.bar2, a.offset),
+                // `ohm-build` gives a chip with RTL no BAR1 or BAR3.
+                Bar::Bar1 | Bar::Bar2 | Bar::Bar3 => (&mut self.bar2, a.offset),
             };
             self.order.push_back(Pending {
                 bar: a.bar,

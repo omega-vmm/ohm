@@ -23,6 +23,10 @@ sriov = { total-vfs = 2, vf-device-id = 0x0002 }
 ats = true
 ```
 
+A chip without RTL, a model or one in Rust, can have 64-bit BARs where a GPU
+has them, `bar1` and `bar3`, in place of `bar2`. It gets their accesses as
+`Bar::Bar1` and `Bar::Bar3`, in bursts.
+
 ### Parameters
 
 Constants in `[chip.params]` reach the RTL as the package

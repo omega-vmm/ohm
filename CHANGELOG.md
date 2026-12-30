@@ -23,6 +23,10 @@ same until you update ohm.
   for a reset. It takes a new input, `bus_master`: declare
   `input pcie_pkg::fns_t bus_master` at the chip's top, connect each function's
   bit as `fn_active`'s is, and set `virtio_pci = "0.4"` in `ohm.toml`.
+- A chip without RTL can have 64-bit prefetchable BARs at BAR1 and BAR3, where a
+  GPU has them: `bar1` and `bar3` in `[chip.pcie]`, in place of `bar2`. A
+  test that makes an `ohm_sim::Identity` gives it `bar1_size` and `bar3_size`,
+  0 for none, and a `match` on `Bar` has `Bar1` and `Bar3` too.
 
 ## 0.1.0 - 2026-12-24
 

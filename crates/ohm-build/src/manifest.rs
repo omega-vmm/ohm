@@ -158,6 +158,11 @@ pub struct Pcie {
     /// The PF's 64-bit prefetchable BAR2, of memory the chip keeps.
     #[serde(default)]
     pub bar2: u64,
+    /// A model's 64-bit prefetchable BAR1 and BAR3, in place of BAR2.
+    #[serde(default)]
+    pub bar1: u64,
+    #[serde(default)]
+    pub bar3: u64,
     pub msix: Option<Msix>,
     pub sriov: Option<Sriov>,
     /// Address Translation Services in every function.
@@ -197,11 +202,19 @@ impl Pcie {
                 "bar0 = {size:#x} is not a power of two of 4 KiB or more"
             ));
         }
-        if self.bar2 != 0 && (self.bar2 < 0x1000 || !self.bar2.is_power_of_two()) {
-            return Err(format!(
-                "bar2 = {:#x} is not a power of two of 4 KiB or more",
-                self.bar2
-            ));
+        for (name, bar) in [
+            ("bar1", self.bar1),
+            ("bar2", self.bar2),
+            ("bar3", self.bar3),
+        ] {
+            if bar != 0 && (bar < 0x1000 || !bar.is_power_of_two()) {
+                return Err(format!(
+                    "{name} = {bar:#x} is not a power of two of 4 KiB or more"
+                ));
+            }
+        }
+        if self.bar2 != 0 && (self.bar1 != 0 || self.bar3 != 0) {
+            return Err("bar2 overlaps bar1 and bar3, which are 64-bit".into());
         }
         if regs > size {
             return Err(format!(
@@ -260,6 +273,21 @@ mod tests {
         assert!(manifest(r#"S = """#).check_params().is_err());
         assert!(manifest(r#"S = "é""#).check_params().is_err());
     }
+
+    #[test]
+    fn bar1_and_bar3_take_the_place_of_bar2() {
+        let check = |bars: &str| {
+            let toml =
+                format!("vendor-id = 1\ndevice-id = 2\nclass-code = 3\nbar0 = 0x1000\n{bars}");
+            toml::from_str::<super::Pcie>(&toml).unwrap().check(0)
+        };
+        assert!(check("bar1 = 0x10000000\nbar3 = 0x2000000").is_ok());
+        assert!(check("bar2 = 0x1000").is_ok());
+        assert!(check("bar1 = 0x1000\nbar2 = 0x1000").is_err());
+        assert!(check("bar2 = 0x1000\nbar3 = 0x1000").is_err());
+        assert!(check("bar3 = 0x1800").is_err());
+    }
+
     #[test]
     fn a_configuration_has_other_values_of_the_parameters() {
         let of =

@@ -41,10 +41,13 @@ pub enum Bar {
     Bar0,
     /// The PF's, on the AXI4 slave.
     Bar2,
+    /// A model's, as bursts like BAR2.
+    Bar1,
+    Bar3,
 }
 
 /// An access to a BAR: of one DW to BAR0, of a burst within a 1 KiB
-/// boundary to BAR2.
+/// boundary to the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Access {
     pub bar: Bar,
@@ -481,7 +484,7 @@ impl Completer {
                 first_be: packet.first_be,
                 last_be: packet.last_be,
                 payload: dws[4..].to_vec(),
-                step: if d.bar_id == 2 { BURST_DWS } else { 1 },
+                step: if d.bar_id == 0 { 1 } else { BURST_DWS },
                 ..Target::default()
             });
         }
@@ -513,7 +516,12 @@ impl Completer {
         };
         let (bar, mask) = (t.cq.bar_id, (1_u64 << t.cq.bar_aperture) - 1);
         Some(Access {
-            bar: if bar == 2 { Bar::Bar2 } else { Bar::Bar0 },
+            bar: match bar {
+                1 => Bar::Bar1,
+                2 => Bar::Bar2,
+                3 => Bar::Bar3,
+                _ => Bar::Bar0,
+            },
             func: t.cq.target_function,
             offset: (t.cq.addr & mask) + 4 * r.start as u64,
             op,

@@ -34,8 +34,8 @@ pub const MSIX_PBA_OFFSET: u64 = 0x800;
 /// The PFs and VFs of a link, at most.
 pub const MAX_FNS: usize = 8;
 
-const BAR2: u16 = spec::BAR0 + 8;
-const BAR2_HI: u16 = BAR2 + 4;
+/// BAR1 to BAR5, which VFs have not.
+const BAR1: u16 = spec::BAR0 + 4;
 const DEVCAP: u16 = PCIE_CAP + pcie::DEVCAP;
 const DEVCTL: u16 = PCIE_CAP + pcie::DEVCTL;
 const LINKCAP: u16 = PCIE_CAP + pcie::LINKCAP;
@@ -175,7 +175,8 @@ struct Physical {
     command: u32,
     cacheline: u8,
     bar0: u32,
-    bar2: u64,
+    /// The 64-bit BARs, by number.
+    bars64: [u64; 4],
     intline: u8,
     devctl: u32,
     linkctl: u32,
@@ -191,7 +192,7 @@ impl Physical {
         command: 0,
         cacheline: 0,
         bar0: 0,
-        bar2: 0,
+        bars64: [0; 4],
         intline: 0,
         devctl: 0x0000_2810,
         linkctl: 0,
@@ -221,13 +222,19 @@ impl Config {
     ///
     /// If they and their VFs are more than `MAX_FNS`, if their BAR0s differ
     /// in size, as a chip has each at {function, offset}, or if one but the
-    /// first has a BAR2, which a chip has at its offset alone.
+    /// first has a 64-bit BAR, which a chip has at its offset alone, or if
+    /// two 64-bit BARs overlap.
     pub fn new(pfs: &'static [Identity]) -> Self {
         assert!(first_vf(pfs, pfs.len()) <= MAX_FNS, "too many functions");
         for pf in &pfs[1..] {
             assert_eq!(pf.bar0_size, pfs[0].bar0_size, "BAR0 sizes differ");
-            assert_eq!(pf.bar2_size, 0, "a BAR2 of a PF but the first");
+            assert_eq!(pf.bars64().count(), 0, "a 64-bit BAR of a PF but the first");
         }
+        let numbers: Vec<u8> = pfs[0].bars64().map(|(n, _)| n).collect();
+        assert!(
+            numbers.windows(2).all(|n| n[1] >= n[0] + 2),
+            "64-bit BARs overlap"
+        );
         let mut config = Self {
             pfs,
             bus: 0,
@@ -308,22 +315,23 @@ impl Config {
         f >= self.pfs.len() && self.is_present(f)
     }
 
-    /// The function whose BAR `addr` is in, and whether it is BAR2.
-    pub fn decode(&self, addr: u64) -> Option<(u8, bool)> {
+    /// The function whose BAR `addr` is in, and the BAR's number.
+    pub fn decode(&self, addr: u64) -> Option<(u8, u8)> {
         self.physical.iter().enumerate().find_map(|(pf, p)| {
             let id = &self.pfs[pf];
             let within = |bar: u64, size: u64| addr & !(size - 1) == bar;
             if p.command & spec::CMD_MEM != 0 {
                 if within(p.bar0.into(), id.bar0_size) {
-                    return Some((pf as u8, false));
+                    return Some((pf as u8, 0));
                 }
-                if id.bar2_size != 0 && within(p.bar2, id.bar2_size) {
-                    return Some((pf as u8, true));
+                let hit = |&(n, size): &(u8, u64)| within(p.bars64[usize::from(n)], size);
+                if let Some((n, _)) = id.bars64().find(hit) {
+                    return Some((pf as u8, n));
                 }
             }
             let vf = addr.checked_sub(p.vf_bar0.into())? / id.bar0_size;
             (p.sriov_ctl & sriov::VF_MEM != 0 && vf < self.num_vfs(pf) as u64)
-                .then(|| ((first_vf(self.pfs, pf) as u64 + vf) as u8, false))
+                .then(|| ((first_vf(self.pfs, pf) as u64 + vf) as u8, 0))
         })
     }
 
@@ -420,7 +428,9 @@ impl Config {
                     };
                     return spec::STATUS_CAP_LIST | bus_master;
                 }
-                spec::HEADER | spec::BAR0 | BAR2 | BAR2_HI | spec::INTERRUPT | DEVCTL => return 0,
+                spec::HEADER | spec::BAR0 | BAR1..=spec::BAR5 | spec::INTERRUPT | DEVCTL => {
+                    return 0;
+                }
                 DEVCAP => return FLR_CAPABLE | ROLE_BASED_ERROR,
                 _ => {}
             }
@@ -438,8 +448,13 @@ impl Config {
                 multi | u32::from(p.cacheline)
             }
             spec::BAR0 => p.bar0,
-            BAR2 if id.bar2_size != 0 => p.bar2 as u32 | BAR_PREFETCHABLE | spec::BAR_64,
-            BAR2_HI => (p.bar2 >> 32) as u32,
+            BAR1..=spec::BAR5 => match id.bar64_at(reg) {
+                Some((n, _, 0)) => {
+                    p.bars64[usize::from(n)] as u32 | BAR_PREFETCHABLE | spec::BAR_64
+                }
+                Some((n, _, shift)) => (p.bars64[usize::from(n)] >> shift) as u32,
+                None => 0,
+            },
             spec::SUBSYSTEM => id.subsystem(),
             spec::CAP_PTR => u32::from(PCIE_CAP),
             spec::INTERRUPT => u32::from(p.intline),
@@ -536,12 +551,13 @@ impl Config {
             spec::COMMAND => p.command = merge(p.command, data, be, COMMAND_RW),
             spec::HEADER if be & 1 != 0 => p.cacheline = data as u8,
             spec::BAR0 => p.bar0 = merge(p.bar0, data, be, bar0_rw),
-            BAR2 | BAR2_HI if id.bar2_size != 0 => {
-                let rw = !(id.bar2_size - 1);
-                let shift = if reg == BAR2 { 0 } else { 32 };
-                let old = (p.bar2 >> shift) as u32;
-                let new = merge(old, data, be, (rw >> shift) as u32);
-                p.bar2 = p.bar2 & !(0xffff_ffff << shift) | u64::from(new) << shift;
+            BAR1..=spec::BAR5 => {
+                if let Some((n, size, shift)) = id.bar64_at(reg) {
+                    let bar = &mut p.bars64[usize::from(n)];
+                    let rw = !(size - 1);
+                    let new = merge((*bar >> shift) as u32, data, be, (rw >> shift) as u32);
+                    *bar = *bar & !(0xffff_ffff << shift) | u64::from(new) << shift;
+                }
             }
             spec::INTERRUPT if be & 1 != 0 => p.intline = data as u8,
             DEVCTL => p.devctl = merge(p.devctl, data, be, DEVCTL_RW),

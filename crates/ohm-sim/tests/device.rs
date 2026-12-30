@@ -42,6 +42,8 @@ const ID: Identity = Identity {
     subsys_id: 0,
     bar0_size: 0x2000,
     bar2_size: 0,
+    bar1_size: 0,
+    bar3_size: 0,
     msix_vectors: 1,
     msix_offset: 0x1000,
     total_vfs: 0,

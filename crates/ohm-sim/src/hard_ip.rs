@@ -404,7 +404,7 @@ impl HardIp {
         }
 
         let hit = self.config.decode(addr);
-        let (f, bar2_hit) = hit.unwrap_or_default();
+        let (f, bar_id) = hit.unwrap_or_default();
         if !(is_mem && well_formed && hit.is_some()) {
             if !posted {
                 let (bc, lower) = if is_mem {
@@ -422,17 +422,13 @@ impl HardIp {
         let id = self.config.identity(usize::from(f));
         let msix_page = (id.bar0_size - 1) & !0xfff;
         let msix_hit = id.msix_vectors != 0
-            && !bar2_hit
+            && bar_id == 0
             && (u64::from(addr_lo) ^ id.msix_offset) & msix_page == 0;
         if msix_hit {
             return self.msix_access(f, &h, addr_lo, &payload);
         }
 
-        let (bar_id, bar_aperture) = if bar2_hit {
-            (2, id.bar2_size.trailing_zeros())
-        } else {
-            (0, id.bar0_size.trailing_zeros())
-        };
+        let size = (id.bars64().find(|&(n, _)| n == bar_id)).map_or(id.bar0_size, |(_, size)| size);
         let desc = Cq {
             at: h.dw0.at,
             addr,
@@ -445,8 +441,8 @@ impl HardIp {
             requester: h.requester.id(),
             tag: h.tag,
             target_function: f,
-            bar_id,
-            bar_aperture,
+            bar_id: bar_id.into(),
+            bar_aperture: size.trailing_zeros(),
             tc: u32::from(h.dw0.tc),
             attr: u32::from(h.dw0.attr),
         };
