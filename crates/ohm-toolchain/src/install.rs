@@ -158,6 +158,17 @@ impl Toolchain {
             .collect()
     }
 
+    /// The file at `url`, whose SHA-256 is `sha256`, downloaded unless it is
+    /// there.
+    pub fn file(&self, url: &str, sha256: &str, report: Report<'_>) -> Result<PathBuf, Error> {
+        let pin = Pin {
+            version: String::new(),
+            url: url.to_owned(),
+            sha256: sha256.to_owned(),
+        };
+        self.download(&pin, file_name(url), report)
+    }
+
     /// `pin`, downloaded into the cache and checked, unless it is there.
     fn download(&self, pin: &Pin, name: &str, report: Report<'_>) -> Result<PathBuf, Error> {
         let file = (self.cache.join("downloads")).join(format!(

@@ -27,6 +27,9 @@ same until you update ohm.
   GPU has them: `bar1` and `bar3` in `[chip.pcie]`, in place of `bar2`. A
   test that makes an `ohm_sim::Identity` gives it `bar1_size` and `bar3_size`,
   0 for none, and a `match` on `Bar` has `Bar1` and `Bar3` too.
+- `[lab] setup` is a script that installs what a chip's guests need, as a
+  vendor's driver, on their disk, once. `[lab] files` lists the downloads it
+  installs from.
 
 ## 0.1.0 - 2026-12-24
 

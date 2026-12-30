@@ -52,6 +52,9 @@ pub(crate) const SLOT: &str = "1";
 /// where there are no taps. A server's end is `UPLINK.PID`.
 const UPLINK: &str = "uplink.sock";
 
+/// The file beside a guest's disk that says which base it is a copy of.
+const DISK_OF: &str = "disk.base";
+
 /// The name of link 0's guest.
 pub(crate) const HOST: &str = "host";
 
@@ -193,6 +196,20 @@ impl Lab {
         tail.join("\n")
     }
 
+    /// Says so if a guest has a disk of another base than `base`, as when
+    /// `[lab] setup` has changed: it keeps it, as its user's files are on
+    /// it. One of an ohm that did not note it has none of `setup`'s.
+    pub(crate) fn check_disks(&self, base: &Base, setup: bool) {
+        let stale = self.guests().iter().any(|guest| {
+            guest.path("disk.raw").exists()
+                && fs::read_to_string(guest.path(DISK_OF)).map_or(setup, |of| of != base.key)
+        });
+        if stale {
+            let what = "the lab's disk as it was set up before: `ohm lab reset` makes a new one";
+            ui::status("Keeping", what);
+        }
+    }
+
     /// Boots the lab: starts its supervisor, `ohm lab serve`, in a session
     /// of its own, each guest on a new disk of `base`'s unless it has one,
     /// with `programs` in the guests' `/run/ohm` and `program`, with
@@ -212,6 +229,7 @@ impl Lab {
             if !disk.exists() {
                 fs::create_dir_all(&guest.dir)?;
                 base::copy_disk(&base.disk, &disk)?;
+                fs::write(guest.path(DISK_OF), &base.key)?;
             }
         }
         let ohm = self.path("ohm");
@@ -378,7 +396,7 @@ pub(crate) fn serve(
     registry: &str,
     args: &[OsString],
 ) -> Result<()> {
-    let base = base::ensure(kit)?;
+    let base = base::ensure(kit, &project.chip)?;
     let omega_vmm = kit.toolchain.omega_vmm()?;
     let guests = lab.guests();
     let control = lab.path("control.sock");
