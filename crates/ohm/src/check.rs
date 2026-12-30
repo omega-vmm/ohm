@@ -12,7 +12,6 @@ use crate::agent::Agent;
 use crate::lab::{Lab, quote};
 use crate::project::{self, Project};
 use anyhow::{Result, anyhow, ensure};
-use e2e_protocol::step::{DONE, READY};
 use ohm_build::{CheckTable, Kit, Param};
 use ohm_toolchain::Component;
 use std::collections::BTreeMap;
@@ -29,6 +28,11 @@ const TIMEOUT: u64 = 300;
 
 /// The name of the layer of Rust tests, and of their check.
 pub(crate) const SIM: &str = "sim";
+
+/// What the command of a link but link 0 says once link 0's may start, and
+/// what it is then told once that is done.
+const READY: &str = "step ready";
+const DONE: &str = "done";
 
 /// How a check went.
 #[derive(Debug)]
@@ -73,7 +77,12 @@ pub(crate) fn lab(
     let timeout = check.timeout.unwrap_or(TIMEOUT);
     let limited = |run: &str| {
         let run = with_params(run, &project.chip.manifest.params);
-        format!("timeout --kill-after=10 {timeout} sh -c {}", quote(&run))
+        // In the shell's place, for `timeout` leaves the group of a shell
+        // that waits for it, which is what ends with this process.
+        format!(
+            "exec timeout --kill-after=10 {timeout} sh -c {}",
+            quote(&run)
+        )
     };
     let mut log = log(project, name)?;
     let mut tee = Tee(out, &mut log, Vec::new());
@@ -202,9 +211,7 @@ impl Write for Said {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.said.extend_from_slice(buf);
         let said = String::from_utf8_lossy(&self.said);
-        if said
-            .lines()
-            .any(|l| unprefixed(l) == format!("step {READY}"))
+        if said.lines().any(|l| unprefixed(l) == READY)
             && let Some((send, link)) = self.ready.take()
         {
             drop(send.send(link));

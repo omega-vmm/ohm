@@ -4,7 +4,11 @@ CHIPS := $(patsubst %/ohm.toml,%,$(wildcard examples/*/ohm.toml))
 MODELED := $(patsubst %/model/lib.rs,%,$(wildcard examples/*/model/lib.rs))
 GRADED := $(patsubst %/ohm.toml,%,$(shell grep -l '^\[grade\]' examples/*/ohm.toml))
 OHM := cargo ohm
-MUSL := x86_64-unknown-linux-musl
+MUSL := $(subst arm64,aarch64,$(shell uname -m))-unknown-linux-musl
+ifeq ($(shell uname),Darwin)
+# Its cc links no ELF; the toolchain's own linker does.
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER := rust-lld
+endif
 DIST := $(CURDIR)/target/dist
 
 .DEFAULT_GOAL := help

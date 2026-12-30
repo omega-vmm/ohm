@@ -1,17 +1,15 @@
-//! `ohm-e2e TEST`: boots guests for an end-to-end test of chips under
-//! omega-vmm, each running a check, and exits with its status. Logs go to
-//! target/e2e/TEST/.
+//! `ohm-e2e TEST`: an end-to-end test of chips behind switches under
+//! omega-vmm. Logs go to target/e2e/TEST/.
 
-use anyhow::{Context, Result};
+mod fabric;
+mod rig;
+
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use e2e_protocol::step::{
-    INJECT_ERRORS, KILL_SW1_1, PLUG_RP1, PLUG_SW0_1, PLUG_SW1_1, UNPLUG_RP1, UNPLUG_SW0_1,
-};
-use e2e_runner::{Image, Run, free_port, run_ok};
 use ohm_toolchain::{GUEST_TARGET, Toolchain};
+use rig::Rig;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
-use std::sync::OnceLock;
+use std::process::ExitCode;
 
 const TOP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -27,29 +25,25 @@ struct Args {
 #[derive(Subcommand, Debug)]
 enum Test {
     /// SR-IOV and hot-plug on accel0 chips behind switches, on PCI Express
-    /// links over Unix sockets and TCP, behind VT-d.
+    /// links over Unix sockets and TCP, behind an IOMMU: VT-d on x86-64.
     Fabric,
     /// Two nvme0 chips under a switch, each moving data between its
     /// namespace and the other's Controller Memory Buffer: peer to peer
     /// through the switch; then behind VT-d, with ATS, where ACS redirects
-    /// them through the Root Complex.
+    /// them through the Root Complex. On x86-64 alone.
     P2p,
 }
 
-/// The modules of `--module`.
-static MODULES: OnceLock<Vec<PathBuf>> = OnceLock::new();
-
 fn main() -> ExitCode {
     let args = Args::parse();
-    MODULES.get_or_init(|| args.modules);
-    let status = match args.test {
-        Test::Fabric => fabric(),
-        Test::P2p => p2p(),
+    let result = match args.test {
+        Test::Fabric => fabric(&args.modules),
+        Test::P2p => p2p(&args.modules),
     };
-    match status {
-        Ok(status) => ExitCode::from(status),
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("ohm-e2e: {e:#}");
+            println!("FAIL: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -59,159 +53,58 @@ fn top() -> &'static Path {
     Path::new(TOP)
 }
 
-fn toolchain() -> Result<Toolchain> {
-    Ok(Toolchain::load(top())?)
-}
-
-/// The omega-vmm the kit's toolchain builds.
-fn omega_vmm() -> Result<PathBuf> {
-    Ok(toolchain()?.omega_vmm()?)
-}
-
-/// omega-vmm's guest image, with the chips' overlay over it: `ohm-guest`
-/// and the modules of `--module`.
-fn run(name: &str) -> Result<Run> {
-    let omega_vmm = omega_vmm()?;
-    let build = omega_vmm.join("build");
+/// The rig of test `name`, and what its guest has over omega-vmm's image:
+/// `ohm-guest` and `modules`.
+fn rig(name: &str, modules: &[PathBuf]) -> Result<(Rig, PathBuf)> {
     let out = top().join("target/e2e").join(name);
     let overlay = out.join("chips.cpio");
-    ohm_toolchain::overlay(&overlay, &ohm_guest(), modules())?;
-    let image = Image {
-        vmm: omega_vmm.join("target/release/omega-vmm"),
-        kernel: build.join("vmlinuz"),
-        initramfs: vec![build.join("guest.cpio"), overlay],
-        cloudimg: build.join("cloudimg"),
-    };
-    Run::new(image, &out)
+    let ohm_guest = top().join(format!("target/{GUEST_TARGET}/release/ohm-guest"));
+    ohm_toolchain::overlay(&overlay, &ohm_guest, modules)?;
+    Ok((Rig::new(&Toolchain::load(top())?, &out)?, overlay))
 }
 
-fn modules() -> &'static [PathBuf] {
-    MODULES.get().map_or(&[], Vec::as_slice)
+fn fabric(modules: &[PathBuf]) -> Result<()> {
+    let (rig, overlay) = rig("fabric", modules)?;
+    fabric::run(rig, &top().join("target/release/accel0"), &overlay)
 }
 
-fn ohm_guest() -> PathBuf {
-    top().join(format!("target/{GUEST_TARGET}/release/ohm-guest"))
-}
-
-/// The hierarchy `ohm-guest fabric` describes, hot-plugging at each step it
-/// asks for.
-fn fabric() -> Result<u8> {
-    let mut run = run("fabric")?;
-    let accel0 = top().join("target/release/accel0");
-    let mut unix = |name| -> Result<String> {
-        let addr = format!("unix:{}", run.socket(name)?);
-        run.server(&accel0, name, &["--pcie-link", &addr])?;
-        Ok(addr)
-    };
-    let (sw0_0, hot0, hot1) = (unix("sw0.0")?, unix("hot0")?, unix("hot1")?);
-    let hot2 = format!("tcp:127.0.0.1:{}", free_port()?);
-    run.server(&accel0, "hot2", &["--pcie-link", &hot2])?;
-    let api = run.tmp.join("vmm.sock");
-    let api = api.to_str().context("a UTF-8 path")?;
-    let mut vm = run.boot(
-        "ohm-guest fabric",
-        &[
-            "--api-socket",
-            api,
-            "--iommu",
-            "intel",
-            "--root-port",
-            "id=rp0,iommu=on",
-            "--switch",
-            "id=sw0,bus=rp0,ports=2",
-            "--pcie-link",
-            &format!("addr={sw0_0},bus=sw0.0"),
-            "--root-port",
-            "id=rp1,iommu=on",
-        ],
-    )?;
-    let steps = [
-        (
-            INJECT_ERRORS,
-            vec![
-                "inject-error rp0 receiver-error".to_owned(),
-                "inject-error sw0.0 bad-tlp".to_owned(),
-            ],
-        ),
-        (
-            PLUG_SW0_1,
-            vec![format!("plug sw0.1 --pcie-link addr={hot0}")],
-        ),
-        (UNPLUG_SW0_1, vec!["unplug sw0.1".to_owned()]),
-        (
-            PLUG_RP1,
-            vec![format!(
-                "plug rp1 --switch id=sw1,ports=2 --pcie-link addr={hot1},bus=sw1.0"
-            )],
-        ),
-        (
-            PLUG_SW1_1,
-            vec![format!("plug sw1.1 --pcie-link addr={hot2}")],
-        ),
-        // The runner kills hot2's server.
-        (KILL_SW1_1, Vec::new()),
-        // The guest checks the unplug, then powers off.
-        (
-            UNPLUG_RP1,
-            vec!["ports".to_owned(), "unplug --no-wait rp1".to_owned()],
-        ),
-    ];
-    for (step, commands) in steps {
-        if !vm.step(Some(step)) {
-            break;
-        }
-        if step == KILL_SW1_1 {
-            run.kill("hot2")?;
-        }
-        for command in commands {
-            run_ok(
-                Command::new(omega_vmm()?.join("target/release/omega-remote"))
-                    .args(["--api-socket", api])
-                    .args(command.split(' ')),
-            )?;
-        }
+fn p2p(modules: &[PathBuf]) -> Result<()> {
+    if !cfg!(target_arch = "x86_64") {
+        // The VMM is not told what some of arm64's stores have, as those of
+        // a loop that fills memory, and a chip's memory is the VMM's to serve.
+        println!("p2p: skipped: its guest is for x86-64 alone");
+        return Ok(());
     }
-    vm.wait()
+    p2p_behind(modules, false)?;
+    p2p_behind(modules, true)
 }
 
-fn p2p() -> Result<u8> {
-    let nvme0 = top().join("target/release/nvme0");
-    for iommu in [None, Some("intel")] {
-        let mut run = run(if iommu.is_some() { "p2p-vt-d" } else { "p2p" })?;
-        let root_port = if iommu.is_some() {
-            "id=rp0,iommu=on"
-        } else {
-            "id=rp0"
-        };
-        let mut args = vec![
-            "--root-port".to_owned(),
-            root_port.to_owned(),
-            "--switch".to_owned(),
-            "id=sw0,bus=rp0,ports=2".to_owned(),
-        ];
-        for port in 0..2 {
-            let name = format!("nvme{port}");
-            let addr = format!("unix:{}", run.socket(&name)?);
-            let serial = format!("+serial={:04}", port + 1);
-            run.server(&nvme0, &name, &["--pcie-link", &addr, &serial])?;
-            args.extend([
-                "--pcie-link".to_owned(),
-                format!("addr={addr},bus=sw0.{port}"),
-            ]);
-        }
-        if let Some(iommu) = iommu {
-            args.extend(["--iommu".to_owned(), iommu.to_owned()]);
-        }
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let test = if iommu.is_some() {
-            "ohm-guest p2p --ats"
-        } else {
-            "ohm-guest p2p"
-        };
-        let status = run.boot(test, &args)?.wait()?;
-        if status != 0 {
-            return Ok(status);
-        }
+/// `p2p`, behind VT-d if `vtd`.
+fn p2p_behind(modules: &[PathBuf], vtd: bool) -> Result<()> {
+    let (name, args, test) = if vtd {
+        (
+            "p2p-vt-d",
+            "--iommu intel --root-port id=rp0,iommu=on",
+            "ohm-guest p2p --ats",
+        )
+    } else {
+        ("p2p", "--root-port id=rp0", "ohm-guest p2p")
+    };
+    let (mut rig, overlay) = rig(name, modules)?;
+    let mut args = format!("{args} --switch id=sw0,bus=rp0,ports=2");
+    for port in 0..2 {
+        let name = format!("nvme{port}");
+        let link = rig.link(&name);
+        let serial = format!("+serial={:04}", port + 1);
+        rig.serve(
+            &name,
+            &top().join("target/release/nvme0"),
+            &link,
+            &[&serial],
+        )?;
+        args = format!("{args} --pcie-link addr={link},bus=sw0.{port}");
     }
-    Ok(0)
+    let guest = rig.boot(&overlay, &args)?;
+    guest.run(test)?;
+    guest.power_off()
 }

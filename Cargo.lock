@@ -327,15 +327,6 @@ version = "0.0.0"
 source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
 
 [[package]]
-name = "e2e-runner"
-version = "0.0.0"
-source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
-dependencies = [
- "anyhow",
- "e2e-protocol",
-]
-
-[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -441,6 +432,25 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "guest-agent"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "guest-client"
+version = "0.0.0"
+source = "git+https://github.com/omega-vmm/omega-vmm?rev=f515c3b06e17fe14f5a28675dcf754c10e728647#f515c3b06e17fe14f5a28675dcf754c10e728647"
+dependencies = [
+ "guest-agent",
+ "serde_json",
 ]
 
 [[package]]
@@ -688,6 +698,7 @@ dependencies = [
  "clap",
  "e2e-protocol",
  "flate2",
+ "guest-client",
  "libc",
  "ohm-build",
  "ohm-cache",
@@ -732,8 +743,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "e2e-protocol",
- "e2e-runner",
+ "guest-client",
  "ohm-toolchain",
 ]
 

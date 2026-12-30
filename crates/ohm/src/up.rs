@@ -231,8 +231,8 @@ pub(crate) struct Up<'a> {
     pub(crate) lab: Lab,
     pub(crate) agent: Agent,
     base: Base,
-    /// The programs of the guest's `/run/ohm`: `ohm-guest` and
-    /// `e2e-guest`.
+    /// The programs of the guest's `/run/ohm`: `ohm-guest`, and omega-vmm's
+    /// `guest-agent` and `e2e-guest`.
     programs: Vec<PathBuf>,
     registry: String,
     server_args: Vec<OsString>,
@@ -283,6 +283,8 @@ impl<'a> Up<'a> {
         image::disk(&lab.path("images.ext4"))?;
         let base = crate::base::ensure(kit)?;
         let list = resources(kit, project, checks)?;
+        let omega_vmm = kit.toolchain.omega_vmm()?;
+        let released = |target: &Path| target.join(GUEST_TARGET).join("release");
         let up = Self {
             kit,
             project,
@@ -290,13 +292,9 @@ impl<'a> Up<'a> {
             lab,
             base,
             programs: vec![
-                (project.target)
-                    .join(GUEST_TARGET)
-                    .join("release/ohm-guest"),
-                (kit.toolchain.omega_vmm()?)
-                    .join("target")
-                    .join(GUEST_TARGET)
-                    .join("release/e2e-guest"),
+                released(&project.target).join("ohm-guest"),
+                released(&omega_vmm.join("target")).join("guest-agent"),
+                released(&omega_vmm.join("target")).join("e2e-guest"),
             ],
             registry,
             server_args: server_args.to_owned(),
