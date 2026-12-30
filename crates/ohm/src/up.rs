@@ -281,7 +281,8 @@ impl<'a> Up<'a> {
         ui::status("Starting", "the registry");
         let registry = image::registry(kit)?;
         image::disk(&lab.path("images.ext4"))?;
-        let base = crate::base::ensure(kit)?;
+        let base = crate::base::ensure(kit, chip)?;
+        lab.check_disks(&base, chip.resources.lab.setup.is_some());
         let list = resources(kit, project, checks)?;
         let omega_vmm = kit.toolchain.omega_vmm()?;
         let released = |target: &Path| target.join(GUEST_TARGET).join("release");
