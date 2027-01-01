@@ -100,6 +100,56 @@ impl<C: Chip> Simulated for C {
     }
 }
 
+/// Chip `C` as its link `N` shows it: a chip of one link, its others
+/// reset with it, then up but idle.
+#[derive(Debug)]
+pub struct Link<C, const N: usize> {
+    chip: C,
+    /// Each link's hard IP, but for link `N`'s, whose place is kept.
+    hard_ips: Vec<HardIp>,
+}
+
+impl<C: Simulated, const N: usize> Simulated for Link<C, N> {
+    const LINKS: Links = &[C::LINKS[N]];
+    const ETH: bool = C::ETH;
+
+    fn new(trace: Option<&Path>, plusargs: &[&str]) -> Self {
+        Self {
+            chip: C::new(trace, plusargs),
+            hard_ips: C::LINKS.iter().map(|&pfs| HardIp::new(pfs)).collect(),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.chip.reset();
+    }
+
+    fn step(
+        &mut self,
+        hard_ips: &mut [HardIp],
+        held: [bool; MAX_LINKS],
+        stall: bool,
+        eth: EthIn,
+    ) -> Step {
+        std::mem::swap(&mut hard_ips[0], &mut self.hard_ips[N]);
+        let held = [held[0]; MAX_LINKS];
+        let mut step = self.chip.step(&mut self.hard_ips, held, stall, eth);
+        std::mem::swap(&mut hard_ips[0], &mut self.hard_ips[N]);
+        step.sent.retain_mut(|(link, _)| std::mem::take(link) == N);
+        step
+    }
+
+    fn skip(&mut self, hard_ips: &mut [HardIp], cycles: u64) {
+        std::mem::swap(&mut hard_ips[0], &mut self.hard_ips[N]);
+        self.chip.skip(&mut self.hard_ips, cycles);
+        std::mem::swap(&mut hard_ips[0], &mut self.hard_ips[N]);
+    }
+
+    fn flush_trace(&mut self) {
+        self.chip.flush_trace();
+    }
+}
+
 #[derive(Debug)]
 pub struct Endpoint<C> {
     chip: C,

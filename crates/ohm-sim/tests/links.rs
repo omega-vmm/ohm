@@ -5,6 +5,8 @@
 use ohm_sim::axi::{Burst, Op};
 use ohm_sim::bridge::{AxiBridge, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
+use ohm_sim::endpoint::Link;
+use ohm_sim::transaction::TransactionBridge;
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::Port;
 use pci_host::{BAR0, Function, HOST, enable_master, enable_msix, iova};
@@ -90,6 +92,17 @@ impl Device for Relay {
 type Chip = AxiBridge<Relay>;
 
 ohm_test::conformance!(Chip);
+
+/// Link 1 as a chip of its own, as the tests of a chip's other links have it.
+mod link1 {
+    use super::*;
+    ohm_test::conformance!(Link<Chip, 1>);
+}
+
+mod link1_at_transaction_level {
+    use super::*;
+    ohm_test::conformance!(Link<TransactionBridge<Relay>, 1>);
+}
 
 /// A port on each link, BAR0, bus mastering and MSI-X on.
 fn ports() -> [Port<Chip>; 2] {

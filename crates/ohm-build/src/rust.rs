@@ -275,7 +275,7 @@ pub mod {name} {{
     /// What it presents on PCI Express, from its `[chip]`.
     {identity}
     #[cfg(test)]
-    ::ohm_test::conformance!(::ohm_sim::chip::Link<crate::Top, {link}>);
+    ::ohm_test::conformance!(::ohm_sim::endpoint::Link<crate::Top, {link}>);
 }}
 ",
             link = i + 1,
