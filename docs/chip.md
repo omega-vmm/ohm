@@ -83,8 +83,12 @@ ohm up --model
 ```
 
 [`accel0`](../examples/accel0/model/lib.rs) has an untimed one, and
-[`gemm0`](../examples/gemm0/model/lib.rs) a timed one. A model can't have an
-Ethernet port yet.
+[`gemm0`](../examples/gemm0/model/lib.rs) a timed one.
+
+A model of a chip with `ethernet = true` sets `const ETH: bool = true`. It
+takes each frame from its Ethernet port whole, in `receive`, and sends those
+that `transmit` gives. It always takes a frame, so one it has no room for is
+its own to drop.
 
 A model that answers at once is untimed. To estimate how long the chip takes,
 have it put its answers in `Events` at the time each is due. PCI Express

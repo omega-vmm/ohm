@@ -6,10 +6,15 @@
 //! which what crosses a link takes the time it does on `AxiBridge`. A model
 //! that answers at once is untimed; one that answers when its `Events` come
 //! due is loosely timed.
+//!
+//! One with an Ethernet port has whole frames on it, each once its last byte
+//! is in. On the wire a frame takes the time it does for RTL, `ETH_BEAT` bytes
+//! a cycle.
 
 use crate::Links;
 use crate::bridge::{Bus, Device};
 use crate::chip::{EthIn, EthOut};
+use crate::eth::Port;
 use std::collections::BTreeMap;
 use std::ops::{Add, Sub};
 use std::path::Path;
@@ -98,6 +103,9 @@ pub trait Model: std::fmt::Debug + Sized + 'static {
     /// The PFs on each link.
     const LINKS: Links;
 
+    /// It has an Ethernet port, as its `[chip]` says.
+    const ETH: bool = false;
+
     /// The model, with `plusargs` such as `+name=value`.
     fn new(plusargs: &[&str]) -> Self;
 
@@ -106,6 +114,16 @@ pub trait Model: std::fmt::Debug + Sized + 'static {
     /// if it has. It may run sooner than that. It need not say so to wait for
     /// a burst's response.
     fn run(&mut self, now: Time, links: &mut [Bus]) -> Option<Time>;
+
+    /// Takes a frame from the Ethernet port, before `run` at the same time.
+    /// None comes while every link is in reset.
+    fn receive(&mut self, _now: Time, _frame: Vec<u8>) {}
+
+    /// The next frame to send on the Ethernet port, asked for after `run`
+    /// until there is none. It goes once those before it have.
+    fn transmit(&mut self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// `Model` `M` as a `Device`, busy for as long as it has more to do.
@@ -114,26 +132,46 @@ pub struct Modeled<M> {
     pub model: M,
     now: Time,
     next: Option<Time>,
+    eth: Port,
 }
 
 impl<M: Model> Device for Modeled<M> {
     const LINKS: Links = M::LINKS;
+    const ETH: bool = M::ETH;
 
     fn new(_trace: Option<&Path>, plusargs: &[&str]) -> Self {
         Self {
             model: M::new(plusargs),
             now: Time::ZERO,
             next: None,
+            eth: Port::default(),
         }
     }
 
-    fn cycle(&mut self, links: &mut [Bus], _eth: EthIn) -> EthOut {
+    fn cycle(&mut self, links: &mut [Bus], eth: EthIn) -> EthOut {
+        // The chip's own reset cuts off the frames on the wire.
+        let up = M::ETH && !links.iter().all(Bus::in_reset);
+        if !up {
+            self.eth = Port::default();
+        } else if let Some(frame) = self.eth.receive(&eth) {
+            self.model.receive(self.now, frame);
+        }
         self.next = self.model.run(self.now, links);
+        let mut out = EthOut::default();
+        if up {
+            while let Some(frame) = self.model.transmit() {
+                self.eth.send(frame);
+            }
+            out = self.eth.output();
+            if self.eth.sending() {
+                self.next = Some(self.now);
+            }
+        }
         for bus in links {
             bus.busy = self.next.is_some();
         }
         self.now = self.now + CYCLE;
-        EthOut::default()
+        out
     }
 
     fn wait(&self) -> u64 {

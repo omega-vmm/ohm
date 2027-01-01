@@ -57,11 +57,6 @@ impl Project {
             "{} has no model: write one in model/lib.rs",
             self.name()
         );
-        ensure!(
-            self.chip.model().is_none() || !self.chip.manifest.ethernet,
-            "{}: a model has no Ethernet port yet",
-            self.name()
-        );
         self.of(kit, "crate-model", Logic::Model)
     }
 
