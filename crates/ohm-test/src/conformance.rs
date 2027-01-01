@@ -5,8 +5,8 @@ use ohm_sim::config::{
     ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
 };
 use ohm_sim::endpoint::Simulated;
-use pci_host::{BAR0, Function, enable_bar0};
 use pci_spec::{self as spec, BAR0 as BAR0_REG, Bdf, CMD_MEM};
+use pci_testing::{BAR0, Function, enable_bar0};
 use pcie_link::ROOT;
 use pcie_link::tlp::{Completion, CplStatus, Request};
 
@@ -161,17 +161,13 @@ pub fn bar_sizing<C: Simulated>() {
         !(id.bar0_size as u32 - 1),
         "BAR0 size"
     );
-    let bar2 = (id.bar2_size != 0).then(|| {
-        let size = !(id.bar2_size - 1);
-        [size as u32 | 0xc, (size >> 32) as u32]
-    });
     for bar in (spec::BAR0 + 4..=spec::BAR5).step_by(4) {
         rc.cfg_write(bar, 0xf, 0xffff_ffff);
         let n = (bar - spec::BAR0) / 4;
-        let want = match (n, bar2) {
-            (2 | 3, Some(bar2)) => bar2[usize::from(n - 2)],
-            _ => 0,
-        };
+        let want = id.bar64_at(bar).map_or(0, |(_, size, shift)| {
+            let flags = if shift == 0 { 0xc } else { 0 };
+            (!(size - 1) >> shift) as u32 | flags
+        });
         assert_eq!(rc.cfg_read(bar), want, "BAR{n}");
     }
     rc.cfg_write(spec::BAR0, 0xf, BAR0 as u32 | 0x123);
@@ -255,6 +251,10 @@ pub fn mmio_requires_memory_space_enable<C: Simulated>() {
 pub fn mmio_outside_bar_is_unsupported<C: Simulated>() {
     let rc = &mut rc::<C>();
     let id = &C::LINKS[0][0];
+    // The 64-bit BARs out of the way, as at 0 a large one would be hit.
+    for (n, _) in id.bars64() {
+        rc.cfg_write(spec::BAR0 + 4 * u16::from(n) + 4, 0xf, u32::from(n) << 12);
+    }
     enable_bar0(rc);
     for (addr, what) in [
         (BAR0 + id.bar0_size, "past BAR0"),

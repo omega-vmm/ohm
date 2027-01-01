@@ -13,9 +13,9 @@ use ohm_sim::transaction::TransactionBridge;
 use ohm_test::rc::{EP_BDF, RootComplex};
 use ohm_test::wide::{self, Bridged, Link, Wide};
 use ohm_test::{App, Dma};
-use pci_host::{BAR0, Function, HOST, IOVA};
 use pci_spec as spec;
-use pcie_link::ats::Translation;
+use pci_spec::ats::Translation;
+use pci_testing::{BAR0, Function, HOST, IOVA};
 use pcie_link::tlp::Request;
 use std::path::Path;
 
@@ -94,7 +94,7 @@ type Stall = fn(u64) -> bool;
 /// Bursts, accesses, interrupts and configuration, all at once.
 fn mixed<C: Bridged<Device = App>>(stall: Option<Stall>) -> Run {
     let mut rc = ohm_test::master::<Spy<C>>();
-    pci_host::enable_msix(&mut rc);
+    pci_testing::enable_msix(&mut rc);
     if let Some(stall) = stall {
         rc.set_stalls(stall);
     }
@@ -198,7 +198,7 @@ impl Model for Copier {
 
 fn copies<C: Simulated>() -> Run {
     let mut rc = ohm_test::master::<Spy<C>>();
-    pci_host::enable_msix(&mut rc);
+    pci_testing::enable_msix(&mut rc);
     rc.set_latency(125);
     for n in 0..20_u8 {
         rc.ram_write(HOST, &[n; 4096]);

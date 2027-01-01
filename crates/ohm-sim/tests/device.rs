@@ -9,7 +9,7 @@ use ohm_sim::endpoint::Simulated;
 use ohm_sim::transaction::TransactionBridge;
 use ohm_sim::{Identity, Links};
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function, HOST, enable_msix, iova};
+use pci_testing::{BAR0, Function, HOST, enable_msix, iova};
 use std::path::Path;
 
 const SRC: u64 = 0x00;
@@ -42,6 +42,8 @@ const ID: Identity = Identity {
     subsys_id: 0,
     bar0_size: 0x2000,
     bar2_size: 0,
+    bar1_size: 0,
+    bar3_size: 0,
     msix_vectors: 1,
     msix_offset: 0x1000,
     total_vfs: 0,

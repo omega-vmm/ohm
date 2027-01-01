@@ -22,7 +22,7 @@ pub(crate) fn run() -> Result<()> {
 }
 
 /// Writes `value` to the scratch register of `dev`, and reads it back.
-pub(crate) fn scratch(dev: &Path, value: &str) -> Result<()> {
+fn scratch(dev: &Path, value: &str) -> Result<()> {
     set_attr(dev, "scratch", value)?;
     let name = format!("scratch of {}", pci::bdf(dev));
     expect(&name, &attr(dev, "scratch")?, value)

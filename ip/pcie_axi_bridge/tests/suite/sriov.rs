@@ -2,8 +2,8 @@ use super::Ep;
 use ohm_sim::config::{ACS_CAP, ARI_CAP, ATS_ARI_CAP, MSIX_CAP, PCIE_CAP, SRIOV_CAP};
 use ohm_test::rc::{EP_BDF, RootComplex};
 use ohm_test::{AppReq, Dma, IDENTITY};
-use pci_host::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pci_spec::{self as spec, Bdf, sriov};
+use pci_testing::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pcie_link::tlp::{Completion, CplStatus, Request};
 
 const SIZE: u64 = IDENTITY.bar0_size;
@@ -191,8 +191,8 @@ fn each_function_has_its_own_msix_table() {
     let mut rc = vfs(2);
     cfg_wr(&mut rc, vf(1), spec::COMMAND, spec::CMD_BUS_MASTER);
     let table = VF_BAR0 + IDENTITY.msix_offset;
-    pci_host::set_msix_entry(&mut rc, table, 0, MSI_WINDOW.start, 0x51, false);
-    pci_host::set_msix_entry(
+    pci_testing::set_msix_entry(&mut rc, table, 0, MSI_WINDOW.start, 0x51, false);
+    pci_testing::set_msix_entry(
         &mut rc,
         BAR0 + IDENTITY.msix_offset,
         0,

@@ -6,7 +6,7 @@ pub(crate) use nvme_spec::{admin::*, io::*, status::*, virt::*};
 use nvme0::regs::*;
 use nvme0::{IDENTITY, Top};
 use ohm_test::rc::RootComplex;
-use pci_host::{
+use pci_testing::{
     BAR0, Function, HOST, HOST_SIZE, MSI_WINDOW, Msix, PAGE, VF_BAR0, enable_master, enable_msix,
     enable_vfs, set_msix_entry,
 };

@@ -41,6 +41,10 @@ pub struct Identity {
     pub bar0_size: u64,
     /// The PF's 64-bit prefetchable BAR2, 0 for none.
     pub bar2_size: u64,
+    /// A model's 64-bit prefetchable BAR1 and BAR3, as a GPU has them,
+    /// in place of BAR2; 0 for none.
+    pub bar1_size: u64,
+    pub bar3_size: u64,
     pub msix_vectors: u32,
     pub msix_offset: u64,
     /// SR-IOV VFs, 0 for none, numbered as `config` has them.
@@ -54,6 +58,30 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// The 64-bit prefetchable BARs, as (number, size).
+    pub fn bars64(&self) -> impl Iterator<Item = (u8, u64)> + use<> {
+        [
+            (1, self.bar1_size),
+            (2, self.bar2_size),
+            (3, self.bar3_size),
+        ]
+        .into_iter()
+        .filter(|&(_, size)| size != 0)
+    }
+
+    /// The 64-bit BAR that `reg` is a half of, as (number, size, shift).
+    pub fn bar64_at(&self, reg: u16) -> Option<(u8, u64, u32)> {
+        self.bars64().find_map(|(n, size)| {
+            let at = pci_spec::BAR0 + 4 * u16::from(n);
+            let shift = match reg.checked_sub(at)? {
+                0 => 0,
+                4 => 32,
+                _ => return None,
+            };
+            Some((n, size, shift))
+        })
+    }
+
     /// The Vendor ID and Device ID, as configuration DW `ID` holds them.
     pub const fn id(&self) -> u32 {
         (self.device_id as u32) << 16 | self.vendor_id as u32

@@ -20,6 +20,7 @@ anyhow.workspace = true
 e2e-protocol.workspace = true
 clap.workspace = true
 flate2.workspace = true
+guest-client.workspace = true
 libc.workspace = true
 ohm-build.workspace = true
 ohm-cache.workspace = true

@@ -1,13 +1,13 @@
 use ohm_test::rc::RootComplex;
 use ohm_test::function;
-use pci_host::{Function, NOWHERE};
+use pci_testing::{Function, NOWHERE};
 use virtio_bindings::virtio_blk::*;
 use virtio_bindings::virtio_ids::VIRTIO_ID_BLOCK;
 use virtio_blk0::Top;
 use virtio_blk0::params::{QSIZE, SECTORS, SERIAL};
-use virtio_host::driver::blk::{Blk, SECTOR};
-use virtio_host::suite::blk::{self, Disk, FEATURES};
-use virtio_host::{Buf, Driver, Virtio};
+use virtio_testing::driver::blk::{Blk, SECTOR};
+use virtio_testing::suite::blk::{self, Disk, FEATURES};
+use virtio_testing::{Buf, Driver, Virtio};
 
 const fn disk<F>(new: fn() -> F) -> Disk<F> {
     Disk {
@@ -32,8 +32,8 @@ const fn virtio<F: Function>(new: fn() -> F) -> Virtio<F> {
 const DISK: Disk<RootComplex<Top>> = disk(function);
 const VIRTIO: Virtio<RootComplex<Top>> = virtio(function);
 
-virtio_host::virtio_conformance!(VIRTIO);
-virtio_host::virtio_blk_tests!(DISK);
+virtio_testing::virtio_conformance!(VIRTIO);
+virtio_testing::virtio_blk_tests!(DISK);
 
 #[test]
 fn writes_to_nowhere_are_posted() {

@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 ohm-sim.workspace = true
 ohm-verilator.workspace = true
-pci-host.workspace = true
+pci-testing.workspace = true
 pci-spec.workspace = true
 pcie-link.workspace = true
 

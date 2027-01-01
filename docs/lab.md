@@ -54,6 +54,29 @@ data, under `/opt/ohm/chip/`:
 dirs = ["sw/"]                   # /opt/ohm/chip/sw/
 ```
 
+### Packages in the guest
+
+A guest has no network. For what a guest needs beside the chip's own files, as
+a vendor's driver, `[lab]` names a script that installs it, and a list of the
+downloads it installs from:
+
+```toml
+[lab]
+setup = "lab/setup"              # runs as root, in the downloads' directory
+files = "lab/debs.lock"          # lines of a SHA-256 and a URL
+```
+
+```sh
+#!/bin/sh
+set -e
+dpkg --install ./*.deb
+```
+
+ohm runs the script in a guest of its own, without the chip, and keeps the
+disk in its cache: every lab since starts from a copy. It makes another
+when the script or the list changes. A lab that has a disk keeps it, so run
+`ohm lab reset` to have the new one.
+
 ### Images
 
 ohm builds each image with Docker on your machine and pushes it to a registry

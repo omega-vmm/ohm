@@ -4,9 +4,9 @@
 use ohm_test::function;
 use ohm_test::rc::RootComplex;
 use ohm_test::wide::{self, Link, On};
-use pci_host::{BAR0, pattern};
+use pci_testing::{BAR0, pattern};
 use pcie_link::tlp::Request;
-use virtio_host::driver::net::{HDR_LEN, Net, TXQ};
+use virtio_testing::driver::net::{HDR_LEN, Net, TXQ};
 use virtio_net0::Top;
 use virtio_net0::params::{CHAINS, QSIZE};
 

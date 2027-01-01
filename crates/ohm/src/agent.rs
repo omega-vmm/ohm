@@ -1,130 +1,119 @@
-//! The host's side of `ohm-guest agent`, ohm's agent in a guest, reached
-//! through omega-vmm's vsock at a Unix socket: each request is a connection
-//! of its own, as the agent's module describes.
+//! What ohm does in a lab's guests, by omega-vmm's `guest-agent`, which
+//! `ohm-guest agent` starts in each.
 
+use crate::lab::quote;
 use anyhow::{Context, Result, bail, ensure};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::Shutdown;
+use guest_client::{Client, ClientError, Start, Status};
+use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-/// The guest's vsock port of the agent.
-const PORT: u32 = 5000;
+/// How long the agent has for what takes no time.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long it has to say that it is there.
+const HELLO: Duration = Duration::from_secs(2);
 
 /// The agent of the guest whose vsock is at `vsock`.
 #[derive(Clone, Debug)]
-pub(crate) struct Agent {
-    vsock: PathBuf,
-}
+pub(crate) struct Agent(Client);
 
 impl Agent {
     pub(crate) fn new(vsock: &Path) -> Self {
-        Self {
-            vsock: vsock.to_owned(),
-        }
+        let mut client = Client::new(vsock);
+        client.set_timeout(Some(TIMEOUT));
+        Self(client)
     }
 
-    /// A connection to the agent, or an error if it is not listening.
-    fn connect(&self) -> Result<UnixStream> {
-        let mut stream = UnixStream::connect(&self.vsock)?;
-        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-        writeln!(stream, "CONNECT {PORT}")?;
-        let line = read_line(&mut stream)?;
-        ensure!(line.starts_with("OK "), "the agent is not listening");
-        stream.set_read_timeout(None)?;
-        Ok(stream)
+    fn with_timeout(&self, timeout: Option<Duration>) -> Client {
+        let mut client = self.0.clone();
+        client.set_timeout(timeout);
+        client
     }
 
     /// A connection to TCP address `addr`, as the guest reaches it.
     pub(crate) fn forward(&self, addr: &str) -> Result<UnixStream> {
-        let mut stream = self.connect()?;
-        writeln!(stream, "forward {addr}")?;
-        match read_line(&mut stream)?.trim_end() {
-            "ok" => Ok(stream),
-            why => bail!("{why}"),
-        }
+        Ok(self.0.forward(addr)?)
     }
 
     /// Whether the agent answers.
     pub(crate) fn answers(&self) -> bool {
-        self.connect().is_ok()
+        self.with_timeout(Some(HELLO)).boot_id().is_ok()
     }
 
-    /// Asks the agent for `request`, then its `body`, and waits for its
-    /// `ok`.
-    fn ask(&self, request: &str, body: &[u8]) -> Result<()> {
-        let mut stream = self.connect()?;
-        stream.write_all(request.as_bytes())?;
-        stream.write_all(body)?;
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line)?;
-        match line.trim_end() {
-            "ok" => Ok(()),
-            "" => bail!("the agent did not answer {}", request.trim_end()),
-            why => bail!("{why}"),
-        }
-    }
-
-    /// Loads `module`, the kernel module `name`, in place of the one loaded.
+    /// Loads `module`, the kernel module `name`, in place of the one loaded,
+    /// unless that one is the same.
     pub(crate) fn load(&self, name: &str, module: &[u8]) -> Result<()> {
-        self.ask(&format!("load {name} {}\n", module.len()), module)
+        let (path, name) = (format!("/tmp/{name}.ko"), quote(name));
+        let (new, old) = (quote(&format!("{path}.new")), quote(&path));
+        self.put(&format!("{path}.new"), 0o644, module)?;
+        self.run(&format!(
+            "set -e
+            if [ -e /sys/module/{name} ]; then
+                if cmp -s {new} {old}; then exit 0; fi
+                rmmod {name}
+            fi
+            mv {new} {old}
+            insmod {old}"
+        ))?;
+        Ok(())
     }
 
-    /// Removes the devices of each hot-plug slot, or of slot `slot`, as the
-    /// guest names it, before their cards are swapped.
-    pub(crate) fn unplug(&self, slot: Option<&str>) -> Result<()> {
-        let request = slot.map_or_else(|| "unplug\n".to_owned(), |s| format!("unplug {s}\n"));
-        self.ask(&request, &[])
+    /// Powers off hot-plug slot `slot`, as `/sys/bus/pci/slots` names it, once
+    /// the drivers have let go of its devices, which can still answer: a
+    /// driver may not let go of a device that is gone, as virtio's waits on it.
+    pub(crate) fn power_off(&self, slot: &str) -> Result<()> {
+        self.run(&format!("echo 0 > /sys/bus/pci/slots/{slot}/power"))?;
+        Ok(())
     }
 
-    /// Writes `bytes` to `path` in the guest, with permissions `mode`.
+    /// Writes `bytes` to `path` in the guest, with permissions `mode`, and
+    /// makes the directories it needs.
     pub(crate) fn put(&self, path: &str, mode: u32, bytes: &[u8]) -> Result<()> {
-        self.ask(&format!("put {mode:o} {} {path}\n", bytes.len()), bytes)
-            .with_context(|| format!("putting {path}"))
+        let path = Path::new(path);
+        if let Some(dir) = path.parent() {
+            self.run(&format!("mkdir -p {}", quote(&dir.to_string_lossy())))?;
+        }
+        (self.with_timeout(None).write(path, Some(mode), bytes))
+            .with_context(|| format!("putting {}", path.display()))
     }
 
-    /// Runs the shell command `command` in the guest, `input` its input if
-    /// given, else none, and its output and errors to `output`. Returns its
-    /// exit status.
+    /// Runs the shell command `command` in the guest, as root, `input` its
+    /// input if given, else none, and its output and errors to `output`.
+    /// Returns its exit status, 128 and the signal's number if a signal
+    /// killed it. It ends with this process, if not before.
     pub(crate) fn exec(
         &self,
         command: &str,
         input: Option<Box<dyn Read + Send>>,
         output: &mut dyn Write,
     ) -> Result<i32> {
-        let mut stream = self.connect()?;
-        write!(stream, "exec {}\n{command}", command.len())?;
-        match input {
-            Some(mut input) => {
-                let mut to = stream.try_clone()?;
-                thread::spawn(move || {
-                    drop(std::io::copy(&mut input, &mut to));
-                    drop(to.shutdown(Shutdown::Write));
-                });
-            }
-            None => stream.shutdown(Shutdown::Write)?,
+        // Both in one, for the order it wrote them in.
+        let command = format!("exec 2>&1\n{command}");
+        let process = (self.0.start(Start {
+            command: ["/bin/sh", "-c", &command].map(str::to_owned).into(),
+            stdin: input.is_some(),
+            attached: true,
+            ..Start::default()
+        }))
+        .map_err(explain)?;
+        let client = self.with_timeout(None);
+        if let Some(mut input) = input {
+            let mut to = client.input(process)?;
+            thread::spawn(move || {
+                // The command may end before its input does.
+                drop(io::copy(&mut input, &mut to));
+                drop(to.close());
+            });
         }
-        let mut stream = BufReader::new(stream);
-        let mut buf = Vec::new();
-        loop {
-            let mut len = [0; 4];
-            stream
-                .read_exact(&mut len)
-                .context("the agent ended the command's output")?;
-            let len = u32::from_be_bytes(len) as usize;
-            if len == 0 {
-                break;
-            }
-            buf.resize(len, 0);
-            stream.read_exact(&mut buf)?;
-            output.write_all(&buf)?;
-            output.flush()?;
+        let mut output = Flushed(output);
+        match client.follow(process, [0, 0], &mut output, &mut io::sink())? {
+            Status::Exited(status) => Ok(status),
+            Status::Killed(signal) => Ok(128 + signal),
+            Status::Running => bail!("the agent left the command running"),
         }
-        let mut status = [0; 4];
-        stream.read_exact(&mut status)?;
-        Ok(i32::from_be_bytes(status))
     }
 
     /// Runs `command` in the guest, and fails, with its output, if it does.
@@ -141,14 +130,28 @@ impl Agent {
     }
 }
 
-/// The next line of `stream`, read a byte at a time, so that nothing after
-/// it is read.
-fn read_line(stream: &mut UnixStream) -> Result<String> {
-    let mut line = Vec::new();
-    let mut byte = [0];
-    while byte[0] != b'\n' {
-        ensure!(stream.read(&mut byte)? == 1, "the agent is not listening");
-        line.push(byte[0]);
+/// Why no command could start.
+fn explain(e: ClientError) -> anyhow::Error {
+    let lost = matches!(e, ClientError::Lost(_));
+    let e = anyhow::Error::from(e);
+    if lost {
+        e.context("the lab does not answer: if another ohm started it, `ohm down` stops it")
+    } else {
+        e
     }
-    Ok(String::from_utf8_lossy(&line).into_owned())
+}
+
+/// Holds nothing back, as of a line without its end.
+struct Flushed<'a>(&'a mut dyn Write);
+
+impl Write for Flushed<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write_all(buf)?;
+        self.0.flush()?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }

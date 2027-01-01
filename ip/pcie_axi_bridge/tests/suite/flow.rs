@@ -5,8 +5,8 @@ use super::Ep;
 use ohm_sim::config::PCIE_CAP;
 use ohm_test::Dma;
 use ohm_test::rc::RootComplex;
-use pci_host::{BAR0, Function, HOST};
 use pci_spec as spec;
+use pci_testing::{BAR0, Function, HOST};
 use pcie_link::ROOT;
 use pcie_link::tlp::Request;
 

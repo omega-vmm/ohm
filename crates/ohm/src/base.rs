@@ -6,18 +6,26 @@
 //!
 //! The base has no ohm in it: a lab's `ohm-guest` comes on a disk of its
 //! own, labelled `OHM`, so a new ohm needs no new base.
+//!
+//! A chip whose guests need more than that, as a vendor's driver, has a
+//! script in `[lab] setup`. ohm boots a copy of the base to run it, once, and
+//! keeps that disk in its cache too. No guest has a network, so what the
+//! script installs is downloaded on the host, each file by its SHA-256.
 
 use crate::ui;
-use anyhow::{Context, Result, ensure};
-use ohm_build::Kit;
+use anyhow::{Context, Result, anyhow, ensure};
+use ohm_build::{Chip, Kit, LabTable};
 use ohm_cache::run;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// A base disk, and the kernel and initrd a lab boots it with.
 pub(crate) struct Base {
+    /// What the disk is made of, hashed.
+    pub(crate) key: String,
     pub(crate) disk: PathBuf,
     pub(crate) kernel: PathBuf,
     pub(crate) initrd: PathBuf,
@@ -148,29 +156,154 @@ runcmd:
     poweroff --force
 "#;
 
-/// The base of `kit`'s toolchain, baked unless it is in the cache.
-pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
-    let toolchain = &kit.toolchain;
-    let cloudimg = toolchain.cloudimg()?;
-    let config = BAKE.replace("MASKED", &MASKED.join(" "));
+/// Runs the disk of a `[lab] setup`, labelled `SETUP`, in place of what a lab
+/// starts, and powers off.
+const SETUP_CMDLINE: &str = "systemd.run_success_action=poweroff \
+    systemd.run_failure_action=poweroff systemd.run=\"/bin/sh -c 'udevadm settle; \
+    mkdir -p /run/setup; mount -o ro LABEL=SETUP /run/setup; exec sh /run/setup/run'\"";
+
+/// What it runs. The last line is how ohm knows that all went well.
+const SETUP_RUN: &str = r#"set -e
+export DEBIAN_FRONTEND=noninteractive HOME=/root
+cd /run/setup/files
+/run/setup/setup
+sync
+echo "ohm: set up"
+"#;
+
+/// The longest name of a file on an ISO 9660 image with Joliet.
+const JOLIET: usize = 64;
+
+/// The disk of `chip`'s guests: the base, set up as `[lab]` says.
+pub(crate) fn ensure(kit: &Kit, chip: &Chip) -> Result<Base> {
+    let base = bare(kit)?;
+    let lab = &chip.resources.lab;
+    if let Some(script) = &lab.setup {
+        return set_up(kit, chip, base, &chip.dir.join(script));
+    }
+    ensure!(
+        lab.files.is_none(),
+        "[lab] has files, and no setup to install them"
+    );
+    Ok(base)
+}
+
+/// `base` with `script` run on it, unless that is in the cache.
+fn set_up(kit: &Kit, chip: &Chip, base: Base, script: &Path) -> Result<Base> {
+    let read = |path: &Path| fs::read_to_string(path).with_context(|| path.display().to_string());
+    let setup = read(script)?;
+    let list = match &chip.resources.lab.files {
+        Some(files) => read(&chip.dir.join(files))?,
+        None => String::new(),
+    };
+    let key = hash(&[&base.key, SETUP_CMDLINE, SETUP_RUN, &setup, &list]);
+    let dir = ohm_cache::dir().join("lab").join(&key);
+    let made = Base {
+        key,
+        disk: dir.join("disk.raw"),
+        ..base
+    };
+    if made.disk.exists() {
+        return Ok(made);
+    }
+    let tmp = scratch(&dir)?;
+    let seed = tmp.join("seed");
+    let files = seed.join("files");
+    fs::create_dir_all(&files)?;
+    for (sha256, url) in LabTable::downloads(&list).map_err(|e| anyhow!("[lab] files: {e}"))? {
+        let name = url.rsplit('/').next().unwrap_or(url);
+        ensure!(
+            !name.is_empty() && name.len() <= JOLIET,
+            "{url}: its name is not 1 to {JOLIET} characters"
+        );
+        let to = files.join(name);
+        ensure!(!to.exists(), "[lab] files has two of {name}");
+        let file = (kit.toolchain).file(url, sha256, &mut |verb, what| ui::status(verb, what))?;
+        fs::copy(file, to)?;
+    }
+    fs::write(seed.join("run"), SETUP_RUN)?;
+    fs::write(seed.join("setup"), setup)?;
+    fs::set_permissions(seed.join("setup"), fs::Permissions::from_mode(0o755))?;
+    ui::status("Setting up", "the lab's disk, once");
+    let disk = tmp.join("disk.raw");
+    copy_disk(&base.disk, &disk)?;
+    let iso = tmp.join("seed.iso");
+    iso9660(&seed, "SETUP", &iso)?;
+    let cmdline = format!("{CMDLINE} {SETUP_CMDLINE}");
+    boot(kit, &made, &disk, &iso, &cmdline, "ohm: set up")
+        .with_context(|| format!("{} failed", script.display()))?;
+    fs::remove_dir_all(&seed)?;
+    fs::remove_file(&iso)?;
+    fs::rename(&tmp, &dir)?;
+    Ok(made)
+}
+
+/// Each of `parts`, hashed: a name in the cache.
+fn hash(parts: &[&str]) -> String {
     let mut hash = Sha256::new();
-    for part in [
-        cloudimg.display().to_string(),
-        toolchain.spec.k3s.pin.sha256.clone(),
-        toolchain.spec.guest_helm.sha256.clone(),
-        toolchain.debs().display().to_string(),
-        CMDLINE.to_owned(),
-        config.clone(),
-    ] {
+    for part in parts {
         hash.update(part.as_bytes());
         hash.update([0]);
     }
-    let key = (hash.finalize().iter().take(8))
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .concat();
-    let dir = ohm_cache::dir().join("lab").join(key);
+    let digest = hash.finalize();
+    digest
+        .iter()
+        .take(8)
+        .fold(String::new(), |hex, b| hex + &format!("{b:02x}"))
+}
+
+/// A new directory to fill, and then to rename to `dir`.
+fn scratch(dir: &Path) -> Result<PathBuf> {
+    let tmp = dir.with_extension("tmp");
+    drop(fs::remove_dir_all(&tmp));
+    fs::create_dir_all(&tmp)?;
+    Ok(tmp)
+}
+
+/// Boots `disk` with `base`'s kernel, and `iso` beside it, until it powers
+/// off, having said `done` on its console.
+fn boot(kit: &Kit, base: &Base, disk: &Path, iso: &Path, cmdline: &str, done: &str) -> Result<()> {
+    let console = disk.with_file_name("console.log");
+    let status = Command::new(kit.toolchain.omega_vmm()?.join("target/release/omega-vmm"))
+        .arg("--kernel")
+        .arg(&base.kernel)
+        .arg("--initramfs")
+        .arg(&base.initrd)
+        .args(["--cmdline", cmdline, "--cpus", "4", "--memory", "4G"])
+        .args(["--root-port", "id=rp1", "--root-port", "id=rp2", "--disk"])
+        .arg(format!("path={},bus=rp1", disk.display()))
+        .arg("--disk")
+        .arg(format!("path={},readonly=on,bus=rp2", iso.display()))
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&console)?)
+        .status()
+        .context("omega-vmm")?;
+    let log = String::from_utf8_lossy(&fs::read(&console)?).into_owned();
+    let said = log.lines().any(|l| l.trim_end().ends_with(done));
+    ensure!(
+        status.success() && said,
+        "its console is {}",
+        console.display()
+    );
+    Ok(())
+}
+
+/// The base of `kit`'s toolchain, baked unless it is in the cache.
+fn bare(kit: &Kit) -> Result<Base> {
+    let toolchain = &kit.toolchain;
+    let cloudimg = toolchain.cloudimg()?;
+    let config = BAKE.replace("MASKED", &MASKED.join(" "));
+    let key = hash(&[
+        &cloudimg.display().to_string(),
+        &toolchain.spec.k3s.pin.sha256,
+        &toolchain.spec.guest_helm.sha256,
+        &toolchain.debs().display().to_string(),
+        CMDLINE,
+        &config,
+    ]);
+    let dir = ohm_cache::dir().join("lab").join(&key);
     let base = Base {
+        key,
         disk: dir.join("disk.raw"),
         kernel: cloudimg.join("vmlinuz"),
         initrd: cloudimg.join("initrd"),
@@ -179,9 +312,7 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
         return Ok(base);
     }
     ui::status("Baking", "the lab's base disk, once");
-    let tmp = dir.with_extension("tmp");
-    drop(fs::remove_dir_all(&tmp));
-    fs::create_dir_all(&tmp)?;
+    let tmp = scratch(&dir)?;
     let disk = tmp.join("disk.raw");
     copy_disk(&cloudimg.join("disk.raw"), &disk)?;
     (fs::File::options().write(true).open(&disk)?).set_len(SIZE)?;
@@ -200,27 +331,8 @@ pub(crate) fn ensure(kit: &Kit) -> Result<Base> {
     }
     let iso = tmp.join("seed.iso");
     iso9660(&seed, "cidata", &iso)?;
-    let console = tmp.join("console.log");
-    let status = Command::new(toolchain.omega_vmm()?.join("target/release/omega-vmm"))
-        .arg("--kernel")
-        .arg(&base.kernel)
-        .arg("--initramfs")
-        .arg(&base.initrd)
-        .args(["--cmdline", CMDLINE, "--cpus", "2", "--memory", "2G"])
-        .args(["--root-port", "id=rp1", "--root-port", "id=rp2", "--disk"])
-        .arg(format!("path={},bus=rp1", disk.display()))
-        .arg("--disk")
-        .arg(format!("path={},readonly=on,bus=rp2", iso.display()))
-        .stdin(Stdio::null())
-        .stdout(fs::File::create(&console)?)
-        .status()
-        .context("omega-vmm")?;
-    let log = fs::read_to_string(&console).unwrap_or_default();
-    ensure!(
-        status.success() && log.contains("ohm: baked"),
-        "baking the lab's base disk failed: its console is {}",
-        console.display()
-    );
+    boot(kit, &base, &disk, &iso, CMDLINE, "ohm: baked")
+        .context("baking the lab's base disk failed")?;
     fs::remove_dir_all(&seed)?;
     fs::rename(&tmp, &dir)?;
     Ok(base)

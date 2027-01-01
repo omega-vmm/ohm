@@ -389,6 +389,10 @@ impl Chip {
             ));
         }
         (pcie.check(regs.size)).map_err(|e| ChipError::invalid(&self.manifest_path(), e))?;
+        if (pcie.bar1 != 0 || pcie.bar3 != 0) && !(self.only_model() || self.rust()) {
+            let why = "bar1 and bar3 are for a chip without RTL: its shell has BAR0 and BAR2";
+            return Err(ChipError::invalid(&self.manifest_path(), why));
+        }
         if !fresh {
             let args = ["regblock", "--cpuif", "axi4-lite-flat", "-o"].map(OsStr::new);
             let args = args

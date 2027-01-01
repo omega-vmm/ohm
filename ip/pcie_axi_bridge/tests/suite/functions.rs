@@ -2,8 +2,8 @@ use super::Ep;
 use ohm_sim::config::{MSIX_CAP, SRIOV_CAP};
 use ohm_test::rc::RootComplex;
 use ohm_test::{Dma, SECOND};
-use pci_host::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pci_spec::{self as spec, CMD_BUS_MASTER, CMD_MEM, sriov};
+use pci_testing::{BAR0, Function, HOST, MSI_WINDOW, VF_BAR0, enable_vfs};
 use pcie_link::tlp::{CplStatus, Request};
 
 const SIZE: u64 = SECOND.bar0_size;
@@ -53,7 +53,7 @@ fn a_pf_masters_dma_and_interrupts_as_itself() {
     let mut rc = endpoint();
     let table = BAR + SECOND.msix_offset;
     rc.cfg_write_of(PF, spec::COMMAND, 0x3, CMD_MEM);
-    pci_host::set_msix_entry(&mut rc, table, 1, MSI_WINDOW.start, 0x61, false);
+    pci_testing::set_msix_entry(&mut rc, table, 1, MSI_WINDOW.start, 0x61, false);
     rc.cfg_write_of(PF, MSIX_CAP, 0x8, spec::msix::ENABLE);
     rc.upstream().memory.write(HOST, &[1, 2, 3, 4]).unwrap();
 

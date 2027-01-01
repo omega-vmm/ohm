@@ -9,7 +9,7 @@ use nvme0::regs::*;
 use nvme0::params::{MODEL, NS_BLOCKS, SERIAL};
 use nvme0::{IDENTITY, Top};
 use ohm_test::PcieLink;
-use pci_host::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
+use pci_testing::{BAR0, Function, HOST, PAGE, enable_master, enable_msix, iova, pattern};
 
 fn text(b: &[u8]) -> &str {
     std::str::from_utf8(b).unwrap().trim_end()

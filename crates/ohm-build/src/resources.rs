@@ -195,6 +195,30 @@ pub struct Lab {
     /// or `8080=80`, the lab's own.
     #[serde(default)]
     pub forward: Vec<String>,
+    /// A script that sets up the guests' disk, once: ohm keeps the disk in
+    /// its cache until the script, `files` or its own base disk changes.
+    pub setup: Option<PathBuf>,
+    /// What `setup` installs from, as a guest has no network: a file with a
+    /// line for each download, its SHA-256 and its URL.
+    pub files: Option<PathBuf>,
+}
+
+impl Lab {
+    /// The downloads of `list`, the text of `files`, as (SHA-256, URL).
+    /// Blank lines and those that start with `#` are not of it.
+    pub fn downloads(list: &str) -> Result<Vec<(&str, &str)>, String> {
+        (list.lines().map(str::trim))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|line| {
+                let (sha256, url) = (line.split_once(char::is_whitespace))
+                    .ok_or_else(|| format!("{line}: not a SHA-256 and a URL"))?;
+                if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(format!("{sha256}: not a SHA-256"));
+                }
+                Ok((sha256, url.trim_start()))
+            })
+            .collect()
+    }
 }
 
 /// A chip's resources but its hardware's, which every chip has.
@@ -281,6 +305,18 @@ mod tests {
             Some("/opt/x/a/b.py")
         );
         assert_eq!(live.target(dir, Path::new("/c/pytorch/x.cpp")), None);
+    }
+
+    #[test]
+    fn a_labs_files_are_pinned() {
+        let sha = "0123456789abcdef".repeat(4);
+        let list = format!("# a comment\n\n{sha}  https://x/a_1%3a2.deb\n");
+        assert_eq!(
+            Lab::downloads(&list).unwrap(),
+            [(sha.as_str(), "https://x/a_1%3a2.deb")]
+        );
+        assert!(Lab::downloads("https://x/a.deb").is_err());
+        assert!(Lab::downloads("0123  https://x/a.deb").is_err());
     }
 
     #[test]
