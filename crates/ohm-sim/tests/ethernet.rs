@@ -6,7 +6,7 @@ use ohm_sim::endpoint::Simulated;
 use ohm_sim::model::{CYCLE, Events, Model, Modeled, Time};
 use ohm_sim::transaction::TransactionBridge;
 use ohm_test::App;
-use pci_host::pattern;
+use pci_testing::pattern;
 use std::collections::VecDeque;
 
 const DELAY: Time = Time::us(1);
