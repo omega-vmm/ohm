@@ -9,6 +9,7 @@ same until you update ohm.
 
 ## Unreleased
 
+- A chip's model may have an Ethernet port, in whole frames.
 - ohm runs on macOS on Apple silicon, its lab's guests arm64.
 - omega-vmm's crates that a chip's tests use have new names: in `tests/`,
   `pci_host` is now `pci_testing`, `virtio_host` is `virtio_testing`, and
