@@ -31,6 +31,8 @@ same until you update ohm.
 - `[lab] setup` is a script that installs what a chip's guests need, as a
   vendor's driver, on their disk, once. `[lab] files` lists the downloads it
   installs from.
+- `[lab.with.NAME]` is another such script, for the labs that `OHM_LAB_WITH`
+  names it for. A line of `files` can end with a name for the file.
 
 ## 0.1.0 - 2026-12-24
 

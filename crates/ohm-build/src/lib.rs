@@ -33,7 +33,7 @@ pub use ohm_package::{Design, Fetch, LOCK, Lock};
 pub use ohm_verilator::{Sources, Tool, Toolchain};
 pub use resources::{
     Chart, Check as CheckTable, DevicePlugin as DevicePluginTable, Driver as DriverTable,
-    Guest as GuestTable, Hw, Image, Lab as LabTable, Live, Resources, Trigger,
+    Guest as GuestTable, Hw, Image, Lab as LabTable, Live, Resources, Setup as LabSetup, Trigger,
 };
 
 use ohm_cache::{CommandError, run};

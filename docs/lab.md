@@ -72,7 +72,21 @@ set -e
 dpkg --install ./*.deb
 ```
 
-ohm runs the script in a guest of its own, without the chip, and keeps the
+A line of the list can end with a name for the file. It needs one if the URL's
+is over 64 characters, as a Python wheel's often is.
+
+What only some labs need goes in a `[lab.with.NAME]`, which has a `setup` and
+`files` of its own. A lab has those that `OHM_LAB_WITH` names, separated by
+commas. They run in order of name, after `[lab]`'s own, each on a copy of the
+disk of the one before:
+
+```toml
+[lab.with.torch]                 # OHM_LAB_WITH=torch ohm up
+setup = "lab/wheels"
+files = "lab/torch.lock"
+```
+
+ohm runs each script in a guest of its own, without the chip, and keeps the
 disk in its cache: every lab since starts from a copy. It makes another
 when the script or the list changes. A lab that has a disk keeps it, so run
 `ohm lab reset` to have the new one.
