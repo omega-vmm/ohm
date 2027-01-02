@@ -7,7 +7,8 @@
 //! The resources, in the order they go live:
 //!
 //! - `hw`, the chip's server, from its packages' RTL, Rust and registers:
-//!   it boots the lab, or is swapped into rp0 in place of the last build.
+//!   it boots the lab, or is swapped in for each of the lab's devices, in
+//!   place of the last build.
 //! - `guest`, the files of `guest/`, put in the guest's `/opt/ohm/bin`.
 //! - `device-plugin`, ohm's device plugin, as `[device-plugin]` configures
 //!   it, installed or upgraded.
@@ -314,6 +315,7 @@ impl<'a> Up<'a> {
     fn live(&mut self, list: &mut [Resource]) -> Result<()> {
         let start = Instant::now();
         if self.lab.is_running() {
+            self.lab.check_devices()?;
             self.boot = Some(kube::boot(&self.agent)?);
         }
         let resources = list.iter().take_while(|r| !r.is_check()).count();
@@ -779,24 +781,27 @@ impl<'a> Up<'a> {
         Ok(Went::live("installed"))
     }
 
-    /// Waits until each guest has the chip's function in rp0's slot, bound
-    /// to its driver if it has one.
+    /// Waits until each guest has the chip's function in each device's slot,
+    /// bound to its driver if it has one.
     fn wait_bound(&self) -> Result<()> {
         let bound = if self.project.chip.resources.driver.is_some() {
             " && [ -e $d/driver ]"
         } else {
             ""
         };
-        let slot = crate::lab::SLOT;
         for guest in self.lab.guests() {
-            guest
-                .agent()
-                .run(&format!(
-                    "for _ in $(seq 100); do \
-                     d=/sys/bus/pci/devices/$(cat /sys/bus/pci/slots/{slot}/address).0; \
-                     [ -e $d ]{bound} && exit 0; sleep 0.1; done; exit 1"
-                ))
-                .with_context(|| format!("the chip did not come back to {}", guest.name))?;
+            for slot in self.lab.devices.slots() {
+                guest
+                    .agent()
+                    .run(&format!(
+                        "for _ in $(seq 100); do \
+                         d=/sys/bus/pci/devices/$(cat /sys/bus/pci/slots/{slot}/address).0; \
+                         [ -e $d ]{bound} && exit 0; sleep 0.1; done; exit 1"
+                    ))
+                    .with_context(|| {
+                        format!("slot {slot}'s chip did not come back to {}", guest.name)
+                    })?;
+            }
         }
         Ok(())
     }

@@ -5,7 +5,7 @@
 //!
 //! Each check's output goes to `target/test/NAME/output.log` as well; a
 //! check that fails leaves beside it what there is to know of the lab: its
-//! console and server's log, its pods, their logs, the cluster's warnings
+//! console and servers' logs, its pods, their logs, the cluster's warnings
 //! and the kernel's.
 
 use crate::agent::Agent;
@@ -286,7 +286,11 @@ fn outcome(passed: bool, timed_out: bool, said: &str) -> Outcome {
 fn evidence(project: &Project, lab: &Lab, agent: &Agent, name: &str) {
     let dir = dir(project, name);
     drop(fs::copy(lab.path("console.log"), dir.join("console.log")));
-    drop(fs::copy(lab.path("server.log"), dir.join("server.log")));
+    for log in lab.server_logs() {
+        if let Some(name) = log.file_name() {
+            drop(fs::copy(&log, dir.join(name)));
+        }
+    }
     for (file, command) in [
         (
             "pods.txt",
