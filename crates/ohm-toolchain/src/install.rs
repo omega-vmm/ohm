@@ -70,8 +70,11 @@ impl Toolchain {
         }
         report("Building", "omega-vmm and its guest image");
         for task in ["vmm", "guest"] {
-            let mut cargo = Command::new("cargo");
-            run(cargo.args(["--quiet", "xtask", task]).current_dir(&dir))?;
+            // Its scripts take what it builds from its own `target/`.
+            run(Command::new("cargo")
+                .args(["--quiet", "xtask", task])
+                .current_dir(&dir)
+                .env_remove("CARGO_TARGET_DIR"))?;
         }
         self.install_headers(report)?;
         if std::env::var_os("OMEGA_VMM").is_none() {

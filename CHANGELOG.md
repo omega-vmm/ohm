@@ -39,6 +39,7 @@ same until you update ohm.
 - `[lab] devices` puts several of the chip in a lab, each with a server of its
   own that `+device=N` tells which it is, and `[lab] switch` puts them behind a
   PCI Express switch. In such a lab, `nvme0` N's serial number ends in `-N`.
+- `ohm toolchain install vm` works with `CARGO_TARGET_DIR` set.
 
 ## 0.1.0 - 2026-12-24
 
