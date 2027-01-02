@@ -26,7 +26,7 @@
 
 use crate::grade::Grade;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// When a resource updates.
@@ -199,23 +199,67 @@ pub struct Lab {
     /// its cache until the script, `files` or its own base disk changes.
     pub setup: Option<PathBuf>,
     /// What `setup` installs from, as a guest has no network: a file with a
-    /// line for each download, its SHA-256 and its URL.
+    /// line for each download, its SHA-256 and its URL, and a name for the
+    /// file if not the URL's last part.
+    pub files: Option<PathBuf>,
+    /// What else that disk can have, by name: a lab's has those that
+    /// `OHM_LAB_WITH` names.
+    #[serde(default)]
+    pub with: BTreeMap<String, Setup>,
+}
+
+/// `[lab.with.NAME]`: a script and its downloads, as `[lab]` has them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    pub setup: PathBuf,
     pub files: Option<PathBuf>,
 }
 
 impl Lab {
-    /// The downloads of `list`, the text of `files`, as (SHA-256, URL).
+    /// What sets up the disk of a lab with `names`, separated by commas: each
+    /// on the disk of the one before. `[lab]`'s own is first, and the rest
+    /// are in order of name, so that the same ones make the same disk.
+    pub fn setups(&self, names: &str) -> Result<Vec<Setup>, String> {
+        let mut setups = Vec::new();
+        match (&self.setup, &self.files) {
+            (Some(setup), files) => setups.push(Setup {
+                setup: setup.clone(),
+                files: files.clone(),
+            }),
+            (None, Some(_)) => return Err("[lab] has files, and no setup to install them".into()),
+            (None, None) => {}
+        }
+        let names: BTreeSet<&str> = (names.split(',').map(str::trim))
+            .filter(|name| !name.is_empty())
+            .collect();
+        for name in names {
+            let setup = (self.with.get(name))
+                .ok_or_else(|| format!("OHM_LAB_WITH: no [lab.with.{name}]"))?;
+            setups.push(setup.clone());
+        }
+        Ok(setups)
+    }
+
+    /// The downloads of `list`, the text of `files`, as (SHA-256, URL, name).
     /// Blank lines and those that start with `#` are not of it.
-    pub fn downloads(list: &str) -> Result<Vec<(&str, &str)>, String> {
+    pub fn downloads(list: &str) -> Result<Vec<(&str, &str, &str)>, String> {
         (list.lines().map(str::trim))
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(|line| {
-                let (sha256, url) = (line.split_once(char::is_whitespace))
-                    .ok_or_else(|| format!("{line}: not a SHA-256 and a URL"))?;
+                let words: Vec<_> = line.split_whitespace().collect();
+                let (sha256, url, name) = match words[..] {
+                    [sha256, url] => (sha256, url, url.rsplit('/').next().unwrap_or(url)),
+                    [sha256, url, name] => (sha256, url, name),
+                    _ => return Err(format!("{line}: not a SHA-256, a URL and maybe a name")),
+                };
                 if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(format!("{sha256}: not a SHA-256"));
                 }
-                Ok((sha256, url.trim_start()))
+                if name.contains('/') {
+                    return Err(format!("{name}: a name has no /"));
+                }
+                Ok((sha256, url, name))
             })
             .collect()
     }
@@ -310,13 +354,43 @@ mod tests {
     #[test]
     fn a_labs_files_are_pinned() {
         let sha = "0123456789abcdef".repeat(4);
-        let list = format!("# a comment\n\n{sha}  https://x/a_1%3a2.deb\n");
+        let list = format!(
+            "# a comment\n\n{sha}  https://x/a_1%3a2.deb\n{sha}  https://x/long.whl  b.whl\n"
+        );
         assert_eq!(
             Lab::downloads(&list).unwrap(),
-            [(sha.as_str(), "https://x/a_1%3a2.deb")]
+            [
+                (sha.as_str(), "https://x/a_1%3a2.deb", "a_1%3a2.deb"),
+                (sha.as_str(), "https://x/long.whl", "b.whl"),
+            ]
         );
+        for name in ["../b", "b c"] {
+            assert!(Lab::downloads(&format!("{sha}  https://x/a.deb  {name}")).is_err());
+        }
         assert!(Lab::downloads("https://x/a.deb").is_err());
         assert!(Lab::downloads("0123  https://x/a.deb").is_err());
+    }
+
+    #[test]
+    fn a_lab_is_set_up_with_what_is_named() {
+        let lab: Lab = toml::from_str(
+            "setup = \"base\"\n[with.a]\nsetup = \"a\"\nfiles = \"a.lock\"\n\
+             [with.b]\nsetup = \"b\"",
+        )
+        .unwrap();
+        let scripts = |names| -> Result<Vec<_>, _> {
+            let setups = lab.setups(names)?;
+            Ok::<_, String>(setups.into_iter().map(|s| s.setup).collect())
+        };
+        assert_eq!(scripts("").unwrap(), [Path::new("base")]);
+        let all = ["base", "a", "b"].map(Path::new);
+        assert_eq!(scripts("a,b").unwrap(), all);
+        assert_eq!(scripts("b, a,b,").unwrap(), all);
+        assert_eq!(scripts("c").unwrap_err(), "OHM_LAB_WITH: no [lab.with.c]");
+
+        let lab: Lab = toml::from_str("files = \"x.lock\"").unwrap();
+        assert!(lab.setups("").is_err());
+        assert!(toml::from_str::<Lab>("[with.a]\nfiles = \"x.lock\"").is_err());
     }
 
     #[test]

@@ -11,10 +11,12 @@
 //! script in `[lab] setup`. ohm boots a copy of the base to run it, once, and
 //! keeps that disk in its cache too. No guest has a network, so what the
 //! script installs is downloaded on the host, each file by its SHA-256.
+//! `[lab.with.NAME]` is another such script, for what only some labs need: it
+//! runs on a copy of that disk in turn, if `OHM_LAB_WITH` names it.
 
 use crate::ui;
 use anyhow::{Context, Result, anyhow, ensure};
-use ohm_build::{Chip, Kit, LabTable};
+use ohm_build::{Chip, Kit, LabSetup, LabTable};
 use ohm_cache::run;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -174,29 +176,25 @@ echo "ohm: set up"
 /// The longest name of a file on an ISO 9660 image with Joliet.
 const JOLIET: usize = 64;
 
-/// The disk of `chip`'s guests: the base, set up as `[lab]` says.
+/// Names what of `[lab.with]` a lab has, with commas. The lab's supervisor
+/// has it from `ohm up`.
+const WITH: &str = "OHM_LAB_WITH";
+
+/// The disk of `chip`'s guests: the base, set up as `[lab]` and `WITH` say.
 pub(crate) fn ensure(kit: &Kit, chip: &Chip) -> Result<Base> {
-    let base = bare(kit)?;
-    let lab = &chip.resources.lab;
-    if let Some(script) = &lab.setup {
-        return set_up(kit, chip, base, &chip.dir.join(script));
-    }
-    ensure!(
-        lab.files.is_none(),
-        "[lab] has files, and no setup to install them"
-    );
-    Ok(base)
+    let with = std::env::var(WITH).unwrap_or_default();
+    let setups = (chip.resources.lab.setups(&with)).map_err(|e| anyhow!(e))?;
+    (setups.iter()).try_fold(bare(kit)?, |base, setup| set_up(kit, chip, base, setup))
 }
 
-/// `base` with `script` run on it, unless that is in the cache.
-fn set_up(kit: &Kit, chip: &Chip, base: Base, script: &Path) -> Result<Base> {
-    let read = |path: &Path| fs::read_to_string(path).with_context(|| path.display().to_string());
-    let setup = read(script)?;
-    let list = match &chip.resources.lab.files {
-        Some(files) => read(&chip.dir.join(files))?,
-        None => String::new(),
+/// `base` with `setup`'s script run on it, unless that is in the cache.
+fn set_up(kit: &Kit, chip: &Chip, base: Base, setup: &LabSetup) -> Result<Base> {
+    let read = |path: &Path| {
+        fs::read_to_string(chip.dir.join(path)).with_context(|| path.display().to_string())
     };
-    let key = hash(&[&base.key, SETUP_CMDLINE, SETUP_RUN, &setup, &list]);
+    let script = read(&setup.setup)?;
+    let list = (setup.files.as_deref().map(read).transpose()?).unwrap_or_default();
+    let key = hash(&[&base.key, SETUP_CMDLINE, SETUP_RUN, &script, &list]);
     let dir = ohm_cache::dir().join("lab").join(&key);
     let made = Base {
         key,
@@ -210,19 +208,18 @@ fn set_up(kit: &Kit, chip: &Chip, base: Base, script: &Path) -> Result<Base> {
     let seed = tmp.join("seed");
     let files = seed.join("files");
     fs::create_dir_all(&files)?;
-    for (sha256, url) in LabTable::downloads(&list).map_err(|e| anyhow!("[lab] files: {e}"))? {
-        let name = url.rsplit('/').next().unwrap_or(url);
+    for (sha256, url, name) in LabTable::downloads(&list).map_err(|e| anyhow!("files: {e}"))? {
         ensure!(
             !name.is_empty() && name.len() <= JOLIET,
             "{url}: its name is not 1 to {JOLIET} characters"
         );
         let to = files.join(name);
-        ensure!(!to.exists(), "[lab] files has two of {name}");
+        ensure!(!to.exists(), "files has two of {name}");
         let file = (kit.toolchain).file(url, sha256, &mut |verb, what| ui::status(verb, what))?;
         fs::copy(file, to)?;
     }
     fs::write(seed.join("run"), SETUP_RUN)?;
-    fs::write(seed.join("setup"), setup)?;
+    fs::write(seed.join("setup"), script)?;
     fs::set_permissions(seed.join("setup"), fs::Permissions::from_mode(0o755))?;
     ui::status("Setting up", "the lab's disk, once");
     let disk = tmp.join("disk.raw");
@@ -231,7 +228,7 @@ fn set_up(kit: &Kit, chip: &Chip, base: Base, script: &Path) -> Result<Base> {
     iso9660(&seed, "SETUP", &iso)?;
     let cmdline = format!("{CMDLINE} {SETUP_CMDLINE}");
     boot(kit, &made, &disk, &iso, &cmdline, "ohm: set up")
-        .with_context(|| format!("{} failed", script.display()))?;
+        .with_context(|| format!("{} failed", setup.setup.display()))?;
     fs::remove_dir_all(&seed)?;
     fs::remove_file(&iso)?;
     fs::rename(&tmp, &dir)?;
