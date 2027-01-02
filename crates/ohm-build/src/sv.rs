@@ -3,11 +3,7 @@
 use crate::Chip;
 use crate::manifest::{Param, Pcie};
 use crate::rdl::Regs;
-use ohm_sim::config::CAPS;
 use std::fmt::Write as _;
-
-/// The configuration DW where the chip's capabilities start.
-const CAPS_DW: u16 = CAPS / 4;
 
 /// `<chip>_pcie_pkg`: the parameters of `[chip]` the RTL uses, and the
 /// capabilities of each link's registers it serves on `cfg_ext`; a link's
@@ -20,7 +16,7 @@ package {name}_pcie_pkg;
         name = chip.name,
     );
     out += &parameters("", &chip.manifest.pcie);
-    out += &caps("", regs);
+    out += &caps("", &chip.manifest.pcie, regs);
     for (name, link) in &chip.manifest.link {
         let prefix = format!("{}_", name.to_uppercase());
         out += &parameters(&prefix, &link.pcie);
@@ -28,7 +24,7 @@ package {name}_pcie_pkg;
             .iter()
             .find(|(n, _)| n == name)
             .expect("each link's registers");
-        out += &caps(&prefix, regs);
+        out += &caps(&prefix, &link.pcie, regs);
     }
     out + "endpackage\n"
 }
@@ -58,8 +54,8 @@ package {name}_params_pkg;
     out + "endpackage\n"
 }
 
-/// The capabilities of `regs`, if any, named with `prefix`.
-fn caps(prefix: &str, regs: &Regs) -> String {
+/// The capabilities of `regs`, if any, of function `p`, named with `prefix`.
+fn caps(prefix: &str, p: &Pcie, regs: &Regs) -> String {
     if regs.caps.is_empty() {
         return String::new();
     }
@@ -70,7 +66,7 @@ fn caps(prefix: &str, regs: &Regs) -> String {
         "
   // The capabilities, from config DW {prefix}CAPS_DW, served on cfg_ext; a
   // virtio_pci_cfg_cap at {prefix}WINDOW_DW.
-  localparam int {prefix}CAPS_DW   = 'h{CAPS_DW:02x};
+  localparam int {prefix}CAPS_DW   = 'h{dw:02x};
   localparam int {prefix}CAPS_DWS  = {count};
   localparam int {prefix}WINDOW_DW = 'h{window:02x};
   localparam logic [31:0] {prefix}CAPS[{prefix}CAPS_DWS] = '{{
@@ -78,6 +74,7 @@ fn caps(prefix: &str, regs: &Regs) -> String {
   }};
 
 ",
+        dw = p.caps_at() / 4,
         count = regs.caps.len(),
         window = regs.window,
         dws = dws.join(",\n"),

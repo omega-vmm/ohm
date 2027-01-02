@@ -1,9 +1,7 @@
 use crate::link::PcieLink;
 use crate::rc::{EP_BDF, RootComplex};
 use ohm_sim::Identity;
-use ohm_sim::config::{
-    ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, CAPS, MSIX_CAP, MSIX_PBA_OFFSET, PCIE_CAP, SRIOV_CAP,
-};
+use ohm_sim::config::{ACS_CAP, ARI_CAP, ATS_ARI_CAP, ATS_CAP, MSIX_PBA_OFFSET, SRIOV_CAP};
 use ohm_sim::endpoint::Simulated;
 use pci_spec::{self as spec, BAR0 as BAR0_REG, Bdf, CMD_MEM};
 use pci_testing::{BAR0, Function, enable_bar0};
@@ -40,7 +38,7 @@ pub fn enumeration<C: Simulated>() {
     );
 
     let ptr = rc.cfg_read(spec::CAP_PTR) & 0xfc;
-    assert_eq!(ptr, u32::from(PCIE_CAP));
+    assert_eq!(ptr, u32::from(id.pcie_cap));
     let cap = rc.cfg_read(ptr as u16);
     assert_eq!(
         cap & 0xff,
@@ -49,14 +47,15 @@ pub fn enumeration<C: Simulated>() {
     );
     assert_eq!(cap >> 16 & 0xf, 2, "capability version");
     assert_eq!(cap >> 20 & 0xf, 0, "PCI Express Endpoint");
-    let caps = u32::from(CAPS);
+    let caps = u32::from(id.caps_at());
     let chip_caps = if id.caps.is_empty() { 0 } else { caps };
     let next = cap >> 8 & 0xff;
     if id.msix_vectors == 0 {
         assert_eq!(next, chip_caps, "next capability");
     } else {
-        assert_eq!(next, u32::from(MSIX_CAP));
-        let cap = rc.cfg_read(MSIX_CAP);
+        let msix = id.msix_cap();
+        assert_eq!(next, u32::from(msix));
+        let cap = rc.cfg_read(msix);
         assert_eq!(cap & 0xff, u32::from(spec::CAP_MSIX), "MSI-X capability id");
         assert_eq!(cap >> 8 & 0xff, chip_caps, "next capability");
         assert_eq!(
@@ -66,15 +65,15 @@ pub fn enumeration<C: Simulated>() {
         );
         let table = id.msix_offset as u32;
         assert_eq!(
-            rc.cfg_read(MSIX_CAP + spec::msix::TABLE),
+            rc.cfg_read(msix + spec::msix::TABLE),
             table,
             "MSI-X table in BAR0"
         );
         let pba = table + MSIX_PBA_OFFSET as u32;
-        assert_eq!(rc.cfg_read(MSIX_CAP + spec::msix::PBA), pba, "PBA in BAR0");
+        assert_eq!(rc.cfg_read(msix + spec::msix::PBA), pba, "PBA in BAR0");
     }
 
-    for (reg, &want) in (CAPS..).step_by(4).zip(id.caps) {
+    for (reg, &want) in (id.caps_at()..).step_by(4).zip(id.caps) {
         assert_eq!(rc.cfg_read(reg), want, "chip capability at {reg:#x}");
     }
     let end = caps + 4 * id.caps.len() as u32;

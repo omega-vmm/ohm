@@ -33,6 +33,9 @@ same until you update ohm.
   installs from.
 - `[lab.with.NAME]` is another such script, for the labs that `OHM_LAB_WITH`
   names it for. A line of `files` can end with a name for the file.
+- `pcie-cap` in `[chip.pcie]` is where the PCI Express capability is in
+  configuration space, for a driver that has its address. A test that makes an
+  `ohm_sim::Identity` gives it `pcie_cap`, `config::PCIE_CAP` for the usual one.
 
 ## 0.1.0 - 2026-12-24
 

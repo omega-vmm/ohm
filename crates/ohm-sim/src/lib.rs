@@ -52,12 +52,34 @@ pub struct Identity {
     pub vf_device_id: u16,
     /// Address Translation Services in the PF and its VFs.
     pub ats: bool,
+    /// Where the PCI Express capability is, and the others after it:
+    /// `config::PCIE_CAP`, unless a driver looks for it elsewhere.
+    pub pcie_cap: u16,
     /// The chip's own capabilities, as DWs of configuration space from
-    /// `config::CAPS`, which it serves on `cfg_ext`.
+    /// `caps_at`, which it serves on `cfg_ext`.
     pub caps: &'static [u32],
 }
 
 impl Identity {
+    /// Where the MSI-X capability is.
+    pub const fn msix_cap(&self) -> u16 {
+        self.pcie_cap + (config::MSIX_CAP - config::PCIE_CAP)
+    }
+
+    /// Where the chip's own capabilities start.
+    pub const fn caps_at(&self) -> u16 {
+        self.pcie_cap + (config::CAPS - config::PCIE_CAP)
+    }
+
+    /// The register that `reg` would be with the capabilities at
+    /// `config::PCIE_CAP`; none if it is between there and `pcie_cap`.
+    fn usual(&self, reg: u16) -> Option<u16> {
+        if !(config::PCIE_CAP..0x100).contains(&reg) {
+            return Some(reg);
+        }
+        Some(reg.checked_sub(self.pcie_cap)? + config::PCIE_CAP)
+    }
+
     /// The 64-bit prefetchable BARs, as (number, size).
     pub fn bars64(&self) -> impl Iterator<Item = (u8, u64)> + use<> {
         [

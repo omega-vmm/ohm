@@ -18,9 +18,14 @@ use pcie_link::tlp::byte_mask;
 
 /// Where the endpoint puts its capabilities: PCI Express, MSI-X, then the
 /// chip's own, which it serves on `cfg_ext`, up to 0x100.
+///
+/// An `Identity` may have the first further on, and then the others as far
+/// after it.
 pub const PCIE_CAP: u16 = 0x40;
 pub const MSIX_CAP: u16 = 0x80;
 pub const CAPS: u16 = 0x90;
+/// The furthest the first may be: MSI-X then ends before 0x100.
+pub const PCIE_CAP_MAX: u16 = 0x100 - (CAPS - PCIE_CAP);
 /// With VFs or more PFs: ARI in every function, SR-IOV in a PF of VFs.
 pub const ARI_CAP: u16 = 0x100;
 pub const SRIOV_CAP: u16 = 0x110;
@@ -223,12 +228,20 @@ impl Config {
     /// If they and their VFs are more than `MAX_FNS`, if their BAR0s differ
     /// in size, as a chip has each at {function, offset}, or if one but the
     /// first has a 64-bit BAR, which a chip has at its offset alone, or if
-    /// two 64-bit BARs overlap.
+    /// two 64-bit BARs overlap, or if the capabilities do not fit where one
+    /// has them.
     pub fn new(pfs: &'static [Identity]) -> Self {
         assert!(first_vf(pfs, pfs.len()) <= MAX_FNS, "too many functions");
         for pf in &pfs[1..] {
             assert_eq!(pf.bar0_size, pfs[0].bar0_size, "BAR0 sizes differ");
             assert_eq!(pf.bars64().count(), 0, "a 64-bit BAR of a PF but the first");
+        }
+        for pf in pfs {
+            let at = pf.pcie_cap;
+            assert!(
+                at.is_multiple_of(4) && (PCIE_CAP..=PCIE_CAP_MAX).contains(&at),
+                "no room for the capabilities at {at:#x}"
+            );
         }
         let numbers: Vec<u8> = pfs[0].bars64().map(|(n, _)| n).collect();
         assert!(
@@ -404,14 +417,16 @@ impl Config {
 
     /// Whether the chip serves `reg` of function `f`, on `cfg_ext`.
     pub fn is_extended(&self, f: usize, reg: u16) -> bool {
-        !self.identity(f).caps.is_empty() && (CAPS..0x100).contains(&reg)
+        let id = self.identity(f);
+        !id.caps.is_empty() && (id.caps_at()..0x100).contains(&reg)
     }
 
     pub fn read(&self, f: usize, reg: u16) -> u32 {
         let (pf, vf) = self.locate(f);
         let (id, p) = (&self.pfs[pf], &self.physical[pf]);
         let msix = id.msix_vectors != 0;
-        let caps_next = if id.caps.is_empty() { 0 } else { CAPS };
+        let Some(reg) = id.usual(reg) else { return 0 };
+        let caps_next = if id.caps.is_empty() { 0 } else { id.caps_at() };
         let func = &self.fns[f];
         if let Some((cap, _)) = self.ext_caps(f).find(|&(_, at)| at == reg) {
             let next = self.ext_caps(f).map(|(_, at)| at).find(|&at| at > reg);
@@ -456,10 +471,10 @@ impl Config {
                 None => 0,
             },
             spec::SUBSYSTEM => id.subsystem(),
-            spec::CAP_PTR => u32::from(PCIE_CAP),
+            spec::CAP_PTR => u32::from(id.pcie_cap),
             spec::INTERRUPT => u32::from(p.intline),
             PCIE_CAP => {
-                let next = if msix { MSIX_CAP } else { caps_next };
+                let next = if msix { id.msix_cap() } else { caps_next };
                 PCIE_CAP_VERSION << 16 | u32::from(next) << 8 | u32::from(spec::CAP_PCIE)
             }
             DEVCAP => ROLE_BASED_ERROR | MPSS_512,
@@ -527,6 +542,7 @@ impl Config {
     pub fn write(&mut self, f: usize, reg: u16, be: u8, data: u32) {
         let (pf, vf) = self.locate(f);
         let id = &self.pfs[pf];
+        let Some(reg) = id.usual(reg) else { return };
         let msix = id.msix_vectors != 0;
         let ats_ctrl = id.ats && reg == self.ats_cap() + ats::CAP;
         let func = &mut self.fns[f];
@@ -608,5 +624,64 @@ impl Config {
             data: msix.data[v],
         };
         Some((msg, bus_master))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const USUAL: Identity = Identity {
+        vendor_id: 0x1234,
+        device_id: 1,
+        revision: 0,
+        class_code: 0xff_0000,
+        subsys_vendor_id: 0x1234,
+        subsys_id: 1,
+        bar0_size: 0x2000,
+        bar2_size: 0,
+        bar1_size: 0,
+        bar3_size: 0,
+        msix_vectors: 1,
+        msix_offset: 0x1000,
+        total_vfs: 1,
+        vf_device_id: 2,
+        ats: true,
+        pcie_cap: PCIE_CAP,
+        caps: &[0x0008_0009, 0xdead_beef],
+    };
+    const MOVED: Identity = Identity {
+        pcie_cap: 0x60,
+        ..USUAL
+    };
+
+    /// Each register of `f`, once `DEVCTL` and MSI-X's control are written.
+    fn registers(pfs: &'static [Identity], f: usize) -> Vec<u32> {
+        let mut config = Config::new(pfs);
+        let id = pfs[0];
+        config.write(f, id.pcie_cap + pcie::DEVCTL, 0x1, 0x7);
+        config.write(f, id.msix_cap(), 0x8, msix::ENABLE);
+        (0..0x200).step_by(4).map(|r| config.read(f, r)).collect()
+    }
+
+    #[test]
+    fn the_capabilities_move_together() {
+        const AT: usize = PCIE_CAP as usize / 4;
+        const BY: usize = 0x20 / 4;
+        const END: usize = 0x100 / 4;
+        for f in [0, 1] {
+            let (usual, moved) = (registers(&[USUAL], f), registers(&[MOVED], f));
+            assert_eq!(moved[spec::CAP_PTR as usize / 4], 0x60);
+            assert_eq!(moved[AT..AT + BY], [0; BY], "before them");
+            // But for where each says that the next is.
+            let mut want = usual[AT..END - BY].to_vec();
+            for cap in [PCIE_CAP, MSIX_CAP] {
+                want[usize::from(cap - PCIE_CAP) / 4] += 0x20 << 8;
+            }
+            assert_eq!(moved[AT + BY..END], want);
+            assert_eq!(moved[END..], usual[END..], "extended ones");
+        }
+        let config = Config::new(&[MOVED]);
+        assert!(!config.is_extended(0, 0xac) && config.is_extended(0, 0xb0));
     }
 }

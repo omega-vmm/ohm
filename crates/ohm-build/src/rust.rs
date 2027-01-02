@@ -113,6 +113,7 @@ fn identity(p: &Pcie, regs: &Regs) -> String {
     total_vfs: {},
     vf_device_id: {},
     ats: {},
+    pcie_cap: {},
     caps: &[{caps}],
 }};
 ",
@@ -131,6 +132,7 @@ fn identity(p: &Pcie, regs: &Regs) -> String {
         p.total_vfs(),
         hex(p.sriov.map_or(p.device_id, |s| s.vf_device_id).into(), 16),
         p.ats,
+        hex(p.pcie_cap.into(), 8),
     )
 }
 

@@ -3,7 +3,7 @@
 use ohm_sim::axi::{AxiError, Burst, Op};
 use ohm_sim::bridge::{Access, Bar, Bus, Device};
 use ohm_sim::chip::{EthIn, EthOut};
-use ohm_sim::config::{CAPS, MAX_FNS};
+use ohm_sim::config::{MAX_FNS, PCIE_CAP};
 use ohm_sim::{Identity, Links};
 use pcie_link::tlp::byte_mask;
 use std::collections::VecDeque;
@@ -27,6 +27,7 @@ pub const IDENTITY: Identity = Identity {
     total_vfs: 2,
     vf_device_id: 0x0e91,
     ats: true,
+    pcie_cap: PCIE_CAP,
     caps: &[0x0008_9809, 0x0001_e000, 0x0008_0009, 0xdead_beef],
 };
 
@@ -229,7 +230,7 @@ impl Device for App {
         if let Some(c) = bus.config()
             && c.write.is_none()
         {
-            let cap = usize::from(c.reg).checked_sub(usize::from(CAPS / 4));
+            let cap = usize::from(c.reg).checked_sub(usize::from(IDENTITY.caps_at() / 4));
             bus.config_read_data(cap.and_then(|c| IDENTITY.caps.get(c)).copied().unwrap_or(0));
         }
         self.active = bus.fn_active();
