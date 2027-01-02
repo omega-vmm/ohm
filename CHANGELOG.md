@@ -36,6 +36,9 @@ same until you update ohm.
 - `pcie-cap` in `[chip.pcie]` is where the PCI Express capability is in
   configuration space, for a driver that has its address. A test that makes an
   `ohm_sim::Identity` gives it `pcie_cap`, `config::PCIE_CAP` for the usual one.
+- `[lab] devices` puts several of the chip in a lab, each with a server of its
+  own that `+device=N` tells which it is, and `[lab] switch` puts them behind a
+  PCI Express switch. In such a lab, `nvme0` N's serial number ends in `-N`.
 
 ## 0.1.0 - 2026-12-24
 

@@ -21,6 +21,40 @@ On macOS the guests are arm64, and Docker builds the chip's driver. There are
 no taps: a chip's Ethernet port connects to a simulated host, which answers
 pings and echoes UDP and TCP.
 
+## Several devices
+
+`[lab] devices` puts several of the chip in the lab, for a driver or a program
+that uses them together:
+
+```toml
+[lab]
+devices = 2                      # 1 unless set, and up to 16
+switch = true                    # behind one PCI Express switch
+```
+
+Each is a server of its own, which a plusarg tells which one it is, `+device=0`
+and on, for what must differ between them: [`nvme0`](../examples/nvme0) takes
+its serial number from it. A lab with one device has no such plusarg. The
+arguments of `ohm up` go to every server, but a tap or a trace is the first
+device's alone. Their logs are `server.log`, `server-1.log` and on, in
+`target/lab/`.
+
+A new build is swapped in for all of them at once. A chip with several links has
+them all in each of its guests.
+
+| | On root ports | `switch = true` |
+| --- | --- | --- |
+| Peer-to-peer DMA | Through the root complex, which Linux refuses most drivers | Through the switch |
+| IOMMU groups | One for each device | May be one for them all |
+
+Linux isolates the devices of a switch too, by ACS, and then refuses them
+peer-to-peer DMA, so behind a switch the lab's kernel has that off. VFIO hands
+a program an IOMMU group whole: to drive a device by it, unbind the others'
+drivers, or use root ports.
+
+A lab keeps the devices it booted with. Once you change these, run `ohm down`. A
+check may take the chip for the only one, as `nvme0`'s does.
+
 ## Resources
 
 Each part of the chip is a resource. `ohm up` builds it, makes it live in the

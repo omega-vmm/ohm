@@ -1,8 +1,9 @@
 // The 4 KiB Identify data structures, one DW at a time, as controller
 // cntlid sees them. Controller c is function c, and its private namespace
 // is c + 1; controller 0 is the primary, and the rest its secondaries.
-// The Serial Number, which silicon would have in fuses, is the +serial
-// plusarg in simulation, so that each chip's subsystem is its own.
+// The Serial Number, which silicon would have in fuses, is in simulation the
+// +serial plusarg, or for +device=N, one of a lab's several, SERIAL-N, so that
+// each chip's subsystem is its own.
 module nvme0_identify
   import nvme0_pkg::*;
 #(
@@ -44,8 +45,11 @@ module nvme0_identify
 `else
   initial begin
     string serial;
+    int    device;
     sn = SN;
-    if ($value$plusargs("serial=%s", serial)) begin
+    if ($value$plusargs("device=%d", device) && device > 0)
+      serial = $sformatf("%s-%0d", nvme0_params_pkg::SERIAL, device);
+    if ($value$plusargs("serial=%s", serial) || serial.len() > 0) begin
       for (int i = 0; i < 20; i++) sn[8*(19-i)+:8] = i < serial.len() ? serial[i] : " ";
     end
   end

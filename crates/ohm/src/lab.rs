@@ -4,15 +4,18 @@
 //! have not. `ohm up` boots it and keeps the chip live in it; it runs until
 //! `ohm down`.
 //!
+//! `[lab] devices` has it have several of the chip: a server for each, and in
+//! each guest a port for each, `Devices`.
+//!
 //! A lab's state is in the chip's `target/lab/`, and each other link's
 //! guest's in a directory of it named for the link: a guest's disk, a copy
 //! of the base, and the host's disk of containerd's images, which last from
 //! boot to boot until `ohm lab reset`; what is live in it, in `live/`; its
-//! sockets, and the logs of the consoles, the server and the supervisor.
+//! sockets, and the logs of the consoles, the servers and the supervisor.
 //! The supervisor is ohm itself, `ohm lab serve`, in a session of its own:
-//! it starts the server, a VMM for each guest and the bridge to the
-//! registry; swaps the server for a new build when `ohm up` asks, on its
-//! control socket; and once the guests power off, stops the server and
+//! it starts the servers, a VMM for each guest and the bridge to the
+//! registry; swaps the servers for a new build when `ohm up` asks, on its
+//! control socket; and once the guests power off, stops the servers and
 //! leaves.
 
 use crate::agent::Agent;
@@ -23,6 +26,7 @@ use crate::ui;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use ohm_build::{Chip, Kit};
 use std::ffi::OsString;
+use std::fmt;
 use std::fs;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, TcpStream};
@@ -43,14 +47,22 @@ const POWEROFF: Duration = Duration::from_mins(1);
 /// How long a server has for its links to listen.
 const LISTEN: Duration = Duration::from_secs(10);
 
-/// The guest's name of rp0's hot-plug slot, where the chip is: omega-vmm
-/// numbers its root ports' slots from 1, in order. The lab's disks, which
-/// may be functions of the chip's IDs, are in the slots after it.
-pub(crate) const SLOT: &str = "1";
+/// Of the kernel's command line, where there is a switch. Behind an IOMMU,
+/// Linux has a switch send what its devices send each other up to the root
+/// complex, by ACS, and then refuses them peer-to-peer DMA. With that off at
+/// omega-vmm's downstream ports, which this names, the switch routes it
+/// itself. The devices may then be one IOMMU group.
+const PEER_TO_PEER: &str = "pci=disable_acs_redir=pci:1234:0e03";
+
+/// The server's options that name what only one can have: the first device's.
+const FIRST_ONLY: [&str; 3] = ["--tap", "--net-socket", "--trace"];
 
 /// The socket, in a lab's directory, of the host on the chip's Ethernet,
 /// where there are no taps. A server's end is `UPLINK.PID`.
 const UPLINK: &str = "uplink.sock";
+
+/// The file, in a lab's directory, that says which `Devices` it booted with.
+const DEVICES: &str = "devices";
 
 /// The file beside a guest's disk that says which base it is a copy of.
 const DISK_OF: &str = "disk.base";
@@ -64,6 +76,102 @@ pub(crate) struct Lab {
     pub(crate) dir: PathBuf,
     /// The chip's links but link 0, whose guests the lab has too.
     links: Vec<String>,
+    pub(crate) devices: Devices,
+}
+
+/// The chip's devices in a lab, and where each guest has them: device N on
+/// root port rpN, or on port sw0.N of a switch on rp0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Devices {
+    count: u8,
+    switch: bool,
+}
+
+impl Devices {
+    fn of(chip: &Chip) -> Self {
+        let lab = &chip.resources.lab;
+        Self {
+            count: lab.devices.unwrap_or(1),
+            switch: lab.switch,
+        }
+    }
+
+    /// The root ports they take, the guest's first.
+    const fn root_ports(self) -> u8 {
+        if self.switch { 1 } else { self.count }
+    }
+
+    /// The VMM's name of device `n`'s port.
+    fn port(self, n: u8) -> String {
+        if self.switch {
+            format!("sw0.{n}")
+        } else {
+            format!("rp{n}")
+        }
+    }
+
+    /// The guest's name of each one's hot-plug slot: omega-vmm numbers slots
+    /// from 1, in order, a root port's before those of the switch on it. The
+    /// lab's disks, which may be functions of the chip's IDs, are in the
+    /// slots after them.
+    pub(crate) fn slots(self) -> impl Iterator<Item = String> {
+        let first = if self.switch { 2 } else { 1 };
+        (first..first + self.count).map(|slot| slot.to_string())
+    }
+
+    /// The VMM's arguments for their ports, each with the server at the
+    /// socket `link` gives for it.
+    fn vmm_args(self, link: impl Fn(u8) -> PathBuf) -> Vec<String> {
+        let mut args = Vec::new();
+        for n in 0..self.root_ports() {
+            args.extend(["--root-port".to_owned(), format!("id=rp{n},iommu=on")]);
+        }
+        if self.switch {
+            let switch = format!("id=sw0,bus=rp0,ports={}", self.count);
+            args.extend(["--switch".to_owned(), switch]);
+        }
+        for n in 0..self.count {
+            let addr = format!("addr=unix:{},bus={}", link(n).display(), self.port(n));
+            args.extend(["--pcie-link".to_owned(), addr]);
+        }
+        args
+    }
+
+    /// The arguments of device `n`'s server: `args`, and if there are others,
+    /// which one it is.
+    fn server_args(self, n: u8, args: &[OsString]) -> Vec<OsString> {
+        if self.count == 1 {
+            return args.to_owned();
+        }
+        let mut given = Vec::new();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let text = arg.to_string_lossy();
+            let name = text.split('=').next().unwrap_or_default();
+            if n > 0 && FIRST_ONLY.contains(&name) {
+                // Its value is the next, unless it has an =.
+                if name == text {
+                    args.next();
+                }
+            } else {
+                given.push(arg.clone());
+            }
+        }
+        given.push(format!("+device={n}").into());
+        given
+    }
+}
+
+impl fmt::Display for Devices {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = if self.count == 1 { "" } else { "s" };
+        let on = if self.switch {
+            "behind a switch"
+        } else {
+            "on root ports"
+        };
+        write!(f, "{} device{s} {on}", self.count)
+    }
 }
 
 /// One of a lab's guests: link 0's, `host`, in the lab's directory, or
@@ -96,7 +204,11 @@ impl Lab {
     /// A lab of `chip`'s in `dir`.
     pub(crate) fn new(dir: PathBuf, chip: &Chip) -> Self {
         let links = chip.manifest.link.keys().cloned().collect();
-        Self { dir, links }
+        Self {
+            dir,
+            links,
+            devices: Devices::of(chip),
+        }
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -120,6 +232,40 @@ impl Lab {
     pub(crate) fn guest(&self, name: &str) -> Result<Guest> {
         (self.guests().into_iter().find(|g| g.name == name))
             .with_context(|| format!("no guest {name}: the lab has {HOST} and one on each link"))
+    }
+
+    /// The log of each device's server.
+    pub(crate) fn server_logs(&self) -> Vec<PathBuf> {
+        (0..self.devices.count)
+            .map(|n| self.server_log(n))
+            .collect()
+    }
+
+    fn server_log(&self, n: u8) -> PathBuf {
+        match n {
+            0 => self.path("server.log"),
+            n => self.path(&format!("server-{n}.log")),
+        }
+    }
+
+    /// Fails if the running lab booted with other devices than `[lab]` now
+    /// says.
+    pub(crate) fn check_devices(&self) -> Result<()> {
+        // A lab of an ohm that did not note them has one.
+        let now = self.devices.to_string();
+        let booted = fs::read_to_string(self.path(DEVICES));
+        let booted = booted.unwrap_or_else(|_| {
+            let one = Devices {
+                count: 1,
+                switch: false,
+            };
+            one.to_string()
+        });
+        ensure!(
+            booted == now,
+            "the lab has {booted}, and [lab] says {now}: `ohm down`, and it boots with those"
+        );
+        Ok(())
     }
 
     /// Link 0's guest's agent.
@@ -182,8 +328,8 @@ impl Lab {
     fn tail(&self) -> String {
         let mut tail = Vec::new();
         let consoles = self.guests().into_iter().map(|g| g.path("console.log"));
-        let logs = [self.path("lab.log"), self.path("server.log")];
-        for path in logs.into_iter().chain(consoles) {
+        let logs = std::iter::once(self.path("lab.log")).chain(self.server_logs());
+        for path in logs.chain(consoles) {
             let text = fs::read_to_string(&path).unwrap_or_default();
             let lines: Vec<_> = text.lines().collect();
             if !lines.is_empty() {
@@ -213,7 +359,7 @@ impl Lab {
     /// Boots the lab: starts its supervisor, `ohm lab serve`, in a session
     /// of its own, each guest on a new disk of `base`'s unless it has one,
     /// with `programs` in the guests' `/run/ohm` and `program`, with
-    /// `args`, the chip's server; and waits until each guest's agent
+    /// `args`, each device's server; and waits until each guest's agent
     /// answers.
     pub(crate) fn boot(
         &self,
@@ -240,6 +386,7 @@ impl Lab {
             fs::copy(path, ohm.join(name)).with_context(|| path.display().to_string())?;
         }
         base::iso9660(&ohm, "OHM", &self.path("ohm.iso"))?;
+        fs::write(self.path(DEVICES), self.devices.to_string())?;
         let mut supervisor = Command::new(std::env::current_exe()?);
         supervisor
             .arg("-C")
@@ -278,8 +425,8 @@ impl Lab {
         Ok(())
     }
 
-    /// Asks the supervisor to swap the chip's server for a new start of its
-    /// program, as built since.
+    /// Asks the supervisor to swap each device's server for a new start of
+    /// its program, as built since.
     pub(crate) fn swap(&self) -> Result<()> {
         let mut control =
             UnixStream::connect(self.path("control.sock")).context("the lab's supervisor")?;
@@ -294,90 +441,117 @@ impl Lab {
     }
 }
 
-/// The chip's server in a lab, and how to start another.
-struct Slot {
+/// The socket of the link to `guest` of device `n`'s server of `generation`.
+fn link(guest: &Guest, n: u8, generation: u32) -> PathBuf {
+    guest.path(&format!("link{n}-{generation}.sock"))
+}
+
+/// The servers of a lab's devices, and how to start others.
+struct Servers {
+    lab: Lab,
     program: PathBuf,
     args: Vec<OsString>,
-    log: PathBuf,
-    server: Kill,
-    /// The guests, each with the server's link on its rp0.
-    guests: Vec<Guest>,
+    /// By device.
+    running: Vec<Kill>,
+    /// How many times they were swapped.
     generation: u32,
 }
 
-impl Slot {
-    /// Starts the server, its link to each of `guests` in its directory, its
-    /// log after `log`'s unless `generation` is the first, and waits until
-    /// its links listen.
-    fn start(
-        program: &Path,
-        args: &[OsString],
-        log: &Path,
-        guests: &[Guest],
-        generation: u32,
-    ) -> Result<Kill> {
-        let links: Vec<PathBuf> = (guests.iter())
-            .map(|g| g.path(&format!("link-{generation}.sock")))
+impl Servers {
+    /// Starts `program`, with `args`, for each of `lab`'s devices.
+    fn start(lab: &Lab, program: &Path, args: Vec<OsString>) -> Result<Self> {
+        let mut servers = Self {
+            lab: lab.clone(),
+            program: program.to_owned(),
+            args,
+            running: Vec::new(),
+            generation: 0,
+        };
+        servers.running = servers.spawn(0)?;
+        Ok(servers)
+    }
+
+    /// Starts a server for each device, of `generation`.
+    fn spawn(&self, generation: u32) -> Result<Vec<Kill>> {
+        (0..self.lab.devices.count)
+            .map(|n| {
+                self.spawn_one(n, generation)
+                    .with_context(|| format!("device {n}'s server"))
+            })
+            .collect()
+    }
+
+    /// Starts device `n`'s server, its link to each guest in the guest's
+    /// directory, its log after the last one's unless `generation` is the first, and
+    /// waits until its links listen.
+    fn spawn_one(&self, n: u8, generation: u32) -> Result<Kill> {
+        let links: Vec<_> = (self.lab.guests().iter())
+            .map(|g| link(g, n, generation))
             .collect();
-        let log = (fs::File::options().create(true).write(true))
-            .append(generation > 0)
-            .truncate(generation == 0)
-            .open(log)?;
-        let mut server = Command::new(program);
+        // The last one may still write to it.
+        let log = (fs::File::options().create(true).append(true)).open(self.lab.server_log(n))?;
+        if generation == 0 {
+            log.set_len(0)?;
+        }
+        let mut server = Command::new(&self.program);
         for link in &links {
             drop(fs::remove_file(link));
             server
                 .arg("--pcie-link")
                 .arg(format!("unix:{}", link.display()));
         }
+        let args = self.lab.devices.server_args(n, &self.args);
         let mut server = Kill(
             (server.args(args).stdin(Stdio::null()).stderr(log))
                 .spawn()
-                .with_context(|| program.display().to_string())?,
+                .with_context(|| self.program.display().to_string())?,
         );
         let deadline = Instant::now() + LISTEN;
         while !links.iter().all(|l| l.exists()) {
             ensure!(
                 server.0.try_wait()?.is_none() && Instant::now() < deadline,
-                "the server's links did not listen"
+                "its links did not listen"
             );
             thread::sleep(Duration::from_millis(10));
         }
         Ok(server)
     }
 
-    /// The socket of the server's link to `guest`.
-    fn link(&self, guest: &Guest) -> PathBuf {
-        guest.path(&format!("link-{}.sock", self.generation))
+    /// The socket of each device's link to each guest.
+    fn links(&self) -> Vec<PathBuf> {
+        (self.lab.guests().iter())
+            .flat_map(|g| (0..self.lab.devices.count).map(|n| link(g, n, self.generation)))
+            .collect()
     }
 
-    /// Swaps the server for a new start of its program, plugged into root
-    /// port rp0 of each guest's VMM, once the guest has let go of the old.
+    /// Swaps each device's server for a new start of the program, plugged
+    /// into the same port of each guest's VMM once the guest has let go of
+    /// the old ones: all of them, so that no guest has two builds at once.
     fn swap(&mut self, omega_vmm: &Path) -> Result<()> {
+        let old_links = self.links();
         let generation = self.generation + 1;
-        let server = Self::start(
-            &self.program,
-            &self.args,
-            &self.log,
-            &self.guests,
-            generation,
-        )?;
-        let old = std::mem::replace(&mut self.server, server);
-        let olds: Vec<PathBuf> = self.guests.iter().map(|g| self.link(g)).collect();
+        let servers = self.spawn(generation)?;
+        let old = std::mem::replace(&mut self.running, servers);
         self.generation = generation;
-        for guest in &self.guests {
+        let devices = self.lab.devices;
+        for guest in self.lab.guests() {
             let api = guest.path("api.sock");
-            // A slot that is off empties at once. Without the agent, the
-            // guest hears of it by the slot's button, and takes 5 s.
-            drop(guest.agent().power_off(SLOT));
-            // It is empty already if the old server died; if it is not
-            // now, `plug` says so.
-            drop(remote(omega_vmm, &api, &["unplug", "rp0"]));
-            let addr = format!("addr=unix:{}", self.link(guest).display());
-            remote(omega_vmm, &api, &["plug", "rp0", "--pcie-link", &addr])?;
+            for (n, slot) in (0..).zip(devices.slots()) {
+                // A slot that is off empties at once. Without the agent, the
+                // guest hears of it by the slot's button, and takes 5 s.
+                drop(guest.agent().power_off(&slot));
+                // It is empty already if the old server died; if it is not
+                // now, `plug` says so.
+                drop(remote(omega_vmm, &api, &["unplug", &devices.port(n)]));
+            }
+            for n in 0..devices.count {
+                let addr = format!("addr=unix:{}", link(&guest, n, generation).display());
+                let plug = ["plug", &devices.port(n), "--pcie-link", &addr];
+                remote(omega_vmm, &api, &plug)?;
+            }
         }
         drop(old);
-        for link in olds {
+        for link in old_links {
             drop(fs::remove_file(link));
         }
         Ok(())
@@ -385,9 +559,9 @@ impl Slot {
 }
 
 /// `ohm lab serve`: the lab's supervisor. Starts `program`, the chip's
-/// server, and a VMM for each guest, joins link 0's guest's connections to
-/// the registry at `registry`, swaps the server when asked, and once the
-/// guests power off, stops the server.
+/// server, for each device, and a VMM for each guest, joins link 0's guest's
+/// connections to the registry at `registry`, swaps the servers when asked,
+/// and once the guests power off, stops them.
 pub(crate) fn serve(
     kit: &Kit,
     project: &Project,
@@ -409,29 +583,36 @@ pub(crate) fn serve(
     let host = &guests[0];
     join_registry(&host.path("vsock"), registry)?;
     let mut vmms = Vec::new();
-    let log = lab.path("server.log");
     let mut args = args.to_owned();
     if project.chip.manifest.ethernet && !args.iter().any(|a| a == "--tap" || a == "--net-socket") {
         let uplink = lab.path(UPLINK);
         peer::serve(&uplink)?;
         args.splice(0..0, ["--net-socket".into(), uplink.into()]);
     }
-    let server = Slot::start(program, &args, &log, &guests, 0)?;
+    let servers = Servers::start(lab, program, args)?;
+    // The disks' ports, after the devices'.
+    let [disk, programs, images] = [0, 1, 2].map(|n| format!("rp{}", lab.devices.root_ports() + n));
     for guest in &guests {
-        let link = guest.path("link-0.sock");
+        let mut cmdline = base::CMDLINE.to_owned();
+        if lab.devices.switch {
+            cmdline = format!("{cmdline} {PEER_TO_PEER}");
+        }
         let mut vmm = Command::new(omega_vmm.join("target/release/omega-vmm"));
         vmm.arg("--kernel")
             .arg(&base.kernel)
             .arg("--initramfs")
             .arg(&base.initrd)
-            .args(["--iommu", project.iommu(), "--root-port", "id=rp0,iommu=on"])
-            .arg("--pcie-link")
-            .arg(format!("addr=unix:{},bus=rp0", link.display()))
-            .args(["--root-port", "id=rp1", "--root-port", "id=rp2", "--disk"])
-            .arg(format!("path={},bus=rp1", guest.path("disk.raw").display()))
+            .args(["--iommu", project.iommu()])
+            .args(lab.devices.vmm_args(|n| link(guest, n, 0)))
+            .args(["--root-port", &format!("id={disk}")])
+            .args(["--root-port", &format!("id={programs}"), "--disk"])
+            .arg(format!(
+                "path={},bus={disk}",
+                guest.path("disk.raw").display()
+            ))
             .arg("--disk")
             .arg(format!(
-                "path={},readonly=on,bus=rp2",
+                "path={},readonly=on,bus={programs}",
                 lab.path("ohm.iso").display()
             ))
             .arg("--api-socket")
@@ -441,42 +622,32 @@ pub(crate) fn serve(
             .stdin(Stdio::null())
             .stdout(fs::File::create(guest.path("console.log"))?);
         if guest.is_host() {
-            vmm.args(["--cmdline", base::CMDLINE, "--cpus", "4", "--memory", "4G"])
-                .args(["--root-port", "id=rp3", "--disk"])
+            vmm.args(["--cmdline", &cmdline, "--cpus", "4", "--memory", "4G"])
+                .args(["--root-port", &format!("id={images}"), "--disk"])
                 .arg(format!(
-                    "path={},bus=rp3",
+                    "path={},bus={images}",
                     lab.path("images.ext4").display()
                 ));
         } else {
             // Kubernetes is the host's alone.
-            let cmdline = format!(
-                "{} systemd.mask=k3s.service systemd.mask=ohm-registry.service",
-                base::CMDLINE
-            );
+            cmdline += " systemd.mask=k3s.service systemd.mask=ohm-registry.service";
             vmm.args(["--cmdline", &cmdline, "--cpus", "2", "--memory", "2G"]);
         }
         vmms.push(Kill(vmm.spawn().context("omega-vmm")?));
     }
-    let slot = Arc::new(Mutex::new(Slot {
-        server,
-        program: program.to_owned(),
-        args,
-        log,
-        guests: lab.guests(),
-        generation: 0,
-    }));
+    let servers = Arc::new(Mutex::new(servers));
     let listener = UnixListener::bind(&control).context("the control socket")?;
-    let swaps = Arc::clone(&slot);
+    let swaps = Arc::clone(&servers);
     thread::spawn(move || answer(&listener, &swaps, &omega_vmm));
     let mut statuses = Vec::new();
     for mut vmm in vmms {
         statuses.push(vmm.0.wait()?);
     }
-    let links: Vec<PathBuf> = {
-        let slot = slot.lock().unwrap();
-        slot.guests.iter().map(|g| slot.link(g)).collect()
-    };
-    drop(slot);
+    let mut servers = servers.lock().unwrap();
+    // One whose VMM did not start would wait for it for ever.
+    servers.running.clear();
+    let links = servers.links();
+    drop(servers);
     let mut registry = host.path("vsock").into_os_string();
     registry.push(format!("_{}", ohm_toolchain::REGISTRY_PORT));
     let mut leftovers = vec![control, registry.into(), lab.path("pid")];
@@ -498,13 +669,13 @@ pub(crate) fn serve(
 }
 
 /// Answers each request on the control socket, `listener`: `swap`, which
-/// swaps `slot`'s server.
-fn answer(listener: &UnixListener, slot: &Mutex<Slot>, omega_vmm: &Path) {
+/// swaps `servers`.
+fn answer(listener: &UnixListener, servers: &Mutex<Servers>, omega_vmm: &Path) {
     for mut stream in listener.incoming().flatten() {
         let mut request = String::new();
         drop(BufReader::new(&stream).read_line(&mut request));
         let reply = match request.trim_end() {
-            "swap" => (slot.lock().unwrap()).swap(omega_vmm),
+            "swap" => (servers.lock().unwrap()).swap(omega_vmm),
             other => Err(anyhow!("no request {other:?}")),
         };
         let reply = reply.map_or_else(|e| format!("{e:#}"), |()| "ok".to_owned());
@@ -660,5 +831,64 @@ pub(crate) fn quote(word: &str) -> String {
         word.to_owned()
     } else {
         format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ONE: Devices = Devices {
+        count: 1,
+        switch: false,
+    };
+
+    fn vmm_args(devices: Devices) -> String {
+        let link = |n| PathBuf::from(format!("/l{n}"));
+        devices.vmm_args(link).join(" ")
+    }
+
+    #[test]
+    fn a_device_is_on_a_root_port() {
+        assert_eq!(
+            vmm_args(ONE),
+            "--root-port id=rp0,iommu=on --pcie-link addr=unix:/l0,bus=rp0"
+        );
+        assert_eq!(ONE.slots().collect::<Vec<_>>(), ["1"]);
+        let two = Devices { count: 2, ..ONE };
+        assert_eq!(
+            vmm_args(two),
+            "--root-port id=rp0,iommu=on --root-port id=rp1,iommu=on \
+             --pcie-link addr=unix:/l0,bus=rp0 --pcie-link addr=unix:/l1,bus=rp1"
+        );
+        assert_eq!(two.slots().collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!(two.root_ports(), 2);
+    }
+
+    #[test]
+    fn devices_share_a_switch() {
+        let two = Devices {
+            count: 2,
+            switch: true,
+        };
+        assert_eq!(
+            vmm_args(two),
+            "--root-port id=rp0,iommu=on --switch id=sw0,bus=rp0,ports=2 \
+             --pcie-link addr=unix:/l0,bus=sw0.0 --pcie-link addr=unix:/l1,bus=sw0.1"
+        );
+        assert_eq!(two.slots().collect::<Vec<_>>(), ["2", "3"]);
+        assert_eq!(two.root_ports(), 1);
+    }
+
+    #[test]
+    fn a_server_is_told_which_device_it_is() {
+        let args = ["--tap", "t", "--trace=x", "+a=1"].map(OsString::from);
+        assert_eq!(ONE.server_args(0, &args), args);
+        let two = Devices { count: 2, ..ONE };
+        assert_eq!(
+            two.server_args(0, &args),
+            ["--tap", "t", "--trace=x", "+a=1", "+device=0"]
+        );
+        assert_eq!(two.server_args(1, &args), ["+a=1", "+device=1"]);
     }
 }

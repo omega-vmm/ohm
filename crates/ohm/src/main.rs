@@ -116,7 +116,7 @@ enum Cmd {
         /// The tap the chip's Ethernet port, if it has one, connects to
         #[arg(long, env = "OHM_TAP", default_value = TAP)]
         tap: Option<String>,
-        /// Arguments for the chip's server, such as plusargs: +serial=0002
+        /// Arguments for each device's server, such as plusargs: +serial=0002
         #[arg(last = true)]
         args: Vec<String>,
     },

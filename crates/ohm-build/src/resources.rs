@@ -206,6 +206,13 @@ pub struct Lab {
     /// `OHM_LAB_WITH` names.
     #[serde(default)]
     pub with: BTreeMap<String, Setup>,
+    /// How many of the chip each guest has, each with a server of its own: 1
+    /// unless set, and up to `Lab::DEVICES`.
+    pub devices: Option<u8>,
+    /// They are behind one PCI Express switch, where they reach each other,
+    /// and not each on a root port of its own.
+    #[serde(default)]
+    pub switch: bool,
 }
 
 /// `[lab.with.NAME]`: a script and its downloads, as `[lab]` has them.
@@ -217,6 +224,19 @@ pub struct Setup {
 }
 
 impl Lab {
+    /// The most devices: a guest's root bus has room for 32, its disks and the
+    /// rest of it among them.
+    const DEVICES: u8 = 16;
+
+    fn check(&self) -> Result<(), String> {
+        match self.devices {
+            Some(n) if !(1..=Self::DEVICES).contains(&n) => {
+                Err(format!("devices is 1 to {}, not {n}", Self::DEVICES))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What sets up the disk of a lab with `names`, separated by commas: each
     /// on the disk of the one before. `[lab]`'s own is first, and the rest
     /// are in order of name, so that the same ones make the same disk.
@@ -316,7 +336,8 @@ impl Resources {
         });
         let checks = table(tables, "check")?.unwrap_or_default();
         let guest = table(tables, "guest")?.unwrap_or_default();
-        let lab = table(tables, "lab")?.unwrap_or_default();
+        let lab: Lab = table(tables, "lab")?.unwrap_or_default();
+        lab.check().map_err(|e| format!("[lab]: {e}"))?;
         let grade: Option<Grade> = table(tables, "grade")?;
         if let Some(grade) = &grade {
             grade.check().map_err(|e| format!("[grade]: {e}"))?;
@@ -391,6 +412,21 @@ mod tests {
         let lab: Lab = toml::from_str("files = \"x.lock\"").unwrap();
         assert!(lab.setups("").is_err());
         assert!(toml::from_str::<Lab>("[with.a]\nfiles = \"x.lock\"").is_err());
+    }
+
+    #[test]
+    fn a_lab_has_a_device_at_least() {
+        let lab = |text| {
+            let tables = toml::from_str(text).unwrap();
+            Resources::of(&tables, "x", Path::new("/nowhere")).map(|r| r.lab)
+        };
+        let two = lab("[lab]\ndevices = 2\nswitch = true").unwrap();
+        assert_eq!((two.devices, two.switch), (Some(2), true));
+        let unset = lab("").unwrap();
+        assert_eq!((unset.devices, unset.switch), (None, false));
+        assert!(lab("[lab]\ndevices = 16").is_ok());
+        assert!(lab("[lab]\ndevices = 0").is_err());
+        assert!(lab("[lab]\ndevices = 17").is_err());
     }
 
     #[test]
