@@ -373,13 +373,13 @@ impl Chip {
             scratch.join(format!("{addrmap}.json")),
             scratch.join(format!("{addrmap}.stamp")),
         );
-        let made = rdl::stamp(kit, &rdl)?;
+        let made = rdl::stamp(kit, &rdl, pcie.caps_at())?;
         let fresh = read(&stamp).is_ok_and(|s| s == made)
             && blocks.iter().all(|f| library.join(f).is_file());
         let elaborated = if fresh {
             read(&json)?
         } else {
-            rdl::elaborate(kit, &rdl)?
+            rdl::elaborate(kit, &rdl, pcie.caps_at())?
         };
         let regs = rdl::parse(&elaborated)?;
         if regs.name != addrmap {

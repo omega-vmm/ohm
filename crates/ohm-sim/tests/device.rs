@@ -49,6 +49,7 @@ const ID: Identity = Identity {
     total_vfs: 0,
     vf_device_id: 0,
     ats: false,
+    pcie_cap: ohm_sim::config::PCIE_CAP,
     caps: &[],
 };
 

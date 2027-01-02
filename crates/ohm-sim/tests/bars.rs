@@ -1,5 +1,5 @@
 //! A device with a GPU's BARs: 64-bit BAR1 and BAR3, each a memory of its
-//! own, beside its registers in BAR0.
+//! own, beside its registers in BAR0, and with its capabilities further on.
 
 use ohm_sim::axi::Op;
 use ohm_sim::bridge::{AxiBridge, Bar, Bus, Device};
@@ -26,6 +26,7 @@ const IDENTITY: Identity = Identity {
     total_vfs: 0,
     vf_device_id: 0,
     ats: false,
+    pcie_cap: 0x60,
     caps: &[],
 };
 

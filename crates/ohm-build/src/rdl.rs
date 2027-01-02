@@ -1,7 +1,6 @@
 //! `regs.rdl`, elaborated by `rdl.py`.
 
 use crate::{ChipError, Kit, Tool};
-use ohm_sim::config::CAPS;
 use serde::Deserialize;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -43,10 +42,11 @@ pub(crate) struct Field {
     pub doc: Vec<String>,
 }
 
-/// Elaborates `rdl` with `rdl.py`, into its JSON.
-pub(crate) fn elaborate(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
+/// Elaborates `rdl` with `rdl.py`, into its JSON, its capabilities from
+/// configuration byte `caps`.
+pub(crate) fn elaborate(kit: &Kit, rdl: &Path, caps: u16) -> Result<String, ChipError> {
     let script = kit.root.join("crates/ohm-build/rdl/rdl.py");
-    let caps = CAPS.to_string();
+    let caps = caps.to_string();
     let args = [
         script.as_os_str(),
         rdl.as_os_str(),
@@ -61,10 +61,10 @@ pub(crate) fn parse(json: &str) -> Result<Regs, ChipError> {
 }
 
 /// What `rdl`'s elaboration and register block are made from: the tools,
-/// the capabilities a chip may have, and the size and modification time of
+/// where its capabilities start, `caps`, and the size and modification time of
 /// `rdl` and of each IP block's RDL, which it may include.
-pub(crate) fn stamp(kit: &Kit, rdl: &Path) -> Result<String, ChipError> {
-    let mut stamp = format!("{}\n{CAPS}", kit.tool(Tool::Peakrdl)?.display());
+pub(crate) fn stamp(kit: &Kit, rdl: &Path, caps: u16) -> Result<String, ChipError> {
+    let mut stamp = format!("{}\n{caps}", kit.tool(Tool::Peakrdl)?.display());
     let mut inputs = vec![rdl.to_path_buf()];
     for dir in kit.ip_dirs()? {
         let files = std::fs::read_dir(&dir).map_err(|e| crate::io(&dir, e))?;

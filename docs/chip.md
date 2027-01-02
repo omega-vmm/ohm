@@ -27,6 +27,17 @@ A chip without RTL, a model or one in Rust, can have 64-bit BARs where a GPU
 has them, `bar1` and `bar3`, in place of `bar2`. It gets their accesses as
 `Bar::Bar1` and `Bar::Bar3`, in bursts.
 
+The PCI Express capability is at 0x40 in configuration space, MSI-X at 0x80, and
+the chip's own, as virtio's, from 0x90 to 0x100. A driver finds them by the list
+that links them, but one written for a chip already made may have the address of
+its PCI Express capability. `pcie-cap` is that address, and the others stay as
+far after it, which leaves less room for the chip's own:
+
+```toml
+[chip.pcie]
+pcie-cap = 0x60                                       # MSI-X 0xa0, its own 0xb0
+```
+
 ### Parameters
 
 Constants in `[chip.params]` reach the RTL as the package

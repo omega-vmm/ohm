@@ -1,6 +1,7 @@
 //! `[chip]` of a chip's `ohm.toml`: what it is, beyond its registers and
 //! logic.
 
+use ohm_sim::config::{CAPS, PCIE_CAP, PCIE_CAP_MAX};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -168,6 +169,10 @@ pub struct Pcie {
     /// Address Translation Services in every function.
     #[serde(default)]
     pub ats: bool,
+    /// Where in configuration space the PCI Express capability is, for a
+    /// driver that has its address; the others follow it.
+    #[serde(default = "Pcie::default_pcie_cap")]
+    pub pcie_cap: u16,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -186,6 +191,15 @@ pub struct Sriov {
 }
 
 impl Pcie {
+    const fn default_pcie_cap() -> u16 {
+        PCIE_CAP
+    }
+
+    /// Where in configuration space the chip's own capabilities start.
+    pub(crate) const fn caps_at(&self) -> u16 {
+        self.pcie_cap + (CAPS - PCIE_CAP)
+    }
+
     pub fn msix_vectors(&self) -> u32 {
         self.msix.map_or(0, |m| m.vectors)
     }
@@ -215,6 +229,12 @@ impl Pcie {
         }
         if self.bar2 != 0 && (self.bar1 != 0 || self.bar3 != 0) {
             return Err("bar2 overlaps bar1 and bar3, which are 64-bit".into());
+        }
+        let cap = self.pcie_cap;
+        if !cap.is_multiple_of(4) || !(PCIE_CAP..=PCIE_CAP_MAX).contains(&cap) {
+            return Err(format!(
+                "pcie-cap = {cap:#x} is not a multiple of 4 from {PCIE_CAP:#x} to {PCIE_CAP_MAX:#x}"
+            ));
         }
         if regs > size {
             return Err(format!(
@@ -272,6 +292,22 @@ mod tests {
         assert!(manifest("_Q = 1").check_params().is_err());
         assert!(manifest(r#"S = """#).check_params().is_err());
         assert!(manifest(r#"S = "é""#).check_params().is_err());
+    }
+
+    #[test]
+    fn the_capabilities_have_room() {
+        let at = |cap: &str| {
+            let toml =
+                format!("vendor-id = 1\ndevice-id = 2\nclass-code = 3\nbar0 = 0x1000\n{cap}");
+            let pcie: super::Pcie = toml::from_str(&toml).unwrap();
+            pcie.check(0).map(|()| (pcie.pcie_cap, pcie.caps_at()))
+        };
+        assert_eq!(at(""), Ok((0x40, 0x90)));
+        assert_eq!(at("pcie-cap = 0x60"), Ok((0x60, 0xb0)));
+        assert_eq!(at("pcie-cap = 0xb0"), Ok((0xb0, 0x100)));
+        for cap in ["0x3c", "0x62", "0xb4", "0xfffc"] {
+            assert!(at(&format!("pcie-cap = {cap}")).is_err(), "{cap}");
+        }
     }
 
     #[test]
